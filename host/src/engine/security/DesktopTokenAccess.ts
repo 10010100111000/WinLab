@@ -10,6 +10,8 @@ import type { LsassSessionEngine } from './LsassSessionEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import { AppInfoService } from './AppInfoService';
 import { UacPolicyAuthority } from './UacPolicy';
+import { GENERIC_MAPPINGS, mapGenericMask, srmAccessCheck, subjectFromSids, subjectFromToken,
+  type SrmDescriptor, type SrmOptions } from './SecurityReferenceMonitor';
 
 const query = TokenAccess.TOKEN_QUERY;
 const desktopAccess = query | TokenAccess.TOKEN_ADJUST_PRIVILEGES | TokenAccess.TOKEN_DUPLICATE;
@@ -47,7 +49,8 @@ function project(token: AccessToken, principalName?: string) {
     authenticationId: logonLuid(token.authenticationId),
     privileges: token.privileges.map(privilege => ({
       ...privilege, enabled: !!(privilege.attributes & PrivilegeAttributes.SE_PRIVILEGE_ENABLED),
-      enabledByDefault: !!(privilege.attributes & PrivilegeAttributes.SE_PRIVILEGE_ENABLED_BY_DEFAULT)
+      enabledByDefault: !!(privilege.attributes & PrivilegeAttributes.SE_PRIVILEGE_ENABLED_BY_DEFAULT),
+      usedForAccess: !!(privilege.attributes & PrivilegeAttributes.SE_PRIVILEGE_USED_FOR_ACCESS)
     }))
   });
 }
@@ -115,6 +118,18 @@ export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, mac
   }
 
   const rights = () => new LsaProvider(machine).userRights();
+  function privilegeStateOf(projection: object | undefined, name: string) {
+    const handle = projection ? handles.get(projection) : undefined;
+    if (!handle || !live()) return { held: false, enabled: false, usedForAccess: false };
+    const privilege = tokens.query(scope, handle).privileges.find(item =>
+      item.name.toLowerCase() === name.toLowerCase());
+    return {
+      held: !!privilege,
+      enabled: !!(privilege && (privilege.attributes & PrivilegeAttributes.SE_PRIVILEGE_ENABLED)),
+      usedForAccess: !!(privilege
+        && (privilege.attributes & PrivilegeAttributes.SE_PRIVILEGE_USED_FOR_ACCESS))
+    };
+  }
   function privilegedOperation<T>(projection: object, call: (handle: TokenHandle) => T) {
     try {
       const handle = handles.get(projection);
@@ -255,6 +270,55 @@ export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, mac
       if (!handle || !live()) return null;
       const issued = appInfo.tokenForRunLevel(scope, handle, runLevel);
       return issued ? pair(issued) : null;
+    },
+    /** Host SRM access check against an issued token view. A forged
+     *  projection is denied, never evaluated. Privileges the check
+     *  actually used are marked SE_PRIVILEGE_USED_FOR_ACCESS on the
+     *  real token object. */
+    accessCheck(projection: object | undefined, descriptor: SrmDescriptor,
+      requestedMask: number, options: SrmOptions = {}) {
+      const handle = projection ? handles.get(projection) : undefined;
+      if (!handle || !live())
+        return { granted: false, grantedMask: 0, remainingMask: requestedMask >>> 0,
+          remaining: requestedMask >>> 0, decidedAt: -1, mandatoryDenied: false,
+          privilegesUsed: [] as string[], reason: 'denied' as const, trace: [],
+          code: 'InvalidToken' };
+      const token = tokens.query(scope, handle);
+      const decision = srmAccessCheck(subjectFromToken(token), descriptor, requestedMask, options);
+      if (decision.privilegesUsed.length)
+        tokens.markPrivilegesUsed(scope, handle, decision.privilegesUsed);
+      return decision;
+    },
+    /** SRM check for a hypothetical subject (effective-access
+     *  calculation, Lab 16 observer demos). No token exists, so no
+     *  privilege-use marking happens here. */
+    accessCheckSubject(subject: Parameters<typeof subjectFromSids>[0],
+      descriptor: SrmDescriptor, requestedMask: number, options: SrmOptions = {}) {
+      return srmAccessCheck(subjectFromSids(subject), descriptor, requestedMask, options);
+    },
+    genericMappings: () => GENERIC_MAPPINGS,
+    mapGenericMask: (mask: number, objectType: keyof typeof GENERIC_MAPPINGS) =>
+      mapGenericMask(mask, objectType),
+    privilegeState: (projection: object | undefined, name: string) =>
+      privilegeStateOf(projection, name),
+    /** Record actual use of an enabled privilege (relabel, security
+     *  audit access, process dump). With `enable`, a held-but-disabled
+     *  privilege is enabled first, as AdjustTokenPrivileges allows
+     *  for the caller's own token; an absent privilege never grants. */
+    usePrivilege(projection: object | undefined, name: string,
+      options: { enable?: boolean } = {}) {
+      const handle = projection ? handles.get(projection) : undefined;
+      if (!handle || !live()) return false;
+      const state = privilegeStateOf(projection, name);
+      if (!state.held) return false;
+      if (!state.enabled) {
+        if (!options.enable) return false;
+        const adjusted = tokens.adjustPrivileges(scope, handle,
+          [{ name, attributes: PrivilegeAttributes.SE_PRIVILEGE_ENABLED }]);
+        if (adjusted.lastError) return false;
+      }
+      tokens.markPrivilegesUsed(scope, handle, [name]);
+      return true;
     },
     close,
     dispose() {

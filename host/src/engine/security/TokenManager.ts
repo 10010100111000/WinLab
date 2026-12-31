@@ -275,6 +275,28 @@ export class TokenManager {
       code: notAllAssigned ? 'ERROR_NOT_ALL_ASSIGNED' : 'ERROR_SUCCESS', previousState };
   }
 
+  /** SRM privilege-use record: set SE_PRIVILEGE_USED_FOR_ACCESS on
+   *  privileges an access check actually used to grant access.
+   *  Only enabled privileges can be marked; unknown names are ignored
+   *  (the SRM only reports privileges it verified as enabled). */
+  markPrivilegesUsed(scope: TokenScope, handle: TokenHandle, names: readonly string[]): string[] {
+    const { token } = this.require(scope, handle, TokenAccess.TOKEN_QUERY).object;
+    const marked: string[] = [];
+    for (const name of names) {
+      const privilege = token.privileges.find(item =>
+        item.name.toLowerCase() === name.toLowerCase()
+        && (item.attributes & privileges.SE_PRIVILEGE_ENABLED));
+      if (!privilege) continue;
+      if (!(privilege.attributes & privileges.SE_PRIVILEGE_USED_FOR_ACCESS)) {
+        privilege.attributes = (privilege.attributes
+          | privileges.SE_PRIVILEGE_USED_FOR_ACCESS) >>> 0;
+        token.modifiedId = this.nextLuid();
+      }
+      marked.push(privilege.name);
+    }
+    return marked;
+  }
+
   adjustGroups(scope: TokenScope, handle: TokenHandle, changes: readonly { sid: string; enabled: boolean }[]): void {
     const { token } = this.require(scope, handle, TokenAccess.TOKEN_ADJUST_GROUPS).object;
     const adjustments = changes.map(({ sid, enabled }) => {

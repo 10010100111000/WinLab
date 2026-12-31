@@ -99,7 +99,9 @@
     const identity = (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session;
     if (!identity?.loggedIn) return undefined;
     const token = WS.sec.accessToken(identity);
-    return { tokenSids: token?.tokenSids ?? [], denyOnlySids: token?.denyOnlySids ?? [] };
+    return { principalSid: token?.principalSid, tokenSids: token?.tokenSids ?? [],
+      denyOnlySids: token?.denyOnlySids ?? [], groups: token?.groups,
+      integrityRid: token?.integrityRid };
   }
   const serviceIdentities = new Map();
   async function changeKernelService(name, action, opts = {}) {

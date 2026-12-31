@@ -50,7 +50,7 @@
   /* ---------------- runtime (per boot) ---------------- */
   const definitions = () => WS.store.machineDomain('processes');
   const runtime = () => (WS.store.machineRuntime('processes', fresh));
-  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: WS.sys.instant().getTime(), last: null, children: [], enabledStartup: new Set(), history: [], audit: [], fixtureSeeded: false, spawnSeq: 0, lastSeen: {} }; }
+  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: WS.sys.instant().getTime(), last: null, children: [], enabledStartup: new Set(), history: [], audit: [], fixtureSeeded: false, spawnSeq: 0, lastSeen: {}, tokenBindings: {} }; }
   function pidFor(key, fixed) {
     if (runtime().pids[key] != null) return runtime().pids[key];
     let pid = fixed;
@@ -64,6 +64,7 @@
     if (runtime().pids[key] == null) return;
     runtime().used.delete(runtime().pids[key]);
     delete runtime().pids[key]; delete runtime().info[key];
+    delete runtime().tokenBindings[key];
   }
   WS.sys.on('boot', () => {
     WS.kvm.machine().setVolatile('os.processes', fresh());
@@ -268,7 +269,18 @@
   function spawn(def) {
     const seq = ++runtime().spawnSeq;
     const id = 'spawn-' + seq;
-    const identity = def.identity || null;
+    let identity = def.identity || null;
+    let inheritedToken = def.token || null;
+    if (!identity && !inheritedToken && def.parentPid != null) {
+      // CreateProcess without a specified token: the child inherits
+      // the parent process's primary token. An explicitly specified
+      // identity (elevation Full token, runas, task principal) wins.
+      const parent = list().find(x => x.pid === +def.parentPid);
+      if (parent) {
+        if (parent.identity) identity = parent.identity;
+        else if (parent.token) inheritedToken = parent.token;
+      }
+    }
     const user = def.user || (identity && (identity.principalName || identity.user)) || sessionUser();
     const child = {
       id, image: def.image, path: def.path || pathOfImage(def.image),
@@ -278,7 +290,7 @@
       threads: def.threads || 1, handles: def.handles || 70,
       cmdLine: def.cmdLine || def.image, title: def.title || null,
       parentPid: def.parentPid ?? null, session: def.session ?? 1,
-      fixture: !!def.fixture, identity, startWith: 'spawn'
+      fixture: !!def.fixture, identity, token: inheritedToken, startWith: 'spawn'
     };
     runtime().children.push(child);
     WS.store.changed('processes');
@@ -309,11 +321,24 @@
         threads: 6, handles: 200, services: [], windows: [], critical: false, protected: false, hidden: false, respawn: false, status: 'Running', disk: 0, net: 0, leakKBps: 0 }, p);
       proc.path = proc.path === undefined ? pathOfImage(proc.image) : proc.path;
       if (!proc.token) {
-        proc.token = proc.identity ? tokenOfIdentity(proc.identity)
-          : (proc.user && WS.session && WS.session.principalSid
-              && proc.user.toLowerCase() === String(WS.session.user || '').toLowerCase() && proc.session !== 0)
-            ? sessionToken()
-            : tokenOfUser(proc.user, proc.session);
+        // Bind the primary token to the process object: derived once
+        // from the creating identity (or well-known account), then
+        // reused for every query. A different creating identity
+        // (elevation, runas, service logon) rebinds.
+        const binding = runtime().tokenBindings[key];
+        const identity = proc.identity || null;
+        if (binding && binding.identity === identity
+          && binding.user === proc.user && binding.session === proc.session) {
+          proc.token = binding.token;
+        } else {
+          proc.token = identity ? tokenOfIdentity(identity)
+            : (proc.user && WS.session && WS.session.principalSid
+                && proc.user.toLowerCase() === String(WS.session.user || '').toLowerCase() && proc.session !== 0)
+              ? sessionToken()
+              : tokenOfUser(proc.user, proc.session);
+          runtime().tokenBindings[key] = { identity, user: proc.user,
+            session: proc.session, token: proc.token };
+        }
       }
       if (proc.token && proc.token.principalName && !proc.user) proc.user = proc.token.principalName;
       proc.name = proc.image.replace(/\.exe$/i, '');
@@ -344,7 +369,7 @@
       const user = serviceToken
         ? serviceToken.accountAuthority === 'local' ? serviceToken.accountName : serviceToken.principalName
         : (s.logon === 'Local System' ? 'SYSTEM' : s.logon.toUpperCase());
-      const tokenFields = serviceToken?.uac?.currentToken ? { token: tokenOfIdentity(serviceToken) } : {};
+      const tokenFields = serviceToken?.uac?.currentToken ? { identity: serviceToken } : {};
       if (/^svchost\.exe$/i.test(image)) {
         // One host process per -k group: services sharing a group
         // share a PID, as tasklist /svc shows on real Windows.
@@ -381,6 +406,7 @@
           user: c.user, session: c.session ?? 1, kind: c.kind || 'app', cpuBase: c.cpu || 0,
           memBase: c.mem || 4100, threads: c.threads || 1, handles: c.handles || 70,
           cmdLine: c.cmdLine, title: c.title, fixture: !!c.fixture, identity: c.identity || null,
+          token: c.token || null,
           ppid: c.parentPid ?? undefined, parentKey: c.parentPid == null ? 'explorer' : null, customId: c.id });
         continue;
       }
@@ -397,7 +423,7 @@
         : c.user || (w === 'logon' || w.startsWith('startup:') ? sessionUser() : 'SYSTEM');
       add(key, { image: c.image, path: c.path || 'C:\\Program Files\\' + c.image, description: c.description || c.image.replace(/\.exe$/i, ''), company: c.company || '', version: c.version,
         user, session: serviceToken ? 0 : /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(user) ? 0 : 1,
-        ...(serviceToken?.uac?.currentToken ? { token: tokenOfIdentity(serviceToken) } : {}),
+        ...(serviceToken?.uac?.currentToken ? { identity: serviceToken } : {}),
         kind: c.kind || 'background', cpuBase: c.cpu || 0, memBase: c.mem || 4000, leakKBps: c.leakKBps || 0,
         disk: c.disk || 0, net: c.net || 0, threads: c.threads || 8, handles: c.handles || 240, status: c.status || 'Running', services: w.startsWith('service:') ? [w.slice(8)] : [],
         parentKey: w.startsWith('service:') ? 'services' : w === 'boot' ? 'services' : 'explorer', cmdLine: c.cmdLine || `"${c.path || c.image}"`, customId: c.id });
@@ -549,13 +575,17 @@
    *   process may be ended too; the shells are refused with Access is denied.
    */
 
-  /* Terminate access check (PROCESS_TERMINATE against the process
-   * object's default DACL + integrity): the owner may terminate; an
-   * elevated administrator or a token holding SeDebugPrivilege may
-   * terminate another account's process; a filtered (Medium) token may
-   * not terminate a High-integrity process; protected processes deny
-   * everyone. Every cross-account decision is audited. */
-  const INTEGRITY_RANK = { Untrusted: 0, Low: 1, Medium: 2, High: 3, System: 4 };
+  /* Terminate access check: PROCESS_TERMINATE (0x1) against the
+   * process object's default DACL (owner, Administrators and SYSTEM
+   * full access) at the target's mandatory label, evaluated by the
+   * host SRM. A filtered token's deny-only Administrators grants
+   * nothing; NoWriteUp stops a Medium token terminating a High
+   * process of the same account; an enabled SeDebugPrivilege is the
+   * SRM privilege override and is marked UsedForAccess when it is
+   * what grants. Protected processes deny everyone before the SRM.
+   * Every cross-account decision is audited. */
+  const PROCESS_TERMINATE = 0x0001;
+  const PROCESS_ALL_ACCESS = 0x1fffff;
   function callerToken(opts = {}) {
     if (opts.callerToken) return opts.callerToken;
     if (opts.callerIdentity) return tokenOfIdentity(opts.callerIdentity, 1);
@@ -566,16 +596,34 @@
     if (!caller || !caller.principalSid) return { ok: false, reason: 'no-caller-token' };
     const target = p.token || {};
     const sameAccount = target.principalSid && caller.principalSid.toLowerCase() === target.principalSid.toLowerCase();
-    const debug = (caller.privileges || []).some(x => x.name === 'SeDebugPrivilege');
-    const adminEnabled = caller.tokenSids.some(x => x.toUpperCase() === 'S-1-5-32-544')
-      && !caller.denyOnlySids.some(x => x.toUpperCase() === 'S-1-5-32-544');
+    const adminEnabled = (caller.tokenSids || []).some(x => x.toUpperCase() === 'S-1-5-32-544')
+      && !(caller.denyOnlySids || []).some(x => x.toUpperCase() === 'S-1-5-32-544');
     let ok, reason;
     if (p.protected && !(opts.allowCritical && p.critical)) { ok = false; reason = 'protected'; }
-    else if (sameAccount && (INTEGRITY_RANK[caller.integrityLevel] ?? 2) >= (INTEGRITY_RANK[target.integrityLevel] ?? 2)) { ok = true; reason = 'owner'; }
-    else if (debug) { ok = true; reason = 'SeDebugPrivilege'; }
-    else if (adminEnabled && caller.isElevated) { ok = true; reason = 'elevated-administrator'; }
-    else if (sameAccount) { ok = false; reason = 'integrity'; }
-    else { ok = false; reason = 'different-account'; }
+    else {
+      const descriptor = {
+        ownerSid: target.principalSid || null,
+        dacl: [
+          ...(target.principalSid ? [{ sid: target.principalSid, type: 'allow', mask: PROCESS_ALL_ACCESS }] : []),
+          { sid: 'S-1-5-32-544', type: 'allow', mask: PROCESS_ALL_ACCESS },
+          { sid: 'S-1-5-18', type: 'allow', mask: PROCESS_ALL_ACCESS }
+        ],
+        integrityRid: target.integrityRid ?? 8192,
+        integrityPolicy: 1
+      };
+      const options = { ownerImplicitMask: 0, writeClassMask: PROCESS_TERMINATE,
+        readClassMask: 0, executeClassMask: 0,
+        privilegeOverrides: [{ name: 'SeDebugPrivilege', mask: PROCESS_TERMINATE }] };
+      const decision = opts.callerToken
+        ? WS.sec.srmAccessCheckToken(opts.callerToken, descriptor, PROCESS_TERMINATE, options)
+        : WS.sec.srmAccessCheck(opts.callerIdentity || WS.session, descriptor, PROCESS_TERMINATE, options);
+      ok = decision.granted;
+      reason = !ok
+        ? (decision.mandatoryDenied || sameAccount ? 'integrity' : 'different-account')
+        : decision.privilegesUsed.includes('SeDebugPrivilege') ? 'SeDebugPrivilege'
+        : sameAccount ? 'owner'
+        : adminEnabled ? 'elevated-administrator' : 'owner';
+    }
     if (!sameAccount || !ok) recordEvent({ type: 'terminate-access', pid: p.pid, image: p.image,
       targetUser: target.principalName || p.user, targetSid: target.principalSid || null,
       callerUser: caller.principalName, callerSid: caller.principalSid,
@@ -734,6 +782,7 @@
         'SeDebugPrivilege', 'CreateProcessDump', [['Target Process', [['PID', String(p.pid)], ['Image', p.image]]]]);
       return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
     }
+    if (WS.sec && WS.sec.usePrivilege) WS.sec.usePrivilege(session, 'SeDebugPrivilege');
     if (WS.evt && WS.evt.auditPrivilegeUse) WS.evt.auditPrivilegeUse('object', 'success',
       'SeDebugPrivilege', 'CreateProcessDump', [['Target Process', [['PID', String(p.pid)], ['Image', p.image]]]]);
     return { ok: true, privilegeUsed: 'SeDebugPrivilege' };

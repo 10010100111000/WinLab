@@ -101,6 +101,36 @@
   function accessToken(identity) {
     return WS.context.accessTokens.getIssued(identity?.uac?.currentToken);
   }
+  /* Host SRM (M6): the single access-check entry for file, registry,
+   * service and process objects. The desktop translates descriptors
+   * to ACE masks; DACL/MIC/privilege semantics and UsedForAccess
+   * marking are the host's. An identity without a host-issued token
+   * view is denied by the host, never evaluated from claimed SIDs. */
+  function srmAccessCheck(identity, descriptor, requestedMask, options) {
+    return WS.context.accessTokens.accessCheck(
+      identity?.uac?.currentToken, descriptor, requestedMask, options);
+  }
+  function srmAccessCheckToken(token, descriptor, requestedMask, options) {
+    return WS.context.accessTokens.accessCheck(token, descriptor, requestedMask, options);
+  }
+  /** Hypothetical subject (effective access, observer demos): no
+   *  token exists, so nothing is marked. */
+  function srmAccessCheckSubject(subject, descriptor, requestedMask, options) {
+    return WS.context.accessTokens.accessCheckSubject(
+      subject, descriptor, requestedMask, options);
+  }
+  function srmGenericMappings() {
+    return WS.context.accessTokens.genericMappings();
+  }
+  function srmMapGenericMask(mask, objectType) {
+    return WS.context.accessTokens.mapGenericMask(mask, objectType);
+  }
+  function privilegeState(identity, name) {
+    return WS.context.accessTokens.privilegeState(identity?.uac?.currentToken, name);
+  }
+  function usePrivilege(identity, name, options) {
+    return WS.context.accessTokens.usePrivilege(identity?.uac?.currentToken, name, options);
+  }
   function adjustTokenPrivileges(token, requests) {
     return WS.context.accessTokens.adjustPrivileges(token, requests);
   }
@@ -126,9 +156,17 @@
     if (!token || token.tokenType !== 'Impersonation') return { ok: false, code: 'InvalidImpersonationToken' };
     if ((IMPERSONATION_LEVELS[token.impersonationLevel] || 0) < IMPERSONATION_LEVELS.Impersonation)
       return { ok: false, code: 'BadImpersonationLevel' };
-    const denyOnly = new Set(token.denyOnlySids);
-    const present = new Set(token.tokenSids.filter(sid => !denyOnly.has(sid)).map(normalizePrivilegeSid));
-    return allowedSids.some(sid => present.has(normalizePrivilegeSid(sid))) ? { ok: true } : { ok: false, code: 'AccessDenied' };
+    const decision = srmAccessCheckToken(token, {
+      ownerSid: null,
+      dacl: allowedSids.map(sid => ({ sid, type: 'allow', mask: 0x1 }))
+    }, 0x1, { ownerImplicitMask: 0, skipMandatoryCheck: true });
+    return decision.granted ? { ok: true } : { ok: false, code: 'AccessDenied' };
+  }
+  /** Identity view whose access checks run under a thread
+   *  impersonation token instead of the process primary token. The
+   *  principal facts stay the client's; only the token view swaps. */
+  function impersonatingIdentity(identity, token) {
+    return { ...identity, uac: { ...(identity.uac || {}), currentToken: token } };
   }
 
   // A Windows access token carries an AuthenticationId (LUID) that points
@@ -378,7 +416,11 @@
         tokenType: 'TokenImpersonation', impersonationLevel: 'SecurityIdentification'
       }).token,
       [bob.sid]);
-    const threadA = await tryRead(bobId);       // impersonating bob
+    const bobThreadToken = WS.context.accessTokens.duplicate(bobId.uac.currentToken, {
+      tokenType: 'TokenImpersonation', impersonationLevel: 'SecurityImpersonation'
+    }).token;
+    const threadA = await tryRead(impersonatingIdentity(bobId, bobThreadToken));
+    WS.context.accessTokens.close(bobThreadToken); // revert + close thread token
     const threadB = await tryRead(aliceId);     // primary token alice
     const afterRevert = await tryRead(aliceId); // reverted
     impersonationDemo = {
@@ -960,27 +1002,36 @@
     context.ended = new Date().toISOString();
     publishLogonTypesLab();
   }
+  /** Share-object checkpoint of the host SRM: share ACL entries are
+   *  resolved to SIDs and evaluated against the caller's issued
+   *  token (deny-only groups match deny entries, never allow). */
   function shareAllows(share, identity) {
-    const facts = tokenFacts(identity);
-    const sids = new Set(facts.tokenSids.map(s => s.toLowerCase()));
-    const denyOnly = new Set(facts.denyOnlySids.map(s => s.toLowerCase()));
-    const names = new Set([identity.principalName, WS.sys.name + '\\' + identity.principalName,
-      'Everyone', 'Authenticated Users'].map(s => String(s).toLowerCase()));
-    for (const g of (WS.sam && WS.sam.groups ? WS.sam.groups() : []))
-      if (sids.has(g.sid.toLowerCase()) && !denyOnly.has(g.sid.toLowerCase())) {
-        names.add(g.name.toLowerCase()); names.add(('BUILTIN\\' + g.name).toLowerCase());
-      }
-    let allowed = false;
+    const resolveSid = account => {
+      const raw = String(account || '').replace(/^\*/, '');
+      if (/^S-\d+(-\d+)+$/i.test(raw)) return raw.toUpperCase();
+      const lower = raw.toLowerCase();
+      if (lower === 'everyone') return 'S-1-1-0';
+      if (lower === 'authenticated users' || lower === 'nt authority\\authenticated users')
+        return 'S-1-5-11';
+      const local = raw.includes('\\') ? raw.slice(raw.lastIndexOf('\\') + 1) : raw;
+      const user = WS.sam && WS.sam.users
+        ? WS.sam.users().find(u => u.name.toLowerCase() === local.toLowerCase()) : null;
+      if (user) return user.sid;
+      const group = WS.sam && WS.sam.groups
+        ? WS.sam.groups().find(g => g.name.toLowerCase() === local.toLowerCase()) : null;
+      return group ? group.sid : null;
+    };
+    const rightMask = right => /full/i.test(right) ? 0x7 : /change/i.test(right) ? 0x3
+      : /read/i.test(right) ? 0x1 : 0;
+    const dacl = [];
     for (const entry of (share.access || [])) {
-      const account = String(entry.account || '');
-      const hit = names.has(account.toLowerCase())
-        || sids.has(account.replace(/^\*/, '').toLowerCase());
-      if (!hit) continue;
-      if (/deny/i.test(entry.type)) return false;
-      if (!denyOnly.has(account.replace(/^\*/, '').toLowerCase()) && /read|change|full/i.test(entry.right))
-        allowed = true;
+      const sid = resolveSid(entry.account);
+      const mask = rightMask(entry.right);
+      if (!sid || !mask) continue;
+      dacl.push({ sid, type: /deny/i.test(entry.type) ? 'deny' : 'allow', mask });
     }
-    return allowed;
+    return srmAccessCheck(identity, { ownerSid: null, dacl }, 0x1,
+      { ownerImplicitMask: 0, skipMandatoryCheck: true }).granted;
   }
   async function connectSmbShare(opts = {}) {
     const caller = opts.caller || WS.session;
@@ -1543,16 +1594,23 @@
         req.stages.push({ stage: 'impersonating', processSid: req.processSid,
           effectiveSid: effective.principalSid });
       }
-      handle = await WS.fs.withIdentity(effective, () =>
+      // The worker thread's access check runs under its impersonation
+      // token; the process primary token stays the service's.
+      const accessIdentity = mode === 'client' && thread.token
+        ? impersonatingIdentity(effective, thread.token) : effective;
+      handle = await WS.fs.withIdentity(accessIdentity, () =>
         WS.fs.openHandle(IMP_REPORT, null, { access: 'read', share: 'Read' }));
-      const byte = await WS.fs.withIdentity(effective, () => WS.fs.readHandleByte(handle, 0));
+      const byte = await WS.fs.withIdentity(accessIdentity, () => WS.fs.readHandleByte(handle, 0));
       req.ok = byte >= 0;
     } catch (e) {
       req.ok = false; req.code = (e && e.code) || 'AccessDenied';
     } finally {
       if (handle) { WS.fs.closeHandle(handle); }
       req.handleClosed = true;
-      if (mode === 'client') thread.token = null;
+      if (mode === 'client' && thread.token) {
+        WS.context.accessTokens.close(thread.token);
+        thread.token = null;
+      }
       req.reverted = true;
       req.stages.push({ stage: 'reverted', processSid: req.processSid, effectiveSid: req.processSid });
     }
@@ -1715,6 +1773,8 @@
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon,
     accessToken, createUacTokenPair, requestElevation, uacPolicy, elevationAudit, systemIdentity,
+    srmAccessCheck, srmAccessCheckToken, srmAccessCheckSubject,
+    srmGenericMappings, srmMapGenericMask, privilegeState, usePrivilege,
     adjustTokenPrivilege, adjustTokenPrivileges, effectiveUserRights,
     recordPrivilegeQuery, publishPrivilegeLab, runAdjustDemo, runTraverseDemo,
     runBackupDemo, servicePrivilegeContexts, samLogonIdentity,

@@ -405,123 +405,76 @@ loopback                 127
   // Special (advanced) permission codes, as icacls names them. An ACE
   // rights value is either a basic bundle (F/M/RX/R/W) or a comma list
   // of these codes (e.g. 'WD,AD'); the list is stored as-is, never
-  // rounded up to a bundle. Each code covers exactly one coarse bit,
-  // and a coarse request is decided by its defining code: write data
-  // (WD) for Write, so denying WA alone does not block writing a file
-  // and denying WD,AD does not deny Read.
+  // rounded up to a bundle. ACEs reach the SRM as masks (aceMask),
+  // and a coarse request is its defining bit: write data (WD) for
+  // Write, so denying WA alone does not block writing a file and
+  // denying WD,AD does not deny Read.
   const SPECIAL_COVER = { RD: 'read', REA: 'read', RA: 'read', X: 'execute',
     WD: 'write', AD: 'write', WEA: 'write', WA: 'write',
     DE: 'delete', DC: 'delete', RC: 'readControl', WDAC: 'writeDac', WO: 'writeDac' };
-  const REQUEST_CODE = { read: 'RD', write: 'WD', execute: 'X', delete: 'DE',
-    readControl: 'RC', writeDac: 'WDAC' };
   const isSpecialRights = rights => typeof rights === 'string' && rights.includes(',');
-  function aceCovers(ace, right) {
-    if (!isSpecialRights(ace.rights))
-      return (RIGHTS_COVER[ace.rights] || []).includes(right);
-    return ace.rights.split(',').includes(REQUEST_CODE[right]);
-  }
   const coverOf = rights => isSpecialRights(rights)
     ? [...new Set(rights.split(',').map(code => SPECIAL_COVER[code]).filter(Boolean))]
     : (RIGHTS_COVER[rights] || []);
-  function tokenOf(identity) {
-    const token = WS.sec.accessToken(identity);
-    const sids = token?.tokenSids || [];
-    const denyOnly = new Set(((token && token.denyOnlySids) || []).map(s => s.toLowerCase()));
-    return { enabled: new Set(sids.map(s => s.toLowerCase()).filter(s => !denyOnly.has(s))),
-      denyOnly, all: new Set(sids.map(s => s.toLowerCase())) };
+  /* File-object checkpoint of the host SRM (M6). This file only
+   * translates the node descriptor and the coarse right into ACE
+   * masks; DACL order, deny-only/disabled groups, mandatory
+   * integrity and privilege-use marking are the host SRM's. The
+   * caller's token is the host-issued projection on the identity;
+   * there is no fallback to claimed identity SIDs. */
+  const RIGHT_MASK = { read: 0x1, write: 0x2, execute: 0x20, delete: 0x10000,
+    readControl: 0x20000, writeDac: 0x40000 };
+  const IL_RID = { Untrusted: 0, Low: 4096, Medium: 8192, High: 12288, System: 16384 };
+  function srmDescriptor(sec) {
+    return {
+      ownerSid: sec.owner || null,
+      dacl: (sec.aces || []).map(ace => ({ sid: ace.sid, type: ace.type,
+        mask: aceMask(ace.rights), inheritOnly: !!ace.io, inherited: !!ace.inherited })),
+      integrityRid: IL_RID[sec.integrity || 'Medium'] ?? IL_RID.Medium,
+      integrityPolicy: sec.integrityPolicy == null ? 1 : sec.integrityPolicy
+    };
   }
-  /** Real access check: deny ACEs match enabled and deny-only SIDs, allow
-   * ACEs only enabled ones; the owner always holds READ_CONTROL/WRITE_DAC. */
-  function accessAllowed(node, right, identity) {
+  function accessAllowed(node, right, identity, opts = {}) {
     const sec = node && node.security;
     if (!sec) return true;
     const id = identity || currentIdentity();
     if (!id || !id.principalSid) return true;
-    // Mandatory Integrity Control, evaluated before the DACL (and
-    // before owner-implicit WRITE_DAC): a token below the object's
-    // mandatory label is blocked for the access classes the label
-    // policy names — NW (0x1, the default) write/delete/WRITE_DAC,
-    // NR (0x2) read, NX (0x4) execute. An object with no explicit
-    // label is treated as Medium/NW, which is what stops Low code
-    // modifying unlabeled objects; READ_CONTROL (label query) is
-    // not a read-data access and is not blocked here.
-    {
-      const rank = { Untrusted: 0, Low: 1, Medium: 2, High: 3, System: 4 };
-      const tokenIl = WS.sec.accessToken(id)?.integrityLevel || 'Medium';
-      const objectIl = sec.integrity || 'Medium';
-      const policy = sec.integrityPolicy == null ? 1 : sec.integrityPolicy;
-      const bit = right === 'read' ? 2 : right === 'execute' ? 4
-        : (right === 'write' || right === 'delete' || right === 'writeDac') ? 1 : 0;
-      if (bit && (policy & bit)
-        && (rank[tokenIl] == null ? 2 : rank[tokenIl]) < (rank[objectIl] == null ? 2 : rank[objectIl]))
-        return false;
-    }
-    if ((right === 'readControl' || right === 'writeDac')
-      && sec.owner && sec.owner.toLowerCase() === id.principalSid.toLowerCase()) return true;
-    const token = tokenOf(id);
-    // A group-owned object (owner Administrators) still lets a member
-    // read the DACL with a filtered token; changing it needs the
-    // enabled group (elevation), so writeDac is not granted here.
-    if (right === 'readControl' && sec.owner && token.all.has(sec.owner.toLowerCase())) return true;
-    // Canonical DACL order: explicit deny, explicit allow, then
-    // inherited deny/allow by generation. The check stops at the
-    // first ACE that decides the requested right, so an explicit
-    // allow is not undone by an inherited deny, and a deny of Write
-    // never blocks Read (rights are checked per requested bit).
-    const ordered = [...(sec.aces || [])].sort((a, b) =>
-      (a.inherited ? 1 : 0) - (b.inherited ? 1 : 0)
-      || (a.type === 'deny' ? 0 : 1) - (b.type === 'deny' ? 0 : 1));
-    for (const ace of ordered) {
-      if (ace.io) continue; // (IO) inherit-only: applies to children, not this object
-      if (!aceCovers(ace, right)) continue;
-      const sid = ace.sid.toLowerCase();
-      if (ace.type === 'deny' && token.all.has(sid)) return false;
-      if (ace.type === 'allow' && token.enabled.has(sid)) return true;
-    }
-    // Administrators enabled in the token (elevated) can always read the DACL.
-    if ((right === 'readControl' || right === 'writeDac') && token.enabled.has('s-1-5-32-544')) return true;
-    return false;
+    const mask = RIGHT_MASK[right];
+    const privilegeOverrides = [];
+    if (opts.backupSemantics)
+      privilegeOverrides.push({
+        name: right === 'write' ? 'SeRestorePrivilege' : 'SeBackupPrivilege', mask });
+    if (opts.traverse)
+      privilegeOverrides.push({ name: 'SeChangeNotifyPrivilege', mask });
+    return WS.sec.srmAccessCheck(id, srmDescriptor(sec), mask, {
+      privilegeOverrides,
+      ownerGroupReadControl: true,
+      administratorsImplicitMask: RIGHT_MASK.readControl | RIGHT_MASK.writeDac
+    }).granted;
   }
-  function requireAccess(node, right, p) {
-    if (!accessAllowed(node, right)) throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
-  }
-  /** Enabled privilege in the caller's captured token, if any. */
-  function privilegeEnabled(name) {
-    const id = currentIdentity();
-    const token = WS.sec.accessToken(id);
-    const privilege = token && (token.privileges || []).find(p => p.name === name);
-    return !!(privilege && privilege.enabled);
+  function requireAccess(node, right, p, opts) {
+    if (!accessAllowed(node, right, null, opts)) throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
   }
   /**
    * Directory traverse check on opening a known path: each ancestor
-   * directory needs FILE_TRAVERSE (execute) unless the token holds the
-   * enabled SeChangeNotifyPrivilege, which skips traversal checks
-   * (it grants neither listing nor target access). Ancestors without a
-   * modelled descriptor are unrestricted, as elsewhere.
+   * directory needs FILE_TRAVERSE (execute); an enabled
+   * SeChangeNotifyPrivilege is the SRM privilege override for that
+   * bit (it grants neither listing nor target access, and is marked
+   * UsedForAccess only when it actually bypasses a denial).
+   * Ancestors without a modelled descriptor are unrestricted.
    */
   function requireTraverse(p) {
     if (!p || !Array.isArray(p.parts) || p.parts.length < 2) return;
-    if (privilegeEnabled('SeChangeNotifyPrivilege')) return;
     let node = root(p.drive);
     for (let i = 0; i < p.parts.length - 1; i++) {
       const entry = node && node.children && node.children[p.parts[i].toLowerCase()];
       if (!entry) return;
       node = deref(entry);
-      if (node && node.security && !accessAllowed(node, 'execute'))
+      if (node && node.security && !accessAllowed(node, 'execute', null, { traverse: true }))
         throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
       try { node = enter(entry, { drive: p.drive, parts: p.parts.slice(0, i + 1) }); }
       catch (e) { return; }
     }
-  }
-  /**
-   * Backup/restore intent (FILE_FLAG_BACKUP_SEMANTICS): with the
-   * matching privilege enabled, the open overrides the target DACL for
-   * read (SeBackupPrivilege) or write (SeRestorePrivilege) only.
-   * Ordinary opens are always evaluated against the DACL.
-   */
-  function backupIntentAllowed(right, opts) {
-    if (!opts || !opts.backupSemantics) return false;
-    return privilegeEnabled(right === 'write' ? 'SeRestorePrivilege' : 'SeBackupPrivilege');
   }
   const defaultAces = () => [
     { sid: 'S-1-5-32-544', type: 'allow', rights: 'F', oi: true, ci: true, inherited: true },
@@ -645,10 +598,10 @@ loopback                 127
   function recordSd(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-security-descriptor') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
+    const token = WS.sec.accessToken(id);
     sdAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      tokenSids: (token && token.tokenSids) || id.tokenSids || [],
+      tokenSids: (token && token.tokenSids) || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
       integrityLevel: (token && token.integrityLevel) || null,
       isElevated: !!(token && token.isElevated), ...(extra || {}) });
@@ -835,85 +788,38 @@ loopback                 127
     recordSd('sddl-demo', parsed.sddl, true);
     return { parsed, bytes, round, invalidRejected };
   }
-  /* ---------------- Lab 16 DACL access-check engine ----------------
-   * Sequential AccessCheck over the ACEs in their stored order (never
-   * re-sorted here: canonical order is an editing property, the check
-   * itself walks the list as written). Explicit-mask requests shrink
-   * RemainingAccess bit by bit; a matching deny that intersects the
-   * still-unsatisfied remainder denies at once; the check grants as
-   * soon as the remainder reaches zero, so later ACEs are not read.
-   * Allow ACEs match enabled SIDs only; deny ACEs also match
-   * deny-only SIDs; disabled non-deny-only SIDs match neither.
-   * Inherit-only ACEs do not apply to the object itself.
-   * MAXIMUM_ALLOWED (0x02000000) computes the granted set instead:
-   * allow bits accumulate, deny bits block only bits not yet granted.
-   * Generic bits are expanded through the object type's mapping
-   * (MapGenericMask) before the walk. */
+  /* ---------------- Lab 16 DACL observer ----------------
+   * The sequential AccessCheck itself is the host SRM (M6). Observer
+   * demos run it in stored order (canonical order is an editing
+   * property; the raw walk follows the list as written) over a
+   * hypothetical subject, so no real token is marked. Real file
+   * opens use canonical order through accessAllowed above. */
   const BUNDLE_MASK = { F: 0x1f01ff, M: 0x1301bf, RX: 0x1200a9, R: 0x120089, W: 0x120116 };
   const aceMask = rights => BUNDLE_MASK[rights]
     || String(rights).split(',').reduce((m, c) => m | (SPECIAL_MASK[c] || 0), 0);
-  const GENERIC_MAPPING = {
-    file: { read: 0x120089, write: 0x120116, execute: 0x1200a0, all: 0x1f01ff },
-    registry: { read: 0x20019, write: 0x20006, execute: 0x20019, all: 0xf003f },
-    service: { read: 0x2008d, write: 0x20002, execute: 0x20170, all: 0xf01ff }
-  };
   const MAXIMUM_ALLOWED = 0x02000000;
   function mapGenericMask(mask, objectType) {
-    const map = GENERIC_MAPPING[objectType] || GENERIC_MAPPING.file;
-    let out = mask & 0x0fffffff;
-    if (mask & 0x80000000) out |= map.read;
-    if (mask & 0x40000000) out |= map.write;
-    if (mask & 0x20000000) out |= map.execute;
-    if (mask & 0x10000000) out |= map.all;
-    return out >>> 0;
+    return WS.sec.srmMapGenericMask(mask, objectType || 'file');
   }
   /** aces: [{sid,type:'allow'|'deny',mask,io,inherited}];
-   * token: {enabled:[sid], denyOnly:[sid]}. Returns the decision and
-   * a per-ACE trace (matched, remaining before/after, outcome). */
+   * token: {enabled:[sid], denyOnly:[sid]}. Returns the SRM decision
+   * and a per-ACE trace (matched, remaining before/after, outcome). */
   function accessCheck(aces, token, requestMask, objectType) {
-    const enabled = new Set((token.enabled || []).map(s => s.toLowerCase()));
-    const denyOnly = new Set((token.denyOnly || []).map(s => s.toLowerCase()));
-    const trace = [];
-    if (requestMask & MAXIMUM_ALLOWED) {
-      let granted = 0, blocked = 0;
-      (aces || []).forEach((a, i) => {
-        const sid = String(a.sid).toLowerCase();
-        const matched = !a.io && (a.type === 'deny'
-          ? enabled.has(sid) || denyOnly.has(sid) : enabled.has(sid));
-        if (matched && a.type === 'deny') blocked |= a.mask & ~granted;
-        if (matched && a.type === 'allow') granted |= a.mask & ~blocked;
-        trace.push({ index: i, type: a.type, sid: a.sid, mask: a.mask, matched,
-          granted: granted >>> 0, outcome: matched ? a.type : 'skip' });
-      });
-      const specific = mapGenericMask(requestMask & ~MAXIMUM_ALLOWED, objectType);
-      const ok = (granted & specific) === specific;
-      return { granted: ok, grantedMask: granted >>> 0, remaining: (specific & ~granted) >>> 0, trace };
-    }
-    let remaining = mapGenericMask(requestMask, objectType);
-    let granted = false, decidedAt = -1;
-    for (let i = 0; i < (aces || []).length; i++) {
-      const a = aces[i];
-      const sid = String(a.sid).toLowerCase();
-      const matched = !a.io && (a.type === 'deny'
-        ? enabled.has(sid) || denyOnly.has(sid) : enabled.has(sid));
-      const before = remaining;
-      let outcome = 'skip';
-      if (matched && a.type === 'deny' && (a.mask & remaining)) {
-        outcome = 'deny'; decidedAt = i;
-        trace.push({ index: i, type: a.type, sid: a.sid, mask: a.mask, matched,
-          remainingBefore: before >>> 0, remainingAfter: remaining >>> 0, outcome });
-        break;
-      }
-      if (matched && a.type === 'allow') {
-        remaining &= ~a.mask;
-        outcome = remaining === 0 ? 'grant' : 'partial';
-      } else if (matched) outcome = 'no-intersect';
-      trace.push({ index: i, type: a.type, sid: a.sid, mask: a.mask, matched,
-        remainingBefore: before >>> 0, remainingAfter: remaining >>> 0, outcome });
-      if (remaining === 0) { granted = true; decidedAt = i; break; }
-    }
-    return { granted, grantedMask: (mapGenericMask(requestMask, objectType) & ~remaining) >>> 0,
-      remaining: remaining >>> 0, decidedAt, trace };
+    const decision = WS.sec.srmAccessCheckSubject({
+      userSid: (token.enabled || [])[0] || '',
+      enabledSids: token.enabled || [],
+      denyOnlySids: token.denyOnly || [],
+      disabledSids: token.disabled || []
+    }, {
+      ownerSid: null,
+      dacl: (aces || []).map(a => ({ sid: a.sid, type: a.type, mask: a.mask,
+        inheritOnly: !!a.io, inherited: !!a.inherited }))
+    }, requestMask, {
+      order: 'stored', genericObjectType: objectType || 'file',
+      ownerImplicitMask: 0, skipMandatoryCheck: true
+    });
+    return { granted: decision.granted, grantedMask: decision.grantedMask,
+      remaining: decision.remaining, decidedAt: decision.decidedAt, trace: decision.trace };
   }
   /** Canonical DACL order: explicit deny, explicit allow, inherited
    * deny, inherited allow. Editing tools write this order; the access
@@ -950,10 +856,10 @@ loopback                 127
   function recordDacl(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-dacl') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
+    const token = WS.sec.accessToken(id);
     daclAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      tokenSids: (token && token.tokenSids) || id.tokenSids || [],
+      tokenSids: (token && token.tokenSids) || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
       isElevated: !!(token && token.isElevated), ...(extra || {}) });
     if (daclAudit.length > 500) daclAudit.splice(0, daclAudit.length - 500);
@@ -1003,7 +909,7 @@ loopback                 127
   function recordSacl(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-sacl') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
+    const token = WS.sec.accessToken(id);
     saclAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       isElevated: !!(token && token.isElevated),
@@ -1016,10 +922,11 @@ loopback                 127
   function auditMatches(node, outcome, mask) {
     const sacl = (node && node.security && node.security.sacl) || [];
     if (!sacl.length) return [];
-    const token = tokenOf(currentIdentity());
+    const token = WS.sec.accessToken(currentIdentity());
+    const all = new Set(((token && token.tokenSids) || []).map(sid => sid.toLowerCase()));
     return sacl.filter(ace => !ace.io
       && (ace.type === outcome || ace.type === 'both')
-      && token.all.has(String(ace.sid).toLowerCase())
+      && all.has(String(ace.sid).toLowerCase())
       && (aceMask(ace.rights) & mask) !== 0);
   }
   /** Emit the object-access audit event for one phase of an operation.
@@ -1116,7 +1023,7 @@ loopback                 127
   function recordInherit(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-inheritance') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
+    const token = WS.sec.accessToken(id);
     inheritAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       isElevated: !!(token && token.isElevated),
@@ -1163,7 +1070,6 @@ loopback                 127
   const micAudit = [];
   let micDemos = {};
   const isMicPath = path => /^C:\\WinLab-MIC\\/i.test(String(path || ''));
-  const IL_RID = { Untrusted: 0, Low: 4096, Medium: 8192, High: 12288, System: 16384 };
   function publishMicLab() {
     try {
       if (!WS.context || WS.context.labId !== 'windows-mic') return;
@@ -1190,13 +1096,13 @@ loopback                 127
   function recordMic(action, detail, ok, extra) {
     if (!WS.context || WS.context.labId !== 'windows-mic') return;
     const id = currentIdentity() || {};
-    const token = id.uac && id.uac.currentToken;
+    const token = WS.sec.accessToken(id);
     micAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
-      tokenSids: (token && token.tokenSids) || id.tokenSids || [],
+      tokenSids: (token && token.tokenSids) || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
       integrityLevel: (token && token.integrityLevel) || null,
-      integrityRid: IL_RID[(token && token.integrityLevel) || id.integrityLevel] ?? null,
+      integrityRid: token ? (IL_RID[token.integrityLevel] ?? null) : null,
       isElevated: !!(token && token.isElevated), ...(extra || {}) });
     if (micAudit.length > 600) micAudit.splice(0, micAudit.length - 600);
     publishMicLab();
@@ -1302,7 +1208,7 @@ loopback                 127
         reportAces: fileAces('report.txt') };
     } else if (kind === 'generic') {
       const aces = fileAces('narrow.txt');
-      result = { mapping: GENERIC_MAPPING,
+      result = { mapping: WS.sec.srmGenericMappings(),
         narrowReadData: accessCheck(aces, aliceToken, 0x1, 'file'),
         narrowGenericRead: accessCheck(aces, aliceToken, 0x80000000, 'file'),
         reportGenericRead: accessCheck(fileAces('report.txt'), aliceToken, 0x80000000, 'file') };
@@ -1336,7 +1242,7 @@ loopback                 127
       result = { explicit: accessCheck(aces, aliceToken, 0x3, 'file'),
         maximum: accessCheck(aces, aliceToken, MAXIMUM_ALLOWED, 'file') };
     } else if (kind === 'types') {
-      result = { mapping: GENERIC_MAPPING,
+      result = { mapping: WS.sec.srmGenericMappings(),
         semantics: { file: 'FILE_WRITE_DATA', registry: 'KEY_SET_VALUE', service: 'SERVICE_CHANGE_CONFIG' } };
     } else if (kind === 'review') {
       const aces = fileAces('review.txt');
@@ -1486,12 +1392,11 @@ loopback                 127
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
     const openRight = opts.access === 'write' ? 'write' : 'read';
-    if (!backupIntentAllowed(openRight, opts) && !accessAllowed(w.node, openRight)) {
+    if (!accessAllowed(w.node, openRight, null, opts)) {
       emitObjectAudit(fmt(w.p), w.node, openRight, false, 'request');
       if (isSaclPath(fmt(w.p))) recordSacl('handle-open', fmt(w.p), false, { right: openRight, events: [] });
     }
-    if (!backupIntentAllowed(openRight, opts))
-      requireAccess(w.node, openRight, w.p);
+    requireAccess(w.node, openRight, w.p, opts);
     requireSharing(path, cwd, opts.access === 'write' ? 'write' : 'read');
     const handle = { id: ++handleSeq, path: full(path, cwd), access: opts.access || 'read',
       share: opts.share || 'None', ownerPid: opts.ownerPid || null };
@@ -1544,18 +1449,18 @@ loopback                 127
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
-    if (isSdPath(fmt(w.p)) && !backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
+    if (isSdPath(fmt(w.p)) && !accessAllowed(w.node, 'read', null, opts))
       sdAccessHook(fmt(w.p), 'read', false);
-    if (isDaclPath(fmt(w.p)) && !backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
+    if (isDaclPath(fmt(w.p)) && !accessAllowed(w.node, 'read', null, opts))
       daclAccessHook(fmt(w.p), 'read', false);
-    if (!backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read')) {
+    if (!accessAllowed(w.node, 'read', null, opts)) {
       saclAccessHook(fmt(w.p), 'read', false, w.node);
       if (/^C:\\WinLab-Session\\/i.test(fmt(w.p)) && WS.sec && WS.sec.recordLogonSession)
         WS.sec.recordLogonSession('read', fmt(w.p), false, currentIdentity());
       if (/^C:\\WinLab-Impersonation\\report\.txt$/i.test(fmt(w.p)) && WS.sec && WS.sec.recordImpersonation)
         WS.sec.recordImpersonation('direct-read', fmt(w.p), false, currentIdentity());
     }
-    if (!backupIntentAllowed('read', opts)) requireAccess(w.node, 'read', w.p);
+    requireAccess(w.node, 'read', w.p, opts);
     // Running-system hive files are held open exclusively: even an
     // administrator who passes the DACL cannot read the contents.
     if (/^c:\\windows\\system32\\config\\(sam|security|system|software|default)$/i.test(fmt(w.p))) {
@@ -1643,13 +1548,13 @@ loopback                 127
     if (w.node && opts.noClobber && !opts.stream) throw new FsError('Exists', `The file '${fmt(w.p)}' already exists.`, fmt(w.p));
     if (w.node && /R/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
-    if (w.node && isSdPath(fmt(w.p)) && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
+    if (w.node && isSdPath(fmt(w.p)) && !accessAllowed(w.node, 'write', null, opts))
       sdAccessHook(fmt(w.p), 'write', false);
-    if (w.node && isDaclPath(fmt(w.p)) && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
+    if (w.node && isDaclPath(fmt(w.p)) && !accessAllowed(w.node, 'write', null, opts))
       daclAccessHook(fmt(w.p), 'write', false);
-    if (w.node && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
+    if (w.node && !accessAllowed(w.node, 'write', null, opts))
       saclAccessHook(fmt(w.p), opts.append ? 'append' : 'write', false, w.node);
-    if (w.node && !backupIntentAllowed('write', opts)) requireAccess(w.node, 'write', w.p);
+    if (w.node) requireAccess(w.node, 'write', w.p, opts);
     if (w.node && !opts.handle) requireSharing(path, cwd, 'write');
     let node = w.node;
     if (!node) {
@@ -1970,10 +1875,17 @@ loopback                 127
         const auditPriv = (() => {
           const id = currentIdentity();
           const token = WS.sec.accessToken(id);
-          const held = token && (token.privileges || [])
-            .some(pr => pr.name === 'SeSecurityPrivilege');
-          return privilegeEnabled('SeSecurityPrivilege')
-            || (held && tokenOf(id).enabled.has('s-1-5-32-544'));
+          const state = WS.sec.privilegeState(id, 'SeSecurityPrivilege');
+          const adminsEnabled = !!token
+            && token.tokenSids.some(sid => sid.toUpperCase() === 'S-1-5-32-544')
+            && !(token.denyOnlySids || []).some(sid => sid.toUpperCase() === 'S-1-5-32-544');
+          // ACCESS_SYSTEM_SECURITY needs the privilege enabled; a
+          // held privilege in an elevated token is enabled on use,
+          // exactly as AdjustTokenPrivileges allows its owner.
+          return state.enabled
+            ? WS.sec.usePrivilege(id, 'SeSecurityPrivilege')
+            : state.held && adminsEnabled
+              && WS.sec.usePrivilege(id, 'SeSecurityPrivilege', { enable: true });
         })();
         if (wantAudit && !auditPriv)
           throw new FsError('AccessDenied',
@@ -2007,10 +1919,16 @@ loopback                 127
      *  and share permissions are not part of this calculation. */
     effectiveAccess: (path, cwd, sids, principalSid) => {
       const r = securityOf(path, cwd);
-      const identity = { principalSid: principalSid || (sids || [])[0], tokenSids: sids || [] };
+      const subject = { userSid: principalSid || (sids || [])[0] || '',
+        enabledSids: sids || [] };
       const rights = {};
       for (const right of ['read', 'write', 'execute', 'delete', 'readControl', 'writeDac'])
-        rights[right] = accessAllowed(r.node, right, identity);
+        rights[right] = r.node.security
+          ? WS.sec.srmAccessCheckSubject(subject, srmDescriptor(r.node.security),
+              RIGHT_MASK[right], { skipMandatoryCheck: true,
+                ownerGroupReadControl: true,
+                administratorsImplicitMask: RIGHT_MASK.readControl | RIGHT_MASK.writeDac }).granted
+          : true;
       return rights;
     },
     sddl: (path, cwd) => sddlOf(securityOf(path, cwd).security),
@@ -2090,7 +2008,7 @@ loopback                 127
       const id = currentIdentity() || {};
       const tokenIl = WS.sec.accessToken(id)?.integrityLevel || 'Medium';
       if ((rank[level] || 2) > (rank[tokenIl] || 2)
-        && !privilegeEnabled('SeRelabelPrivilege'))
+        && !WS.sec.usePrivilege(id, 'SeRelabelPrivilege'))
         throw new FsError('AccessDenied',
           `Access to the path '${full(path, cwd)}' is denied.`, full(path, cwd));
       return modifySecurity(path, cwd, node => {

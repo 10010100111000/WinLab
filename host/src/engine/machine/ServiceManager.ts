@@ -1,5 +1,6 @@
 import type { MachineEventBus } from './MachineEventBus';
 import type { PortBindingTable, PortHandler, TransportProtocol } from './PortBindingTable';
+import { srmAccessCheck, subjectFromSids } from '../security/SecurityReferenceMonitor';
 
 export type ServiceStartupType = 'auto' | 'manual' | 'disabled';
 export type ServiceRuntimeStatus = 'stopped' | 'starting' | 'running' | 'stopping' | 'failed';
@@ -20,7 +21,16 @@ export interface ServiceLifecycleContext {
 
 export type ServiceRight = 'queryStatus' | 'queryConfig' | 'start' | 'stop' | 'changeConfig' | 'readSecurity';
 export interface ServiceAce { readonly sid: string; readonly type: 'allow' | 'deny'; readonly rights: readonly ServiceRight[] }
-export interface ServiceCaller { readonly tokenSids: readonly string[]; readonly denyOnlySids?: readonly string[] }
+/** Caller token facts from the host-issued projection: group
+ *  attributes and integrity ride along so the SRM sees deny-only and
+ *  disabled groups exactly as the token carries them. */
+export interface ServiceCaller {
+  readonly principalSid?: string;
+  readonly tokenSids: readonly string[];
+  readonly denyOnlySids?: readonly string[];
+  readonly groups?: readonly { sid: string; attributes: number }[];
+  readonly integrityRid?: number;
+}
 export class ServiceError extends Error {
   constructor(readonly code: number, message: string) { super(message); this.name = 'ServiceError'; }
 }
@@ -172,19 +182,37 @@ export class ServiceManager {
     return this.toView(record);
   }
 
-  /** Service-object DACL check. Deny-only SIDs match deny ACEs only,
-   * exactly as in a filtered UAC token; no caller means SCM/system. */
+  /** Service-object checkpoint of the host SRM (M6): deny-only and
+   *  disabled groups, canonical ACE order and mandatory integrity
+   *  NoWriteUp (a Low token cannot start/stop/reconfigure a service)
+   *  are the SRM's semantics. No caller means SCM/system internal. */
   accessCheck(name: string, right: ServiceRight, caller?: ServiceCaller): boolean {
     const record = this.requireRecord(name);
     if (!caller) return true;
+    const bits: Record<ServiceRight, number> = {
+      queryStatus: 0x0004, queryConfig: 0x0001, start: 0x0010,
+      stop: 0x0020, changeConfig: 0x0002, readSecurity: 0x00020000
+    };
     const denyOnly = new Set((caller.denyOnlySids ?? []).map(x => x.toUpperCase()));
-    const sids = new Set(caller.tokenSids.map(x => x.toUpperCase()));
+    const subject = subjectFromSids({
+      userSid: caller.principalSid ?? caller.tokenSids[0] ?? '',
+      groups: caller.groups,
+      enabledSids: caller.groups ? undefined
+        : caller.tokenSids.filter(sid => !denyOnly.has(sid.toUpperCase())),
+      denyOnlySids: caller.groups ? undefined : caller.denyOnlySids,
+      integrityRid: caller.integrityRid
+    });
     const dacl = record.plugin.securityDescriptor ?? DEFAULT_SERVICE_DACL;
-    for (const ace of dacl) {
-      if (ace.type === 'deny' && ace.rights.includes(right) && sids.has(ace.sid.toUpperCase())) return false;
-    }
-    return dacl.some(ace => ace.type === 'allow' && ace.rights.includes(right)
-      && sids.has(ace.sid.toUpperCase()) && !denyOnly.has(ace.sid.toUpperCase()));
+    return srmAccessCheck(subject, {
+      ownerSid: null,
+      dacl: dacl.map(ace => ({ sid: ace.sid, type: ace.type,
+        mask: ace.rights.reduce((mask, r) => mask | bits[r], 0) }))
+    }, bits[right], {
+      ownerImplicitMask: 0,
+      writeClassMask: bits.start | bits.stop | bits.changeConfig,
+      readClassMask: bits.queryStatus | bits.queryConfig,
+      executeClassMask: 0
+    }).granted;
   }
 
   auditEntries(): ServiceAuditEntry[] { return this.auditLog.map(e => ({ ...e })); }

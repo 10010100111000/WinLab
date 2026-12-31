@@ -43,13 +43,17 @@
     try { userSid = currentUserSid(); } catch (e) {
       if (opts?.user) throw e;
     }
-    if (opts?.system) return { subject: {principalSid:SYSTEM,tokenSids:[SYSTEM]}, userSid, view:opts?.view };
+    if (opts?.system) return { subject: {principalSid:SYSTEM,tokenSids:[SYSTEM],
+      groups:[{sid:SYSTEM,attributes:0x7}],integrityRid:16384}, userSid, view:opts?.view };
     const identity = WS.fs?.currentIdentity?.() || WS.session || {};
     const token = WS.sec.accessToken(identity);
     const principalSid = token?.principalSid;
     if (!principalSid || !Array.isArray(token.tokenSids))
       throw new Error('Registry access requires an authenticated process access token.');
-    return { subject: {principalSid,tokenSids:token.tokenSids,denyOnlySids:token.denyOnlySids},
+    // Group attributes + integrity from the issued projection: the
+    // host SRM decides deny-only/disabled/MIC from these facts.
+    return { subject: {principalSid,tokenSids:token.tokenSids,denyOnlySids:token.denyOnlySids,
+        groups:token.groups,integrityRid:token.integrityRid},
       userSid, view:opts?.view };
   }
   function changed() {

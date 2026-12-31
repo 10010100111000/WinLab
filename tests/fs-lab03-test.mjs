@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { makeSecStub } from './srm-host-stub.mjs';
 
 /* Lab 03 (file system) mechanisms: volumes/drives, LiteralPath, attributes, timestamps, Format-Hex,
  * Get-FileHash, NTFS alternate data streams, hard links, directory junctions, environment folders,
@@ -27,8 +28,14 @@ function loadWorld(savedFs, labId) {
     },
     sys: { name: 'WS01', instant: () => new Date(), now: () => new Date(), view: () => ({ installDate: '2026-01-01T00:00:00.000Z', domain: null, build: '26100' }),
       isDC: () => false, on() {}, netbiosDomain: () => 'WS01' },
-    session: { loggedIn: true, user: 'Administrator', principalSid: 'S-1-5-21-1-2-3-500',
-      tokenSids: ['S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-4', 'S-1-2-1', 'S-1-5-21-1-2-3-500'] },
+    session: { loggedIn: true, user: 'Administrator', principalName: 'Administrator',
+      principalSid: 'S-1-5-21-1-2-3-500',
+      tokenSids: ['S-1-1-0', 'S-1-5-32-544', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-4', 'S-1-2-1', 'S-1-5-21-1-2-3-500'],
+      uac: { currentToken: { principalSid: 'S-1-5-21-1-2-3-500',
+        tokenSids: ['S-1-1-0', 'S-1-5-32-544', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-4', 'S-1-2-1', 'S-1-5-21-1-2-3-500'],
+        denyOnlySids: [], integrityLevel: 'High', integrityRid: 12288, isElevated: true,
+        privileges: [{ name: 'SeChangeNotifyPrivilege', enabled: true }] } } },
+    sec: makeSecStub(),
     features: { on() {}, isInstalled: () => false, install() {} },
     net: { isLocalHost: h => /^(ws01|localhost)$/i.test(h), resolve: async () => ({ ok: false }) },
     sam: { users: () => [], groups: () => [] },

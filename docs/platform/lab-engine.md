@@ -139,14 +139,14 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 
 - Windows 注册表基线与实验预设在桌面启动、SAM 可用后显式执行 `WS.registry.initialize()`，只对尚未初始化的机器域写入初始值；`getValue`、`keyExists`、`listValues` 等查询绝不补种已删除的键和值。
 - 注册表持久化事实仍由唯一的 MachineKernel `os.registry` 扩展域持有。Regedit、CMD 与 PowerShell 共享 `WS.registry`，不创建第二份权威存储。
-- 当前 JS 层的 DACL 与 HKCR 行为仍是过渡实现，尚无内核级句柄或统一 SRM；不得据此声称完整兼容 Windows。
+- HKCR 行为仍是过渡实现；访问检查已由 M6 host SRM 统一（见下），但仍无内核级句柄表，不得据此声称完整兼容 Windows。
 
 ### Registry M1：逻辑 Hive、Provider、句柄与唯一数据源
 
 - `host/src/engine/objects/registry/RegistryEngine.ts` 是机器注册表唯一操作入口，所有 GUI、CMD、PowerShell 操作通过 `js/model/registry.js` 无状态薄适配器同步直调。键值数据只存于 `MachineKernel` 的 `os.registry`，结构版本 3，使用 JSON 兼容的逻辑 Hive；HKLM 的 SYSTEM/SOFTWARE/SAM/SECURITY 是四个独立 Hive 容器，HKLM 根只做枚举合并，不能在其下新建顶层键；REGF/`.hv` 编解码不参与运行。
 - `RegistryNamespace.ts` 负责根键/用户 Hive/WOW64 路由；`RegistryProvider.ts` 直接操作 `RegistryHive.ts`，不复制状态；`RegistryMigration.ts` 对旧平铺状态与版本 2 单 machine blob 进行一次性就地替换（版本 2 按顶层键拆入四容器，HARDWARE 为易失键不迁移），失败即报错，不设置旧读取回退。
 - `RegistryHandleTable.ts` 只保存键对象 ID、提供者与访问掩码。打开句柄以调用者 Token、有效 DACL 和请求的访问掩码授权；后续操作校验已授予权限；句柄关闭和机器关机后失效，删除后重建同名键不复活旧对象引用。SYSTEM 以显式主体参与 DACL 授权，不享有无条件绕过。
-- `RegistryAccess.ts` 实施 M1 注册表权限检查，后续统一 SRM 应复用其公共访问语义，不在桌面 JS 中再构造令牌或计算 DACL。适配器不提供隐式 SYSTEM：调用方必须显式声明 `{user:true}`（交互令牌）或 `{system:true}`（系统上下文），都不传或都传直接报错；服务、GPO、环境预置等系统模型显式标注 system，最终仍需经过 DACL；用户命令必须提供现有访问令牌，不凭空添加管理员组。
+- `RegistryAccess.ts` 只把注册表描述符翻译为 ACE 掩码，授权语义由 M6 host SRM 实施；桌面 JS 不构造令牌、不计算 DACL。适配器不提供隐式 SYSTEM：调用方必须显式声明 `{user:true}`（交互令牌）或 `{system:true}`（系统上下文），都不传或都传直接报错；服务、GPO、环境预置等系统模型显式标注 system，最终仍需经过 DACL；用户命令必须提供现有访问令牌，不凭空添加管理员组。
 - `RegistryRegFile.ts` 仅负责 .reg 文本的导入导出，`RegistryLabCheck.ts` 从相同 Machine-owned RegistryEngine 读取事实并计算检查结果，不再依赖桌面发布的易失快照。
 - sam/security 容器根自预置起为 SYSTEM 独占 DACL（protected）。M2 起 SAM 账户数据直接落入 sam 容器并经 `SamProvider` 受控视图暴露；LSA 密钥待 M3 落入 security 容器，不另建第二份存储。
 
@@ -154,11 +154,18 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 
 - LSASS 继续管理登录会话与凭据。登录通过后，`LogonTokenFactory` 根据已验证的账户、组和当时的有效用户权限策略生成令牌，由 `TokenManager` 保存。SAM、目录成员关系或权限策略的后续修改在下一次登录时生效。
 - `TokenManager` 在内存中保存按实验和机器隔离的令牌，每个对象拥有独立的 TokenId 和 ModifiedId。句柄包含授权掩码，复制保留 AuthenticationId，并创建独立的组和权限状态。完整令牌和受限令牌分别保存，通过链接关联。完整性标签独立于普通授权组。
-- LSASS 会话和已打开的句柄分别持有令牌引用。注销释放会话引用，关闭句柄释放该句柄的引用。机器重启由 `LabServices` 撤销该机器的所有令牌和句柄。KVM 桌面通过 `DesktopTokenAccess` 读取不可变视图，现有进程模型使用这些视图，进程和线程的内核引用管理留待 M6。
-- SRM 授权、完整性强制与权限使用记录由 M6 负责。
+- LSASS 会话和已打开的句柄分别持有令牌引用。注销释放会话引用，关闭句柄释放该句柄的引用。机器重启由 `LabServices` 撤销该机器的所有令牌和句柄。KVM 桌面通过 `DesktopTokenAccess` 读取不可变视图，进程模型绑定这些视图（M6）。
 
 ### M5 UAC 与 AppInfo
 
 - UAC 策略的唯一权威是机器注册表 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`（`EnableLUA`、`FilterAdministratorToken`、`ConsentPromptBehaviorAdmin/User`、`PromptOnSecureDesktop`、`LocalAccountTokenFilterPolicy`、`EnableVirtualization`，初始化时种入默认值，组策略写同一键），与 M3 SECURITY 容器内的账户策略/用户权利是两回事，不另建 UAC 设置库。host `UacPolicyAuthority` 读取并区分配置值与本机启动时捕获的有效值：`EnableLUA` 变更需重启（`rebootRequired`），其余值即时生效（`FilterAdministratorToken` 在内置 Administrator 下次登录重建令牌对时生效）。
 - 管理员批准模式下交互式登录（控制台/远程）建立关联的完整/过滤令牌对：过滤只把 Administrators 与 S-1-5-114 标为 deny-only（不删 SID、不改完整令牌），Medium 完整性、特权按启用组重算；内置 Administrator 默认豁免，`FilterAdministratorToken=1` 时同样分拆。服务/批处理/网络登录不套交互 UAC；远程 UAC 下本地管理员账户（非内置 Administrator、非域管理员）的网络令牌被过滤且无链接完整令牌，`LocalAccountTokenFilterPolicy=1` 时恢复完整令牌。
 - 提升请求由 host `AppInfoService` 协调：唯一请求 ID、绑定机器/登录会话/操作、状态机（pending→approved/cancelled/denied/expired）、一次性消费不可重放、前端伪造批准标志或伪造令牌投影一律拒绝；链接完整令牌永不下发桌面，同意提升只为新进程复制完整令牌，原过滤令牌与桌面不变。标准用户凭据提升经本地 SAM 验证、结果身份是该管理员的新次要登录会话、原令牌不变、不存明文。执行级别 `asInvoker` 不提升、`highestAvailable` 仅管理员分拆时提示、`requireAdministrator` 必提示；`ConsentPromptBehaviorAdmin=0` 静默、标准用户行为 0 自动拒绝。安全桌面只模拟对话框，不宣称隔离；虚拟化只有令牌元数据（Allowed/Enabled），不做重定向。审计由 host 记录且不含凭据、不编造事件 ID。计划任务 RunLevel Highest/Limited 的令牌选择也经 host。
+
+### M6 SRM 与进程令牌绑定
+
+- host `SecurityReferenceMonitor` 是 Lab 摸得到的检查点（文件、注册表键、服务、进程对象）的唯一访问检查入口：规范 DACL 顺序（显式 Deny、显式 Allow、继承 Deny、继承 Allow）逐位收缩 RemainingAccess；deny-only 组只匹配 Deny ACE、disabled 组两者都不匹配；完整性强制在 DACL 与所有者隐含权之前（无标签对象为 Medium/NoWriteUp，低完整性令牌不能写高完整性对象，NR/NX 按标签策略）；所有者隐含 READ_CONTROL/WRITE_DAC；MAXIMUM_ALLOWED 计算授予集。Lab 16 observer demo 用 stored 顺序跑同一引擎，展示原始逐 ACE 走向。
+- 特权覆盖（备份/恢复意图、SeChangeNotifyPrivilege 穿越、SeDebugPrivilege）是 DACL/MIC 拒绝后的回退：只有实际靠特权授予时才在真实令牌上标记 `SE_PRIVILEGE_USED_FOR_ACCESS`，不需要时不标记；held 但 disabled 的特权不授予。
+- 文件检查点（`js/model/fs.js`）只翻译描述符与粗粒度权利为掩码，经 `WS.sec.srmAccessCheck` 用 host 签发的令牌视图检查；伪造投影被 host 拒绝，不回退到身份自称的 SID。注册表与服务检查点在 host 内直接调 SRM，调用方传令牌组属性与完整性。目录对象访问（属性集 GUID 语义）仍是独立求值器，不在本件范围。
+- 进程对象在创建时绑定主令牌：指定身份（提升 Full 令牌、runas、计划任务主体）优先，未指定时继承父进程令牌；查询返回绑定的令牌投影，创建身份不变则投影稳定。线程模拟令牌只在现有 Lab 13/24 线程模型里接通（访问检查跑在线程模拟令牌上，进程主令牌不变），进程模型本身没有线程对象，不硬造。
+- 不是完整 SRM 内核仿真：无 SACL 生成（审计仍归对象引擎）、无受限令牌二次求值、无对象类型 GUID ACE。

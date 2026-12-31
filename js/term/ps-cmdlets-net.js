@@ -1158,12 +1158,13 @@
   // standard user gets Access is denied and nothing changes.
   const laAdminCheck = ctx => {
     const identity = (ctx.session && ctx.session.identity) || WS.session;
-    const token = identity && identity.uac && identity.uac.currentToken;
-    const sids = ((token && token.tokenSids) || (identity && identity.tokenSids) || [])
-      .map(x => String(x).toLowerCase());
-    const denyOnly = new Set(((token && token.denyOnlySids) || []).map(x => String(x).toLowerCase()));
-    const elevated = sids.includes('s-1-5-18')
-      || (sids.includes('s-1-5-32-544') && !denyOnly.has('s-1-5-32-544'));
+    // Host SRM against the issued token: SYSTEM or an enabled
+    // Administrators group (deny-only does not count).
+    const elevated = !!(WS.sec && WS.sec.srmAccessCheck && WS.sec.srmAccessCheck(identity, {
+      ownerSid: null,
+      dacl: [{ sid: 'S-1-5-18', type: 'allow', mask: 0x1 },
+        { sid: 'S-1-5-32-544', type: 'allow', mask: 0x1 }]
+    }, 0x1, { ownerImplicitMask: 0, skipMandatoryCheck: true }).granted);
     if (!elevated) ctx.throw({ message: 'Access is denied.', category: 'PermissionDenied',
       exception: 'UnauthorizedAccessException',
       id: `AccessDenied,Microsoft.PowerShell.Commands.${ctx.name.replace('-', '')}Command` });

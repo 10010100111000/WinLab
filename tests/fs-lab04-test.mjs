@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { makeSecStub } from './srm-host-stub.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const source = fs.readFileSync(path.join(here, '../js/plugins/filesystem-fixtures.js'), 'utf8') + '\n' + fs.readFileSync(path.join(here, '../js/model/fs.js'), 'utf8');
@@ -58,6 +59,7 @@ function loadFs(labId = 'windows-access') {
       credentials: users.map(u => ({ machine: 'WS01', username: u.name })) },
     session: admin(false),
     sam: { users: () => users, groups: () => groups },
+    sec: makeSecStub(),
     features: { on() {}, isInstalled: () => false },
     net: { isLocalHost: () => false },
     storage: null

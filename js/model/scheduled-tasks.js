@@ -31,29 +31,30 @@
   function caller() {
     return (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session || null;
   }
-  function tokenOf(identity) {
-    const cur = WS.sec.accessToken(identity);
-    const sids = cur?.tokenSids || [];
-    const denyOnly = new Set(((cur && cur.denyOnlySids) || []).map(s => s.toLowerCase()));
-    return {
-      all: new Set(sids.map(s => String(s).toLowerCase())),
-      enabled: new Set(sids.map(s => String(s).toLowerCase()).filter(s => !denyOnly.has(s)))
-    };
-  }
-  const isAdminEnabled = identity => tokenOf(identity).enabled.has(ADMIN_SID.toLowerCase());
+  const TASK_RIGHTS = { Read: 0x1, Run: 0x2, Write: 0x4, Delete: 0x8 };
+  const isAdminEnabled = identity => WS.sec.srmAccessCheck(identity, {
+    ownerSid: null,
+    dacl: [{ sid: ADMIN_SID, type: 'allow', mask: TASK_RIGHTS.Write }]
+  }, TASK_RIGHTS.Write, { ownerImplicitMask: 0, skipMandatoryCheck: true }).granted;
+  /** Task-object checkpoint of the host SRM: deny entries match
+   *  deny-only groups, allow entries need enabled groups, and an
+   *  enabled Administrators group holds every right unless a deny
+   *  decided first. */
   function allowed(task, right, identity) {
     const id = identity || caller();
     if (!id || !id.principalSid) return true; // boot/system context
     if (id.principalSid === SYSTEM_SID) return true;
-    const token = tokenOf(id);
-    for (const ace of task.security.aces || []) {
-      if (ace.type === 'deny' && ace.rights.includes(right) && token.all.has(ace.sid.toLowerCase())) return false;
-    }
-    if (token.enabled.has(ADMIN_SID.toLowerCase())) return true;
-    for (const ace of task.security.aces || []) {
-      if (ace.type === 'allow' && ace.rights.includes(right) && token.enabled.has(ace.sid.toLowerCase())) return true;
-    }
-    return false;
+    const mask = TASK_RIGHTS[right] || 0;
+    return WS.sec.srmAccessCheck(id, {
+      ownerSid: task.security.owner || null,
+      dacl: (task.security.aces || []).map(ace => ({ sid: ace.sid, type: ace.type,
+        mask: (ace.rights || []).reduce((m, r) => m | (TASK_RIGHTS[r] || 0), 0) }))
+    }, mask, {
+      ownerImplicitMask: 0,
+      administratorsImplicitMask: 0xf,
+      writeClassMask: TASK_RIGHTS.Write | TASK_RIGHTS.Delete,
+      readClassMask: 0, executeClassMask: 0
+    }).granted;
   }
   function audit(action, task, ok, code, detail) {
     const id = caller();
