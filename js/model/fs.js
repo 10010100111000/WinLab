@@ -211,11 +211,28 @@ loopback                 127
     root.children.winlab = winlab;
   }
 
+  /** Lab 06 (windows-uac) seed: C:\\WinLab\\Protected (SYSTEM and
+   *  Administrators Full control, Users Read & execute, protected DACL)
+   *  so a filtered admin token reads but cannot write, the elevated
+   *  token writes. C:\\WinLab itself lets Users traverse/modify so
+   *  Task 4 can create integrity.txt there. */
+  function seedUacLab(root) {
+    const prot = D('Protected');
+    prot.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', true, true)] };
+    const winlab = D('WinLab', prot);
+    winlab.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'M', false, false)] };
+    root.children.winlab = winlab;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
     if (WS.context && WS.context.labId === 'windows-filesystem') seedFilesystemLab(c, files);
     if (WS.context && WS.context.labId === 'windows-access') seedAccessLab(c);
+    if (WS.context && WS.context.labId === 'windows-uac') seedUacLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -482,6 +499,14 @@ loopback                 127
     if (!id || !id.principalSid) return true;
     if ((right === 'readControl' || right === 'writeDac')
       && sec.owner && sec.owner.toLowerCase() === id.principalSid.toLowerCase()) return true;
+    // Mandatory Integrity Control: No Write Up. A token below the
+    // object's mandatory label cannot write/delete/change the DACL,
+    // even when the DACL allows it; reading is not blocked by default.
+    if (sec.integrity && (right === 'write' || right === 'delete' || right === 'writeDac')) {
+      const rank = { Low: 1, Medium: 2, High: 3, System: 4 };
+      const tokenIl = (id.uac && id.uac.currentToken && id.uac.currentToken.integrityLevel) || 'Medium';
+      if ((rank[tokenIl] || 2) < (rank[sec.integrity] || 2)) return false;
+    }
     const token = tokenOf(id);
     // A group-owned object (owner Administrators) still lets a member
     // read the DACL with a filtered token; changing it needs the
@@ -1149,6 +1174,11 @@ loopback                 127
         node.security.protected = true;
         node.security.aces = node.security.aces.filter(ace => !ace.inherited);
       } else throw new FsError('InvalidName', `Unknown inheritance mode: ${mode}`, fmt(w.p));
+    }),
+    /** icacls /setintegritylevel (OI)(CI)H — mandatory label on the
+     *  security descriptor; requires WRITE_DAC like other SD edits. */
+    setIntegrityLevel: (path, cwd, level) => modifySecurity(path, cwd, node => {
+      node.security.integrity = level;
     }),
     /** icacls /reset — drop explicit ACEs and re-inherit from the parent. */
     resetSecurity: (path, cwd) => modifySecurity(path, cwd, (node, w) => {

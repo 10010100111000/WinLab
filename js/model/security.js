@@ -209,7 +209,29 @@
     const normalized = String(value || '').replace(/[-_\s]/g, '').toLowerCase();
     return Object.keys(LOGON_TYPES).find(name => name.toLowerCase() === normalized) || null;
   }
+  const UAC_REG_KEY = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
+  const UAC_DEFAULTS = { EnableLUA: 1, ConsentPromptBehaviorAdmin: 5,
+    ConsentPromptBehaviorUser: 3, PromptOnSecureDesktop: 1, FilterAdministratorToken: 0 };
+  /** Real UAC policy from the registry (Group Policy writes here too).
+   *  Defaults per Microsoft: EnableLUA=1, ConsentPromptBehaviorAdmin=5
+   *  (consent for non-Windows binaries), ConsentPromptBehaviorUser=3
+   *  (prompt for credentials), PromptOnSecureDesktop=1,
+   *  FilterAdministratorToken=0 (built-in Administrator exempt). */
+  function uacPolicy() {
+    const out = { ...UAC_DEFAULTS };
+    try {
+      for (const key of Object.keys(UAC_DEFAULTS)) {
+        const v = WS.registry && WS.registry.getValue(UAC_REG_KEY, key);
+        if (v && typeof v.data === 'number') out[key] = v.data;
+        else if (WS.registry) WS.registry.setValue(UAC_REG_KEY, key, 'REG_DWORD', UAC_DEFAULTS[key]);
+      }
+    } catch (e) { /* registry not ready: defaults */ }
+    return out;
+  }
+  const elevationAudit = [];
   function effectiveUacBoolean(key, fallback) {
+    const reg = uacPolicy()[key];
+    if (typeof reg === 'number') return reg !== 0;
     const value = WS.gpo && typeof WS.gpo.effective === 'function'
       ? WS.gpo.effective('computer', key) : undefined;
     if (typeof value === 'boolean') return value;
@@ -647,10 +669,41 @@
     if (!session || !session.principalSid) return null;
     const current = session.uac && session.uac.currentToken;
     if (current && current.isElevated) return session;
+    const policy = uacPolicy();
     const linked = session.uac && session.uac.linkedToken;
     if (linked) {
-      if (!await uacPrompt(appName, false)) return null;
+      // ConsentPromptBehaviorAdmin: 0 elevate silently, 1/3 credentials,
+      // 2/4/5 consent (5 = non-Windows binaries; our apps prompt).
+      const behavior = policy.ConsentPromptBehaviorAdmin;
+      if (behavior === 1 || behavior === 3) {
+        let verified = false;
+        const ok = await uacPrompt(appName, true, async (username, password) => {
+          try {
+            const r = await WS.runtime.requestEngine({ engine: 'auth', operation: 'interactive.logon',
+              arguments: { username: '.\\' + username.split('\\').pop(), password } });
+            verified = !!(r && r.ok && r.result.principal.sid === session.principalSid);
+          } catch (e) { verified = false; }
+          return verified ? null : 'The user name or password is incorrect.';
+        });
+        elevationAudit.push({ type: 'elevation', user: session.user, behavior, result: ok && verified ? 'approved-credentials' : 'cancelled' });
+        if (!ok || !verified) return null;
+      } else if (behavior !== 0) {
+        if (!await uacPrompt(appName, false)) {
+          elevationAudit.push({ type: 'elevation', user: session.user, behavior, result: 'cancelled' });
+          return null;
+        }
+        elevationAudit.push({ type: 'elevation', user: session.user, behavior, result: 'approved-consent' });
+      } else {
+        elevationAudit.push({ type: 'elevation', user: session.user, behavior, result: 'silent' });
+      }
       return { ...session, uac: { ...session.uac, currentToken: linked, elevationType: 'Full' } };
+    }
+    // ConsentPromptBehaviorUser: 0 automatically deny, 1/3 credentials.
+    if (policy.ConsentPromptBehaviorUser === 0) {
+      elevationAudit.push({ type: 'elevation', user: session.user, behavior: 0, result: 'auto-denied' });
+      await WS.ui.msgbox({ title: 'User Account Control', icon: 'error',
+        message: 'The requested operation requires elevation.' });
+      return null;
     }
     let response = null;
     const ok = await uacPrompt(appName, true, async (username, password) => {
@@ -662,6 +715,8 @@
       } catch (e) { response = { ok: false }; }
       return response.ok ? null : 'The user name or password is incorrect.';
     });
+    elevationAudit.push({ type: 'elevation', user: session.user, behavior: policy.ConsentPromptBehaviorUser,
+      result: ok && response && response.ok ? 'approved-credentials' : 'cancelled' });
     if (!ok || !response || !response.ok) return null;
     const { principal } = response.result;
     const identity = {
@@ -683,7 +738,7 @@
 
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
-    createLogonSessionId, createUacTokenPair, requestElevation, tokenPrivileges: resolveTokenPrivileges,
+    createLogonSessionId, createUacTokenPair, requestElevation, uacPolicy, elevationAudit, tokenPrivileges: resolveTokenPrivileges,
     adjustTokenPrivilege, authorizeServicePrimaryToken,
     createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
     beginServiceThreadImpersonation, endServiceThreadImpersonation,

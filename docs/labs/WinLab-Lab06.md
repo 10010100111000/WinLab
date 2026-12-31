@@ -6,7 +6,7 @@
 
 在 Windows 中，管理员账户并不意味着该账户启动的每个程序都拥有管理员权限。假设你使用管理员账户登录，打开浏览器阅读网页，再打开记事本编辑文件。如果这些程序默认都以完整管理员权限运行，那么普通的程序错误也可能影响整个系统。用户账户控制（User Account Control，UAC）正是为了减少这种不必要的高权限运行。
 
-本课使用隔离的 Windows 11 Pro 教学计算机 CLIENT01，Windows PowerShell 5.1，NTFS 系统卷。预置本地管理员 Alice（非 RID 500 内置管理员）和标准用户 Bob，两者均有独立密码，由实验环境提供。启用默认管理员审批模式及安全桌面；Alice 的提升采用同意提示，Bob 的提升采用凭据提示。管理员预置 `C:\WinLab\Protected`，SYSTEM 和 Administrators 完全控制，Users 读取和执行，不允许普通用户写入；目录不包含其他授权。实验不改变真实机器的 UAC 配置。下文输出为示意，SID、PID 和显示语言以实际环境为准。
+本课使用隔离的 Windows 11 Pro 教学计算机 WS01，Windows PowerShell 5.1，NTFS 系统卷。预置本地管理员 labadmin（非 RID 500 内置管理员，密码见凭据面板）和标准用户 bob（密码见凭据面板）。下文 Alice 即 labadmin。启用默认管理员审批模式及安全桌面；Alice 的提升采用同意提示，Bob 的提升采用凭据提示。管理员预置 `C:\WinLab\Protected`，SYSTEM 和 Administrators 完全控制，Users 读取和执行，不允许普通用户写入；目录不包含其他授权。实验不改变真实机器的 UAC 配置。下文输出为示意，SID、PID 和显示语言以实际环境为准。
 
 ## Task 1：管理员账户为什么也会遇到访问拒绝？
 
@@ -181,7 +181,7 @@ Start-Process -FilePath cmd.exe -Verb RunAs
 
 对照执行 `Start-Process -FilePath cmd.exe`，在普通启动的新窗口检查完整性级别。两个命令启动相同映像，但请求的启动方式不同。
 
-注意：CMD 的 `runas /user:CLIENT01\Alice cmd.exe` 主要用于以指定账户运行程序，并不等价于 Shell 的 RunAs 提升动词。切换账户和请求提升是两种操作，不能仅凭命令名称判断结果。
+注意：CMD 的 `runas /user:WS01\labadmin cmd.exe` 主要用于以指定账户运行程序，并不等价于 Shell 的 RunAs 提升动词。切换账户和请求提升是两种操作，不能仅凭命令名称判断结果。
 
 **完成条件：** 分别验证普通启动、取消提升和同意提升的结果。
 

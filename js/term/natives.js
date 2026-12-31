@@ -1134,6 +1134,13 @@
         WS.fs.removeAccess(path, io.cwd, sid, kind);
       }
       if (opts.includes('/reset')) WS.fs.resetSecurity(path, io.cwd);
+      const ilIdx = args.findIndex(a => lc(a) === '/setintegritylevel');
+      if (ilIdx >= 0) {
+        const spec = String(args[ilIdx + 1] || '').toUpperCase();
+        const level = { L: 'Low', M: 'Medium', H: 'High' }[spec.replace(/\((OI|CI)\)/g, '')];
+        if (!level) { io.writeLine('Invalid parameter.'); return 1; }
+        WS.fs.setIntegrityLevel(path, io.cwd, level);
+      }
     } catch (e) {
       if (e instanceof WS.fs.Error) {
         io.writeLine(e.code === 'AccessDenied' ? `${full}: Access is denied.` : `${full}: The system cannot find the file specified.`);
@@ -1155,6 +1162,7 @@
     }
     const lines = security.aces.map(ace =>
       `${WS.fs.sidName(ace.sid)}:${ace.type === 'deny' ? '(DENY)' : ''}${icaclsRightsText(ace)}`);
+    if (security.integrity) lines.push('Mandatory Label\\' + security.integrity + ' Mandatory Level:(NW)');
     io.writeLine(full + ' ' + (lines[0] || ''));
     for (const line of lines.slice(1)) io.writeLine(' '.repeat(full.length + 1) + line);
     io.writeLine('');
@@ -2785,7 +2793,7 @@ MOUNTVOL drive: /S
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
     ['msinfo32', 'msinfo32', 'System Information'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
-    ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
+    ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],
     ['fsmgmt.msc', 'fsmgmt', 'Shared Folders'], ['devmgmt.msc', 'devmgmt', 'Device Manager'], ['hdwwiz.cpl', 'devmgmt', 'Device Manager'],

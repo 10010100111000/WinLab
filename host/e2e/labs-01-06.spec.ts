@@ -509,3 +509,129 @@ test('Lab 05 processes', async ({ page }) => {
   await expect(tm.getByText(/WinLab-Review-1/).first()).toBeVisible({ timeout: 30_000 });
   await check(page, 'complete');
 });
+
+/* Lab 06: UAC. Expected values per Microsoft docs:
+ * - Filtered token: Administrators S-1-5-32-544 deny-only, Medium
+ *   S-1-16-8192; elevated: enabled, High S-1-16-12288, same user SID.
+ * - Defaults: EnableLUA=1, ConsentPromptBehaviorAdmin=5,
+ *   ConsentPromptBehaviorUser=3, PromptOnSecureDesktop=1,
+ *   FilterAdministratorToken=0. [UAC group policy settings]
+ * - icacls /setintegritylevel H sets High mandatory label; No Write
+ *   Up blocks Medium writes even when DACL allows Modify. [icacls/MIC] */
+async function signOutIn(page: Page, user: string, password: string) {
+  await page.getByTitle('Start', { exact: true }).click();
+  await page.locator('.start-user').click();
+  await page.locator('.menu-item').getByText(/^(Sign out|注销)$/).click();
+  const login = page.locator('#overlays .overlay.login, #overlays .overlay.lock').last();
+  await expect(login).toBeVisible({ timeout: 30_000 });
+  const other = login.getByText(/Other user|其他用户/);
+  if (await other.count() && await other.first().isVisible()) await other.first().click();
+  const userIn = login.locator('input:not([type="password"])').first();
+  if (await userIn.count() && await userIn.isVisible()) await userIn.fill(user);
+  await login.getByPlaceholder('Password', { exact: true }).fill(password);
+  await login.getByTitle('Submit').click();
+  await expect(page.locator('#taskbar')).toBeVisible({ timeout: 30_000 });
+}
+
+test('Lab 06 UAC', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-uac');
+  await openPowerShell(page);
+
+  // Task 1: filtered token denied write to Protected
+  let out = await runPs(page, 'whoami /groups | Select-String "S-1-5-32-544|S-1-16-8192" | Out-String -Width 200');
+  expect(out).toContain('S-1-5-32-544');
+  expect(out).toContain('deny only');
+  expect(out).toContain('S-1-16-8192');
+  out = await runPs(page, "try { Set-Content -LiteralPath 'C:\\WinLab\\Protected\\normal.txt' -Value normal -ErrorAction Stop; 'WR'+'OTE' } catch { 'DENIED' }; Get-ChildItem C:\\WinLab\\Protected | Out-String");
+  expect(out).toContain('DENIED');
+  expect(out).not.toContain('WROTE');
+  out = await runPs(page, 'net localgroup Administrators');
+  expect(out).toContain('labadmin');
+  await check(page, 'Task 2');
+
+  // Task 2: consent elevation writes
+  await typeInWin(psWindow(page), 'Start-Process powershell -Verb RunAs');
+  let yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(yes).toBeVisible({ timeout: 30_000 });
+  await yes.click();
+  const elevWin = termWindow(page, /Administrator:.*PowerShell/);
+  await expect(elevWin).toBeVisible({ timeout: 30_000 });
+  await markWindow(page, /Administrator:.*PowerShell/, 'uac-elev');
+  await typeInWin(page.locator('.win[data-e2e="uac-elev"]'),
+    "whoami /groups | Select-String 'S-1-16-12288'; Set-Content -LiteralPath 'C:\\WinLab\\Protected\\elevated.txt' -Value elevated; Get-Content -LiteralPath 'C:\\WinLab\\Protected\\elevated.txt'");
+  await expect(page.locator('.win[data-e2e="uac-elev"]')).toContainText('S-1-16-12288', { timeout: 30_000 });
+  await expect(page.locator('.win[data-e2e="uac-elev"]')).toContainText('elevated', { timeout: 30_000 });
+  await check(page, 'Task 3');
+
+  // Task 3: dual token (checker) + child inherits
+  out = await runPs(page, 'whoami /user');
+  expect(out).toMatch(/ws01\\labadmin\s+S-1-5-21-/);
+  await check(page, 'Task 4');
+
+  // Task 4: integrity label, Medium append denied despite Modify DACL
+  await typeInWin(page.locator('.win[data-e2e="uac-elev"]'),
+    "Set-Content -LiteralPath 'C:\\WinLab\\integrity.txt' -Value integrity; icacls C:\\WinLab\\integrity.txt /grant *S-1-5-32-545:`(M`); icacls C:\\WinLab\\integrity.txt /setintegritylevel H; icacls C:\\WinLab\\integrity.txt");
+  await expect(page.locator('.win[data-e2e="uac-elev"]')).toContainText('High Mandatory Level', { timeout: 30_000 });
+  out = await runPs(page, "Get-Content -LiteralPath 'C:\\WinLab\\integrity.txt'; try { Add-Content -LiteralPath 'C:\\WinLab\\integrity.txt' -Value test -ErrorAction Stop; 'APP'+'ENDED' } catch { 'MIC-DENIED' }");
+  expect(out).toContain('integrity');
+  expect(out).toContain('MIC-DENIED');
+  expect(out).not.toContain('APPENDED');
+  await check(page, 'Task 5');
+
+  // Task 5: bob credential elevation
+  await signOutIn(page, 'bob', 'WinLab2026!');
+  await openPowerShell(page);
+  out = await runPs(page, 'whoami');
+  expect(out).toContain('ws01\\bob');
+  await typeInWin(psWindow(page), 'Start-Process powershell -Verb RunAs');
+  const no = page.getByRole('button', { name: /^(No|否)$/ });
+  await expect(no).toBeVisible({ timeout: 30_000 });
+  await no.click();
+  await typeInWin(psWindow(page), 'Start-Process powershell -Verb RunAs');
+  const userIn = page.getByPlaceholder(/User name|用户名/);
+  await expect(userIn).toBeVisible({ timeout: 30_000 });
+  await userIn.fill('labadmin');
+  await page.getByPlaceholder('Password', { exact: true }).last().fill(ADMIN_PW);
+  yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await yes.click();
+  const bobElev = termWindow(page, /Administrator:.*PowerShell/);
+  await expect(bobElev).toBeVisible({ timeout: 30_000 });
+  await typeInWin(bobElev, 'whoami');
+  await expect(bobElev).toContainText('ws01\\labadmin', { timeout: 30_000 });
+  await check(page, 'Task 6');
+
+  // Task 6: back to labadmin, cancel then approve RunAs
+  await signOutIn(page, 'labadmin', ADMIN_PW);
+  await openPowerShell(page);
+  await typeInWin(psWindow(page), 'Start-Process cmd -Verb RunAs');
+  await expect(page.getByRole('button', { name: /^(No|否)$/ })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: /^(No|否)$/ }).click();
+  await typeInWin(psWindow(page), 'Start-Process cmd -Verb RunAs');
+  yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(yes).toBeVisible({ timeout: 30_000 });
+  await yes.click();
+  const elevCmd = termWindow(page, /Administrator:.*(Command Prompt|cmd)/);
+  await expect(elevCmd).toBeVisible({ timeout: 30_000 });
+  await typeInWin(elevCmd, 'whoami /groups');
+  await expect(elevCmd).toContainText('S-1-16-12288', { timeout: 30_000 });
+  await check(page, 'Task 7');
+
+  // Task 7: policy registry values + secpol GUI opens
+  out = await runPs(page, "Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' | Select-Object EnableLUA, ConsentPromptBehaviorAdmin, ConsentPromptBehaviorUser, PromptOnSecureDesktop, FilterAdministratorToken | Format-List | Out-String");
+  expect(out).toMatch(/EnableLUA\s*:\s*1/);
+  expect(out).toMatch(/ConsentPromptBehaviorAdmin\s*:\s*5/);
+  expect(out).toMatch(/ConsentPromptBehaviorUser\s*:\s*3/);
+  expect(out).toMatch(/PromptOnSecureDesktop\s*:\s*1/);
+  expect(out).toMatch(/FilterAdministratorToken\s*:\s*0/);
+  await runPs(page, 'secpol.msc');
+  await expect(page.locator('.win:visible').filter({ hasText: /Local Security Policy|本地安全策略|Local Group Policy/ }).last())
+    .toBeVisible({ timeout: 30_000 });
+  await check(page, 'Task 8');
+
+  // Task 8: review (checker reads audit + fixture)
+  out = await runPs(page, 'dir C:\\WinLab\\Protected; icacls C:\\WinLab\\integrity.txt');
+  expect(out).toContain('elevated.txt');
+  expect(out).toContain('High Mandatory Level');
+  await check(page, 'complete');
+});

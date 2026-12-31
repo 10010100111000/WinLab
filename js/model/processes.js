@@ -276,6 +276,20 @@
           sessionId: p.token.sessionId,
           privileges: (p.token.privileges || []).map(x => x.name) } : null
       });
+      try {
+        const prot = WS.fs.stat('C:\\WinLab\\Protected');
+        const elev = WS.fs.stat('C:\\WinLab\\Protected\\elevated.txt');
+        const norm = WS.fs.stat('C:\\WinLab\\Protected\\normal.txt');
+        const integ = WS.fs.stat('C:\\WinLab\\integrity.txt');
+        let integLabel = null;
+        try { integLabel = integ && WS.fs.getSecurity('C:\\WinLab\\integrity.txt').integrity; } catch (e) {}
+        WS.kvm.machine().setVolatile('lab.uac', {
+          policy: WS.sec && WS.sec.uacPolicy ? WS.sec.uacPolicy() : null,
+          elevationAudit: (WS.sec && WS.sec.elevationAudit || []).slice(-50),
+          protectedDir: !!prot, elevatedFile: !!elev, normalFile: !!norm,
+          integrityFile: !!integ, integrityLabel: integLabel || null
+        });
+      } catch (e) { /* uac snapshot best-effort */ }
       WS.kvm.machine().setVolatile('lab.processes', {
         processes: procs.map(plain),
         history: runtime().history.slice(-100),

@@ -493,4 +493,5 @@
     properties: localProperties, ICON };
   WS.apps.register({ id: 'gpme', name: 'Group Policy Management Editor', icon: ICON.security, hidden: true, launch: o => launch(o && o.gpo, o) });
   WS.apps.register({ id: 'gpedit', name: 'Local Group Policy Editor', icon: ICON.security, launch: o => launch('local', o), keywords: ['gpedit', 'gpedit.msc', 'local group policy', 'edit group policy'] });
+  WS.apps.register({ id: 'secpol', name: 'Local Security Policy', icon: ICON.security, launch: o => launch('local', o), keywords: ['secpol', 'secpol.msc', 'local security policy'] });
 })();
