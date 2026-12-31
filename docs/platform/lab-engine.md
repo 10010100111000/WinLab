@@ -142,9 +142,9 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 
 ### Registry M1：逻辑 Hive、Provider、句柄与唯一数据源
 
-- `host/src/engine/objects/registry/RegistryEngine.ts` 是机器注册表唯一操作入口，所有 GUI、CMD、PowerShell 操作通过 `js/model/registry.js` 无状态薄适配器同步直调。键值数据只存于 `MachineKernel` 的 `os.registry`，结构版本 2，使用 JSON 兼容的逻辑 Hive；REGF/`.hv` 编解码不参与运行。
-- `RegistryNamespace.ts` 负责根键/用户 Hive/WOW64 路由；`RegistryProvider.ts` 直接操作 `RegistryHive.ts`，不复制状态；`RegistryMigration.ts` 对旧 `machine/users` 平铺状态进行一次性就地替换，失败即报错，不设置旧读取回退。
+- `host/src/engine/objects/registry/RegistryEngine.ts` 是机器注册表唯一操作入口，所有 GUI、CMD、PowerShell 操作通过 `js/model/registry.js` 无状态薄适配器同步直调。键值数据只存于 `MachineKernel` 的 `os.registry`，结构版本 3，使用 JSON 兼容的逻辑 Hive；HKLM 的 SYSTEM/SOFTWARE/SAM/SECURITY 是四个独立 Hive 容器，HKLM 根只做枚举合并，不能在其下新建顶层键；REGF/`.hv` 编解码不参与运行。
+- `RegistryNamespace.ts` 负责根键/用户 Hive/WOW64 路由；`RegistryProvider.ts` 直接操作 `RegistryHive.ts`，不复制状态；`RegistryMigration.ts` 对旧平铺状态与版本 2 单 machine blob 进行一次性就地替换（版本 2 按顶层键拆入四容器，HARDWARE 为易失键不迁移），失败即报错，不设置旧读取回退。
 - `RegistryHandleTable.ts` 只保存键对象 ID、提供者与访问掩码。打开句柄以调用者 Token、有效 DACL 和请求的访问掩码授权；后续操作校验已授予权限；句柄关闭和机器关机后失效，删除后重建同名键不复活旧对象引用。SYSTEM 以显式主体参与 DACL 授权，不享有无条件绕过。
-- `RegistryAccess.ts` 实施 M1 注册表权限检查，后续统一 SRM 应复用其公共访问语义，不在桌面 JS 中再构造令牌或计算 DACL。现有服务、GPO 等系统模型写入由适配器提供明确 SYSTEM 主体，最终仍需经过 DACL；用户命令必须提供现有访问令牌，不凭空添加管理员组。
+- `RegistryAccess.ts` 实施 M1 注册表权限检查，后续统一 SRM 应复用其公共访问语义，不在桌面 JS 中再构造令牌或计算 DACL。适配器不提供隐式 SYSTEM：调用方必须显式声明 `{user:true}`（交互令牌）或 `{system:true}`（系统上下文），都不传或都传直接报错；服务、GPO、环境预置等系统模型显式标注 system，最终仍需经过 DACL；用户命令必须提供现有访问令牌，不凭空添加管理员组。
 - `RegistryRegFile.ts` 仅负责 .reg 文本的导入导出，`RegistryLabCheck.ts` 从相同 Machine-owned RegistryEngine 读取事实并计算检查结果，不再依赖桌面发布的易失快照。
-- M1 不将真实 SAM 账户数据或 LSA 密钥复制进 `HKLM\\SAM`/`HKLM\\SECURITY`。这里只保留受保护根键的注册表视图占位。SAM、LSA 各自的权威数据与专属 Provider 留待后续里程碑。
+- M1 不将真实 SAM 账户数据或 LSA 密钥复制进 `HKLM\\SAM`/`HKLM\\SECURITY`。sam/security 容器根自预置起为 SYSTEM 独占 DACL（protected），后续 SAM/LSA 权威数据直接落入这两个容器并经专属 Provider 暴露，不另建第二份存储。

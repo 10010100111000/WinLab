@@ -51,19 +51,19 @@
     const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + view.name;
     const start = view.startType === 'Disabled' ? 4 : view.startType === 'Manual' ? 3 : 2;
     try {
-      WS.registry.setValue(key, 'Type', 'REG_DWORD', view.serviceType === 'share' ? 0x20 : 0x10);
-      WS.registry.setValue(key, 'Start', 'REG_DWORD', start);
-      WS.registry.setValue(key, 'DelayedAutoStart', 'REG_DWORD', view.startType === 'AutomaticDelayedStart' ? 1 : 0);
-      WS.registry.setValue(key, 'ImagePath', 'REG_EXPAND_SZ', view.path);
-      WS.registry.setValue(key, 'DisplayName', 'REG_SZ', view.display);
-      WS.registry.setValue(key, 'Description', 'REG_SZ', view.description || '');
+      WS.registry.setValue(key, 'Type', 'REG_DWORD', view.serviceType === 'share' ? 0x20 : 0x10, { system: true });
+      WS.registry.setValue(key, 'Start', 'REG_DWORD', start, { system: true });
+      WS.registry.setValue(key, 'DelayedAutoStart', 'REG_DWORD', view.startType === 'AutomaticDelayedStart' ? 1 : 0, { system: true });
+      WS.registry.setValue(key, 'ImagePath', 'REG_EXPAND_SZ', view.path, { system: true });
+      WS.registry.setValue(key, 'DisplayName', 'REG_SZ', view.display, { system: true });
+      WS.registry.setValue(key, 'Description', 'REG_SZ', view.description || '', { system: true });
       WS.registry.setValue(key, 'ObjectName', 'REG_SZ',
         view.logon === 'Local System' ? 'LocalSystem'
           : view.logon.includes('\\') ? view.logon
-          : 'NT AUTHORITY\\' + view.logon.replace(/ /g, ''));
+          : 'NT AUTHORITY\\' + view.logon.replace(/ /g, ''), { system: true });
       if (view.dependsOn && view.dependsOn.length)
-        WS.registry.setValue(key, 'DependOnService', 'REG_MULTI_SZ', view.dependsOn);
-      else WS.registry.deleteValue(key, 'DependOnService');
+        WS.registry.setValue(key, 'DependOnService', 'REG_MULTI_SZ', view.dependsOn, { system: true });
+      else WS.registry.deleteValue(key, 'DependOnService', { system: true });
     } catch (error) { WS.runtime.reportError(error); }
   }
   function publish() {
@@ -74,7 +74,7 @@
       for (const name of ['WinLabDemo', 'WinLabReport', 'EventLog']) {
         const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + name;
         const values = {};
-        if (WS.registry) for (const v of WS.registry.listValues(key)) values[v.name] = v.data;
+        if (WS.registry) for (const v of WS.registry.listValues(key, { system: true })) values[v.name] = v.data;
         registry[name] = values;
       }
       let fileAcl = null;

@@ -246,7 +246,7 @@
     for (const entry of previousManaged) {
       const id = idOf(entry, previousUserSid);
       if (Object.prototype.hasOwnProperty.call(baseline, id)) {
-        WS.registry.restoreValue(pathOf(entry, previousUserSid), entry.valueName, baseline[id]);
+        WS.registry.restoreValue(pathOf(entry, previousUserSid), entry.valueName, baseline[id], { system: true });
       }
     }
 
@@ -255,7 +255,7 @@
     for (const directive of nextDeletedEntries) {
       if (directive.deleteAll === true || directive.valueName === '*') {
         const keyPath = pathOf(directive, userSid);
-        for (const value of WS.registry.listValues(keyPath)) addDeleted({ key: directive.key, valueName: value.name });
+        for (const value of WS.registry.listValues(keyPath, { system: true })) addDeleted({ key: directive.key, valueName: value.name });
       } else {
         addDeleted(directive);
       }
@@ -269,17 +269,17 @@
     for (const entry of nextManaged) {
       const id = idOf(entry, userSid);
       if (!Object.prototype.hasOwnProperty.call(baseline, id)) {
-        baseline[id] = WS.registry.snapshotValue(pathOf(entry, userSid), entry.valueName);
+        baseline[id] = WS.registry.snapshotValue(pathOf(entry, userSid), entry.valueName, { system: true });
       }
     }
 
     for (const entry of nextDeleted) {
-      WS.registry.deleteValue(pathOf(entry, userSid), entry.valueName);
+      WS.registry.deleteValue(pathOf(entry, userSid), entry.valueName, { system: true });
     }
     for (const entry of nextEntries) {
       const type = REGISTRY_POLICY_TYPES[entry.type];
       if (!type) throw new TypeError('The resultant Registry.pol contains an unsupported registry type.');
-      WS.registry.setValue(pathOf(entry, userSid), entry.valueName, type, entry.data);
+      WS.registry.setValue(pathOf(entry, userSid), entry.valueName, type, entry.data, { system: true });
     }
 
     const previousIds = new Set(previousManaged.map(entry => idOf(entry, previousUserSid)));

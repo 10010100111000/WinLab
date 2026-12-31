@@ -32,7 +32,7 @@ function loadRegistry() {
 
 test('desktop registry is only an adapter; typed values come from the injected machine engine',()=>{
   const {registry,calls}=loadRegistry();
-  assert.deepEqual(registry.getValue('HKLM\\Software\\Example','Value'),{
+  assert.deepEqual(registry.getValue('HKLM\\Software\\Example','Value',{system:true}),{
     name:'Value',type:'REG_SZ',data:'real-engine-result'
   });
   assert.equal(calls.at(-1).method,'getValue');
@@ -68,8 +68,8 @@ test('boot initialization passes the Lab 08 SIDs to machine-owned fixtures',()=>
 });
 test('registry file import and export call the injected file serializer, never a JS database',()=>{
   const {registry,calls}=loadRegistry();
-  assert.equal(registry.exportReg('HKLM\\SOFTWARE'),'REGFILE');
-  assert.equal(registry.importReg('REGFILE'),3);
+  assert.equal(registry.exportReg('HKLM\\SOFTWARE',{user:true}),'REGFILE');
+  assert.equal(registry.importReg('REGFILE',{user:true}),3);
   assert.equal(calls.filter(c=>c.method==='exportReg').length,1);
   assert.equal(calls.filter(c=>c.method==='importReg').length,1);
 });
@@ -79,4 +79,13 @@ test('HKCU resolves from the active process identity, not an invented SYSTEM acc
   WS.session.user={sid:'S-1-5-21-100-200-300-1102'};
   WS.fs.currentIdentity=()=>({principalSid:'S-1-5-21-100-200-300-1102',tokenSids:[]});
   assert.equal(registry.currentUserSid(),'S-1-5-21-100-200-300-1102');
+});
+
+test('calls without an explicit caller context are rejected, never defaulted to SYSTEM',()=>{
+  const {registry,calls}=loadRegistry();
+  assert.throws(()=>registry.getValue('HKLM\\SOFTWARE\\Example','Value'),/explicit caller context/);
+  assert.throws(()=>registry.setValue('HKLM\\SOFTWARE\\Example','Value','REG_SZ','x'),/explicit caller context/);
+  assert.throws(()=>registry.getValue('HKLM\\SOFTWARE\\Example','Value',{user:true,system:true}),/explicit caller context/);
+  assert.throws(()=>registry.snapshotValue('HKLM\\SOFTWARE\\Example','Value'),/explicit caller context/);
+  assert.equal(calls.length,0);
 });

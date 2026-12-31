@@ -276,9 +276,9 @@
     const out = { ...UAC_DEFAULTS };
     try {
       for (const key of Object.keys(UAC_DEFAULTS)) {
-        const v = WS.registry && WS.registry.getValue(UAC_REG_KEY, key);
+        const v = WS.registry && WS.registry.getValue(UAC_REG_KEY, key, { system: true });
         if (v && typeof v.data === 'number') out[key] = v.data;
-        else if (WS.registry) WS.registry.setValue(UAC_REG_KEY, key, 'REG_DWORD', UAC_DEFAULTS[key]);
+        else if (WS.registry) WS.registry.setValue(UAC_REG_KEY, key, 'REG_DWORD', UAC_DEFAULTS[key], { system: true });
       }
     } catch (e) { /* registry not ready: defaults */ }
     return out;
@@ -1151,7 +1151,7 @@
   function lsaRegistryConfig() {
     const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa';
     const get = name => {
-      try { const v = WS.registry && WS.registry.getValue(key, name); return v ? v.data : null; }
+      try { const v = WS.registry && WS.registry.getValue(key, name, { system: true }); return v ? v.data : null; }
       catch (e) { return null; }
     };
     return {

@@ -54,19 +54,19 @@
         ['NUMBER_OF_PROCESSORS', 'REG_SZ', '4']
       ];
       for (const [name, type, data] of machineDefaults)
-        if (!WS.registry.getValue(MACHINE_KEY, name)) WS.registry.setValue(MACHINE_KEY, name, type, data);
+        if (!WS.registry.getValue(MACHINE_KEY, name, { system: true })) WS.registry.setValue(MACHINE_KEY, name, type, data, { system: true });
       // Default per-user variables (real profile defaults).
       if (WS.sam && WS.sam.user) {
         for (const name of ['labadmin', 'alice', 'bob']) {
           const u = WS.sam.user(name);
           if (!u) continue;
           const uk = 'HKU\\' + u.sid + '\\Environment';
-          if (!WS.registry.getValue(uk, 'TEMP'))
-            WS.registry.setValue(uk, 'TEMP', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Temp');
-          if (!WS.registry.getValue(uk, 'TMP'))
-            WS.registry.setValue(uk, 'TMP', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Temp');
-          if (!WS.registry.getValue(uk, 'Path'))
-            WS.registry.setValue(uk, 'Path', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps');
+          if (!WS.registry.getValue(uk, 'TEMP', { system: true }))
+            WS.registry.setValue(uk, 'TEMP', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Temp', { system: true });
+          if (!WS.registry.getValue(uk, 'TMP', { system: true }))
+            WS.registry.setValue(uk, 'TMP', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Temp', { system: true });
+          if (!WS.registry.getValue(uk, 'Path', { system: true }))
+            WS.registry.setValue(uk, 'Path', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps', { system: true });
         }
       }
       // Lab 10 fixture: alice user variables + teaching key. Audit tag and
@@ -76,19 +76,19 @@
         if (!alice) return; // SAM not ready; retry on next access
         {
           const uk = 'HKU\\' + alice.sid + '\\Environment';
-          const curPath = WS.registry.getValue(uk, 'Path');
+          const curPath = WS.registry.getValue(uk, 'Path', { system: true });
           if (!curPath || !String(curPath.data).includes('WinLab-Env'))
             WS.registry.setValue(uk, 'Path', 'REG_EXPAND_SZ',
               (curPath ? String(curPath.data).replace(/;$/, '') + ';' : '%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps;')
-              + 'C:\\WinLab-Env\\AuditA;C:\\WinLab-Env\\AuditB');
-          if (!WS.registry.getValue(uk, 'TEMP'))
-            WS.registry.setValue(uk, 'TEMP', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Temp');
-          if (!WS.registry.getValue(uk, 'TMP'))
-            WS.registry.setValue(uk, 'TMP', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Temp');
-          if (!WS.registry.getValue(uk, 'WINLAB_AUDIT_TAG'))
-            WS.registry.setValue(uk, 'WINLAB_AUDIT_TAG', 'REG_SZ', 'Audit-2026');
+              + 'C:\\WinLab-Env\\AuditA;C:\\WinLab-Env\\AuditB', { system: true });
+          if (!WS.registry.getValue(uk, 'TEMP', { system: true }))
+            WS.registry.setValue(uk, 'TEMP', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Temp', { system: true });
+          if (!WS.registry.getValue(uk, 'TMP', { system: true }))
+            WS.registry.setValue(uk, 'TMP', 'REG_EXPAND_SZ', '%USERPROFILE%\\AppData\\Local\\Temp', { system: true });
+          if (!WS.registry.getValue(uk, 'WINLAB_AUDIT_TAG', { system: true }))
+            WS.registry.setValue(uk, 'WINLAB_AUDIT_TAG', 'REG_SZ', 'Audit-2026', { system: true });
           WS.registry.setValue('HKU\\' + alice.sid + '\\Software\\WinLab\\Env',
-            'ReportDirectory', 'REG_EXPAND_SZ', '%USERPROFILE%\\Reports');
+            'ReportDirectory', 'REG_EXPAND_SZ', '%USERPROFILE%\\Reports', { system: true });
         }
       }
       seeded = true;
@@ -100,7 +100,7 @@
     const path = scope === 'Machine' ? MACHINE_KEY : userKey(identity);
     const out = {};
     try {
-      for (const v of WS.registry.listValues(path)) out[v.name] = { type: v.type, data: v.data };
+      for (const v of WS.registry.listValues(path, { system: true })) out[v.name] = { type: v.type, data: v.data };
     } catch (e) { /* key absent */ }
     return out;
   }
@@ -168,7 +168,7 @@
   function setPersistent(name, value, scope, identity, opts = {}) {
     ensureSeed();
     const path = scope === 'Machine' ? MACHINE_KEY : userKey(identity);
-    const userOpts = opts.system ? undefined : { user: true };
+    const userOpts = opts.system ? { system: true } : { user: true };
     let ok = true, error = null;
     const write = () => {
       if (value == null) WS.registry.deleteValue(path, name, userOpts);
@@ -231,7 +231,7 @@
         machine: persistent('Machine', aliceId),
         aliceBuilt: build(aliceId),
         reportDirectory: (() => {
-          try { return WS.registry.getValue('HKU\\' + sidOf('alice') + '\\Software\\WinLab\\Env', 'ReportDirectory'); }
+          try { return WS.registry.getValue('HKU\\' + sidOf('alice') + '\\Software\\WinLab\\Env', 'ReportDirectory', { system: true }); }
           catch (e) { return null; }
         })(),
         files: {

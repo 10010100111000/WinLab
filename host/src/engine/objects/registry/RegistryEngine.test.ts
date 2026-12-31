@@ -23,7 +23,7 @@ describe('M1 RegistryEngine authority and handles',()=>{
     r.setValue('HKLM\\Software\\Example','Count','REG_DWORD',7,sys);
     const persisted=m.exportConfiguration();
     expect(persisted.extensions['os.registry']).toBeDefined();
-    expect(persisted.extensions['os.registry']).toMatchObject({version:2});
+    expect(persisted.extensions['os.registry']).toMatchObject({version:3});
     r.dispose();
     const m2=machine();
     m2.loadConfiguration({...persisted,id:m2.id});
@@ -136,7 +136,7 @@ describe('M1 RegistryEngine authority and handles',()=>{
     });
     const r=new RegistryEngine(m);
     expect(r.getValue('HKLM\\SOFTWARE\\Old','A',sys)?.data).toBe(8);
-    expect(m.getExtensionState<{version:number}>('os.registry')?.version).toBe(2);
+    expect(m.getExtensionState<{version:number}>('os.registry')?.version).toBe(3);
     r.deleteValue('HKLM\\SOFTWARE\\Old','A',sys);
     r.dispose();
     const again=new RegistryEngine(m);
@@ -148,10 +148,10 @@ describe('M1 RegistryEngine authority and handles',()=>{
     r.initialize();
     expect(r.getValue('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa','RunAsPPL',sys)?.data).toBe(0);
     r.deleteValue('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa','RunAsPPL',sys);
-    r.deleteKey('HKLM\\SAM',true,sys);
+    expect(r.deleteKey('HKLM\\SAM',true,sys)).toBe(false);
     r.initialize();
     expect(r.getValue('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa','RunAsPPL',sys)).toBe(null);
-    expect(r.keyExists('HKLM\\SAM',sys)).toBe(false);
+    expect(r.keyExists('HKLM\\SAM',sys)).toBe(true);
     r.dispose();
   });
   it('supports .reg export/import as merge, preserving unrelated values',()=>{
@@ -174,6 +174,87 @@ describe('M1 RegistryEngine authority and handles',()=>{
     const p='HKLM\\SAM';
     expect(()=>r.open(p,RIGHTS.QueryValues,user())).toThrow(/Access is denied/);
     expect(r.open(p,RIGHTS.QueryValues,sys)).toBeGreaterThan(0);
+    r.dispose();
+  });
+  it('keeps SYSTEM, SOFTWARE, SAM and SECURITY in separate hive containers',()=>{
+    const m=machine(),r=new RegistryEngine(m);
+    r.setValue('HKLM\\SOFTWARE\\Example','Count','REG_DWORD',7,sys);
+    r.setValue('HKLM\\SYSTEM\\Example','Count','REG_DWORD',9,sys);
+    const state=m.getExtensionState<any>('os.registry');
+    expect(state.version).toBe(3);
+    expect(state.machine).toBeUndefined();
+    const names=(hive:any)=>hive.keys.map((k:any)=>k.name);
+    expect(names(state.software)).toContain('Example');
+    expect(names(state.system)).toContain('Example');
+    expect(names(state.sam)).not.toContain('Example');
+    expect(names(state.security)).not.toContain('Example');
+    expect(r.getValue('HKLM\\SOFTWARE\\Example','Count',sys)?.data).toBe(7);
+    expect(r.getValue('HKLM\\SYSTEM\\Example','Count',sys)?.data).toBe(9);
+    expect(r.listSubKeys('HKLM',sys)).toEqual(['SAM','SECURITY','SOFTWARE','SYSTEM']);
+    expect(r.keyExists('HKLM',sys)).toBe(true);
+    expect(()=>r.createKey('HKLM\\NotAHive',sys)).toThrow(/top-level key/);
+    expect(()=>r.setValue('HKLM\\NotAHive\\Child','v','REG_SZ','x',sys)).toThrow(/top-level key/);
+    expect(r.keyExists('HKLM\\NotAHive',sys)).toBe(false);
+    r.dispose();
+  });
+  it('migrates a version 2 machine blob into per-hive containers by top-level key',()=>{
+    const m=machine();
+    const hive=(keys:any[])=>({version:1,nextId:99,keys});
+    const key=(id:string,parentId:string|null,name:string,values:any[]=[],security?:any)=>
+      ({id,parentId,name,lastWriteTime:0,values,...(security?{security}:{})});
+    const samSecurity={owner:SYSTEM_SID,protected:true,aces:[{sid:SYSTEM_SID,type:'allow',rights:['FullControl']}]};
+    m.setExtensionState('os.registry',{version:2,users:{},audit:[],seeded:true,machine:hive([
+      key('0',null,''),
+      key('1','0','SOFTWARE'),key('2','1','Old',[{name:'A',value:{type:'REG_DWORD',data:8}}]),
+      key('3','0','SYSTEM'),key('4','3','Control',[{name:'B',value:{type:'REG_SZ',data:'sys'}}]),
+      key('5','0','SAM',[],samSecurity),key('6','5','Domains'),
+      key('7','0','SECURITY',[],samSecurity),
+      key('8','0','HARDWARE'),key('9','8','Description')
+    ])});
+    const r=new RegistryEngine(m);
+    const state=m.getExtensionState<any>('os.registry');
+    expect(state.version).toBe(3);
+    expect(state.machine).toBeUndefined();
+    expect(r.getValue('HKLM\\SOFTWARE\\Old','A',sys)?.data).toBe(8);
+    expect(r.getValue('HKLM\\SYSTEM\\Control','B',sys)?.data).toBe('sys');
+    expect(r.keyExists('HKLM\\SAM\\Domains',sys)).toBe(true);
+    expect(state.sam.keys.find((k:any)=>k.id==='0').security).toEqual(samSecurity);
+    expect(r.keyExists('HKLM\\HARDWARE',sys)).toBe(false);
+    expect(()=>r.open('HKLM\\SAM',RIGHTS.QueryValues,user())).toThrow(/Access is denied/);
+    r.dispose();
+  });
+  it('requires WriteOwner, not just WriteDac, to change a key owner',()=>{
+    const r=new RegistryEngine(machine());
+    const p='HKLM\\SOFTWARE\\OwnerDemo';
+    r.createKey(p,sys);
+    r.setSecurity(p,{protected:true,aces:[
+      {sid:alice,type:'allow',rights:['WriteDac','ReadControl']},
+      {sid:SYSTEM_SID,type:'allow',rights:['FullControl']}]},sys);
+    // DACL-only change works with WriteDac alone.
+    r.setSecurity(p,{aces:[
+      {sid:alice,type:'allow',rights:['WriteDac','ReadControl','QueryValues']},
+      {sid:SYSTEM_SID,type:'allow',rights:['FullControl']}]},user());
+    expect(()=>r.setSecurity(p,{owner:alice},user())).toThrow(/Access is denied/);
+    expect(r.getSecurity(p,sys).owner).not.toBe(alice);
+    r.setSecurity(p,{owner:alice},sys);
+    expect(r.getSecurity(p,sys).owner).toBe(alice);
+    r.dispose();
+  });
+  it('rejects recursive delete when any subkey denies Delete, deleting nothing',()=>{
+    const r=new RegistryEngine(machine());
+    const p='HKLM\\SOFTWARE\\Tree',child=p+'\\Locked',leaf=child+'\\Leaf';
+    r.setValue(leaf,'v','REG_SZ','x',sys);
+    r.setValue(p+'\\Sibling','v','REG_SZ','y',sys);
+    // Alice may delete the tree root and sibling, but not the locked child.
+    const allowDelete={sid:alice,type:'allow' as const,rights:['Delete','EnumerateSubKeys','QueryValues']};
+    r.setSecurity(p,{protected:true,aces:[allowDelete,{sid:SYSTEM_SID,type:'allow',rights:['FullControl']}]},sys);
+    r.setSecurity(child,{protected:true,aces:[{sid:SYSTEM_SID,type:'allow',rights:['FullControl']}]},sys);
+    expect(()=>r.deleteKey(p,true,user())).toThrow(/Access is denied/);
+    expect(r.keyExists(p,sys)).toBe(true);
+    expect(r.keyExists(p+'\\Sibling',sys)).toBe(true);
+    expect(r.getValue(leaf,'v',sys)?.data).toBe('x');
+    expect(r.deleteKey(p,true,sys)).toBe(true);
+    expect(r.keyExists(p,sys)).toBe(false);
     r.dispose();
   });
 });

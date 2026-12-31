@@ -34,7 +34,7 @@ export class RegistryProviders {
     const found = this.map.get(name);
     if (found) return found;
     let hive: HiveState | undefined;
-    if (name === 'machine') hive = this.state.machine;
+    if (name === 'system' || name === 'software' || name === 'sam' || name === 'security') hive = this.state[name];
     else if (name.startsWith('user:')) {
       const sid = name.slice(5);
       hive = this.state.users[sid];

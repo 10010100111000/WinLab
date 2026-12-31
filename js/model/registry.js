@@ -35,11 +35,15 @@
     throw new Error('Cannot resolve the current interactive user SID for HKCU.');
   }
   function caller(opts) {
+    // No implicit SYSTEM: every caller declares {user:true} (interactive
+    // token) or {system:true} (explicit system context), never both/neither.
+    if (!!opts?.user === !!opts?.system)
+      throw new Error('Registry access requires an explicit caller context: {user:true} or {system:true}.');
     let userSid = null;
     try { userSid = currentUserSid(); } catch (e) {
       if (opts?.user) throw e;
     }
-    if (!opts?.user) return { subject: {principalSid:SYSTEM,tokenSids:[SYSTEM]}, userSid, view:opts?.view };
+    if (opts?.system) return { subject: {principalSid:SYSTEM,tokenSids:[SYSTEM]}, userSid, view:opts?.view };
     const identity = WS.fs?.currentIdentity?.() || WS.session || {};
     const token = identity.uac?.currentToken;
     const principalSid = identity.principalSid || token?.principalSid ||
@@ -83,8 +87,8 @@
     getSecurity: (path,opts) => engine.getSecurity(path,caller(opts)),
     setSecurity: (path,security,opts) => write('setSecurity',[path,security,caller(opts)]),
     accessAllowed: (path,right,opts) => engine.accessAllowed(path,right,caller(opts)),
-    snapshotValue: (path,name='') => engine.snapshotValue(path,name,caller()),
-    restoreValue: (path,name,value) => write('restoreValue',[path,name,value,caller()]),
+    snapshotValue: (path,name='',opts) => engine.snapshotValue(path,name,caller(opts)),
+    restoreValue: (path,name,value,opts) => write('restoreValue',[path,name,value,caller(opts)]),
     exportReg: (path,opts) => WS.context.registryFile.exportReg(engine,path,caller(opts))
   };
   api.importReg = (text,opts) => {

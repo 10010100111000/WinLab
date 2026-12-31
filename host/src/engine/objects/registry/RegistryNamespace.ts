@@ -1,7 +1,10 @@
 import type { HiveState } from './RegistryHive';
 export interface RegistryState {
-  version: 2;
-  machine: HiveState;
+  version: 3;
+  system: HiveState;
+  software: HiveState;
+  sam: HiveState;
+  security: HiveState;
   users: Record<string, HiveState>;
   audit: Array<{ action: string; path: string; name: string; ok: boolean; principalSid: string | null; at: number }>;
   seeded?: boolean;
@@ -14,8 +17,14 @@ export interface ResolvedRegistryPath {
   sid: string | null;
   alias: string;
   classes: boolean;
+  top?: string;
 }
 export const HIVE_NAMES = ['HKEY_CLASSES_ROOT', 'HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE', 'HKEY_USERS', 'HKEY_CURRENT_CONFIG'];
+/** HKLM top-level keys are separate hive containers, not keys in one blob. */
+export const MACHINE_HIVES: Record<string, 'system' | 'software' | 'sam' | 'security'> = {
+  SYSTEM: 'system', SOFTWARE: 'software', SAM: 'sam', SECURITY: 'security'
+};
+export const MACHINE_HIVE_NAMES = ['SAM', 'SECURITY', 'SOFTWARE', 'SYSTEM'];
 const SID = /^S-\d-(?:\d+-)+\d+$/i;
 export class RegistryNamespace {
   constructor(private readonly state: RegistryState) {}
@@ -23,13 +32,15 @@ export class RegistryNamespace {
     if (typeof path !== 'string' || !path.trim()) throw new TypeError('A registry key path is required.');
     const parts = path.trim().replace(/\//g, '\\').replace(/^\\+|\\+$/g, '').split('\\');
     const root = parts.shift()!.toUpperCase();
-    const wow = (names: string[]) => {
-      if (view === 32 && names[0]?.toUpperCase() === 'SOFTWARE' && names[1]?.toUpperCase() !== 'WOW6432NODE')
-        names.splice(1, 0, 'WOW6432Node');
-      return names;
-    };
-    if (root === 'HKLM' || root === 'HKEY_LOCAL_MACHINE')
-      return { hive: 'machine', parts: wow(parts), sid: null, alias: 'HKLM', classes: false };
+    if (root === 'HKLM' || root === 'HKEY_LOCAL_MACHINE') {
+      if (!parts.length) return { hive: 'machine-root', parts: [], sid: null, alias: 'HKLM', classes: false };
+      const top = parts.shift()!;
+      const hive = MACHINE_HIVES[top.toUpperCase()];
+      if (!hive) return { hive: 'machine-unknown', parts, sid: null, alias: 'HKLM', classes: false, top };
+      if (view === 32 && hive === 'software' && parts[0]?.toUpperCase() !== 'WOW6432NODE')
+        parts.unshift('WOW6432Node');
+      return { hive, parts, sid: null, alias: 'HKLM', classes: false, top: top.toUpperCase() };
+    }
     if (root === 'HKCU' || root === 'HKEY_CURRENT_USER') {
       if (!userSid || !SID.test(userSid)) throw new Error('Cannot resolve the current interactive user SID for HKCU.');
       return { hive: 'user:' + userSid.toUpperCase(), parts, sid: userSid.toUpperCase(), alias: 'HKCU', classes: false };
@@ -41,13 +52,13 @@ export class RegistryNamespace {
       return { hive: 'user:' + sid.toUpperCase(), parts, sid: sid.toUpperCase(), alias: 'HKU', classes: false };
     }
     if (root === 'HKCR' || root === 'HKEY_CLASSES_ROOT')
-      return { hive: 'machine', parts: ['SOFTWARE', 'Classes', ...parts], sid: userSid, alias: 'HKCR', classes: true };
+      return { hive: 'software', parts: ['Classes', ...parts], sid: userSid, alias: 'HKCR', classes: true, top: 'SOFTWARE' };
     if (root === 'HKCC' || root === 'HKEY_CURRENT_CONFIG')
-      return { hive: 'machine', parts: ['SYSTEM', 'CurrentControlSet', 'Hardware Profiles', 'Current', ...parts], sid: null, alias: 'HKCC', classes: false };
+      return { hive: 'system', parts: ['CurrentControlSet', 'Hardware Profiles', 'Current', ...parts], sid: null, alias: 'HKCC', classes: false, top: 'SYSTEM' };
     throw new TypeError('Unsupported registry hive: ' + root);
   }
   getHive(name: string): HiveState | undefined {
-    if (name === 'machine') return this.state.machine;
+    if (name === 'system' || name === 'software' || name === 'sam' || name === 'security') return this.state[name];
     if (name.startsWith('user:')) return this.state.users[name.slice(5)];
     return undefined;
   }

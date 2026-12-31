@@ -1,5 +1,5 @@
 import type { MachineKernel } from '../../machine/MachineKernel';
-import { RegistryNamespace, HIVE_NAMES, type RegistryState, type ResolvedRegistryPath } from './RegistryNamespace';
+import { RegistryNamespace, HIVE_NAMES, MACHINE_HIVE_NAMES, type RegistryState, type ResolvedRegistryPath } from './RegistryNamespace';
 import { RegistryProviders, type RegistryProvider } from './RegistryProvider';
 import { RegistryHandleTable } from './RegistryHandleTable';
 import { emptyRegistryState, migrateRegistryState } from './RegistryMigration';
@@ -26,10 +26,20 @@ export class RegistryEngine {
   constructor(private readonly machine: MachineKernel) {
     const current = machine.getExtensionState<unknown>('os.registry');
     if (current === undefined) machine.setExtensionState('os.registry', emptyRegistryState());
-    else if ((current as RegistryState).version !== 2) machine.setExtensionState('os.registry', migrateRegistryState(current));
+    else if ((current as RegistryState).version !== 3) machine.setExtensionState('os.registry', migrateRegistryState(current));
     this.state = machine.getOrCreatePluginState('os.registry', emptyRegistryState);
     this.namespace = new RegistryNamespace(this.state);
     this.providers = new RegistryProviders(this.state, () => machine.markPluginStateDirty(), () => machine.clock.now().getTime());
+    // SAM and SECURITY hive roots are SYSTEM-only from provisioning, before
+    // any logon; an explicitly changed descriptor is persisted and kept.
+    for (const name of ['sam', 'security'] as const) {
+      const root = this.state[name].keys.find(k => k.id === '0');
+      if (root && !root.security) {
+        root.security = { owner: SYSTEM_SID, protected: true,
+          aces: [{ sid: SYSTEM_SID, type: 'allow', rights: ['FullControl'] }] };
+        machine.markPluginStateDirty();
+      }
+    }
     this.unsubscribe = machine.events.on('volatile:cleared', () => this.handles.invalidateAll());
   }
   dispose(): void { this.unsubscribe(); this.handles.invalidateAll(); }
@@ -38,11 +48,14 @@ export class RegistryEngine {
   }
   resolve(path: string, caller: RegistryCaller) {
     const ref = this.reference(path, caller);
-    return { store: ref.hive === 'machine' ? 'machine' : ref.hive === 'users-root' ? 'users-root' : 'user',
-      sid: ref.sid, path: ref.parts.join('\\'), hive: ref.alias, ...(ref.classes ? { classes: true } : {}) };
+    const machineHives = ['system', 'software', 'sam', 'security', 'machine-root', 'machine-unknown'];
+    return { store: machineHives.includes(ref.hive) ? 'machine' : ref.hive === 'users-root' ? 'users-root' : 'user',
+      sid: ref.sid, path: [...(ref.top ? [ref.top] : []), ...ref.parts].join('\\'),
+      hive: ref.alias, ...(ref.classes ? { classes: true } : {}) };
   }
   private provider(ref: ResolvedRegistryPath, create = false): RegistryProvider | undefined {
-    if (ref.hive === 'users-root') return undefined;
+    if (ref.hive === 'users-root' || ref.hive === 'machine-root' || ref.hive === 'machine-unknown')
+      return undefined;
     return this.providers.get(ref.hive, create);
   }
   private descriptor(provider: RegistryProvider, id: string, sid: string | null): SecurityDescriptor {
@@ -76,7 +89,7 @@ export class RegistryEngine {
   }
   open(path: string, requested: number, caller: RegistryCaller): number {
     const ref = this.reference(path, caller);
-    if (ref.classes || ref.hive === 'users-root') fail('NotSupported', 'Virtual merged root cannot be opened as a physical key.');
+    if (ref.classes || ref.hive === 'users-root' || ref.hive === 'machine-root') fail('NotSupported', 'Virtual merged root cannot be opened as a physical key.');
     const provider = this.provider(ref);
     const id = provider?.locate(ref.parts);
     if (!provider || id === undefined) fail('KeyNotFound', 'Registry key not found.');
@@ -116,7 +129,8 @@ export class RegistryEngine {
   }
   keyExists(path: string, caller: RegistryCaller): boolean {
     const ref = this.reference(path, caller);
-    if (ref.hive === 'users-root') return true;
+    if (ref.hive === 'users-root' || ref.hive === 'machine-root') return true;
+    if (ref.hive === 'machine-unknown') return false;
     if (ref.classes) return this.findClass(ref) !== undefined;
     const provider = this.provider(ref);
     return !!provider && provider.locate(ref.parts) !== undefined;
@@ -124,10 +138,10 @@ export class RegistryEngine {
   private findClass(ref: ResolvedRegistryPath): {provider: RegistryProvider; id: string} | undefined {
     if (ref.sid) {
       const userProvider = this.providers.get('user:' + fold(ref.sid));
-      const id = userProvider?.locate(ref.parts);
+      const id = userProvider?.locate(['Software', ...ref.parts]);
       if (userProvider && id !== undefined) return { provider: userProvider, id };
     }
-    const provider = this.providers.get('machine')!;
+    const provider = this.providers.get('software')!;
     const id = provider.locate(ref.parts);
     return id === undefined ? undefined : { provider, id };
   }
@@ -135,6 +149,9 @@ export class RegistryEngine {
     return this.perform('createKey', path, '', caller, () => {
       const ref = this.reference(path, caller);
       if (ref.classes || ref.hive === 'users-root') fail('NotSupported', 'Cannot create this virtual registry root.');
+      if (ref.hive === 'machine-root') return { ok: true as const, path };
+      if (ref.hive === 'machine-unknown')
+        fail('NotSupported', 'Cannot create a new top-level key under HKEY_LOCAL_MACHINE.');
       const provider = this.provider(ref, true)!;
       provider.createPath(ref.parts, parent => this.grant(provider, parent, caller, RIGHTS.CreateSubKey));
       return { ok: true as const, path };
@@ -144,7 +161,10 @@ export class RegistryEngine {
     const value = validateValue({ type, data } as RegistryValue);
     return this.perform('setValue', path, name, caller, () => {
       const ref = this.reference(path, caller);
-      if (ref.classes || ref.hive === 'users-root') fail('NotSupported', 'Cannot write through a virtual registry root.');
+      if (ref.classes || ref.hive === 'users-root' || ref.hive === 'machine-root')
+        fail('NotSupported', 'Cannot write through a virtual registry root.');
+      if (ref.hive === 'machine-unknown')
+        fail('NotSupported', 'Cannot create a new top-level key under HKEY_LOCAL_MACHINE.');
       let provider = this.provider(ref);
       let id = provider?.locate(ref.parts);
       if (!provider || id === undefined) {
@@ -166,8 +186,8 @@ export class RegistryEngine {
       const values = target.provider.hive.read(target.id).values;
       const record = values.find(v => fold(v.name) === fold(name));
       if (record) return { name: record.name, ...clone(record.value) };
-      if (target.provider.name !== 'machine') {
-        const machine = this.providers.get('machine')!;
+        if (target.provider.name !== 'software') {
+        const machine = this.providers.get('software')!;
         const keyId = machine.locate(ref.parts);
         if (keyId !== undefined) {
           this.grant(machine, keyId, caller, RIGHTS.QueryValues);
@@ -177,6 +197,7 @@ export class RegistryEngine {
       }
       return null;
     }
+    if (ref.hive === 'machine-root') return null;
     if (!this.keyExists(path, caller)) return null;
     return this.withHandle(path, RIGHTS.QueryValues, caller, h => this.queryHandle(h, name));
   }
@@ -184,17 +205,18 @@ export class RegistryEngine {
     const ref = this.reference(path, caller);
     if (ref.classes) {
       const merged = new Map<string, RegistryValueRecord>();
-      const machine = this.providers.get('machine')!;
-      const add = (provider?: RegistryProvider) => {
-        const id = provider?.locate(ref.parts);
+      const machine = this.providers.get('software')!;
+      const add = (provider?: RegistryProvider, parts: string[] = ref.parts) => {
+        const id = provider?.locate(parts);
         if (!provider || id === undefined) return;
         this.grant(provider, id, caller, RIGHTS.QueryValues);
         for (const v of provider.hive.read(id).values) merged.set(fold(v.name), { name: v.name, ...clone(v.value) });
       };
       add(machine);
-      if (ref.sid) add(this.providers.get('user:' + fold(ref.sid)));
+      if (ref.sid) add(this.providers.get('user:' + fold(ref.sid)), ['Software', ...ref.parts]);
       return [...merged.values()].sort((a,b) => a.name.localeCompare(b.name));
     }
+    if (ref.hive === 'machine-root') return [];
     if (!this.keyExists(path, caller)) return [];
     return this.withHandle(path, RIGHTS.QueryValues, caller, h => {
       const {provider,id} = this.handle(h, RIGHTS.QueryValues);
@@ -205,11 +227,12 @@ export class RegistryEngine {
   listSubKeys(path: string, caller: RegistryCaller): string[] {
     const ref = this.reference(path, caller);
     if (ref.hive === 'users-root') return this.namespace.userHives();
+    if (ref.hive === 'machine-root') return [...MACHINE_HIVE_NAMES];
     if (ref.classes) {
       const merged = new Map<string,string>();
-      for (const name of ['machine', ...(ref.sid ? ['user:' + fold(ref.sid)] : [])]) {
+        for (const name of ['software', ...(ref.sid ? ['user:' + fold(ref.sid)] : [])]) {
         const provider = this.providers.get(name);
-        const id = provider?.locate(ref.parts);
+        const id = provider?.locate(name === 'software' ? ref.parts : ['Software', ...ref.parts]);
         if (!provider || id === undefined) continue;
         this.grant(provider,id,caller,RIGHTS.EnumerateSubKeys);
         for (const key of provider.hive.children(id)) merged.set(fold(key.name),key.name);
@@ -226,18 +249,24 @@ export class RegistryEngine {
   deleteKey(path: string, recursive: boolean, caller: RegistryCaller): boolean {
     return this.perform('deleteKey', path, '', caller, () => {
       const ref = this.reference(path, caller);
-      if (ref.classes || ref.hive === 'users-root') fail('NotSupported','Cannot delete virtual registry roots.');
+      if (ref.classes || ref.hive === 'users-root' || ref.hive === 'machine-root')
+        fail('NotSupported','Cannot delete virtual registry roots.');
       const provider = this.provider(ref), id = provider?.locate(ref.parts);
       if (!provider || id === undefined || id === '0') return false;
-      this.grant(provider, id, caller, RIGHTS.Delete);
-      const erase = (keyId: string) => {
-        const children = provider.hive.children(keyId);
-        if (children.length && !recursive) throw new Error('The registry key has subkeys.');
-        for (const child of children) erase(child.id);
+      // Authorize the whole subtree before deleting anything: one denied
+      // subkey rejects the operation with no partial deletion.
+      const subtree: string[] = [];
+      const collect = (keyId: string) => {
+        subtree.push(keyId);
+        for (const child of provider.hive.children(keyId)) collect(child.id);
+      };
+      collect(id);
+      if (subtree.length > 1 && !recursive) throw new Error('The registry key has subkeys.');
+      for (const keyId of subtree) this.grant(provider, keyId, caller, RIGHTS.Delete);
+      for (const keyId of subtree.reverse()) {
         provider.hive.deleteKey(keyId);
         this.handles.invalidateObject(provider.name, keyId);
-      };
-      erase(id);
+      }
       return true;
     });
   }
@@ -255,6 +284,8 @@ export class RegistryEngine {
       if (!provider || id === undefined) fail('KeyNotFound','Registry key not found.');
       this.grant(provider,id,caller,RIGHTS.WriteDac);
       const before = provider.hive.read(id).security ?? { owner: this.descriptor(provider,id,ref.sid).owner, protected:false, aces:[] };
+      if (changes.owner && fold(changes.owner) !== fold(before.owner))
+        this.grant(provider,id,caller,RIGHTS.WriteOwner);
       const after = clone(before);
       if (changes.owner) after.owner = changes.owner;
       if (typeof changes.protected === 'boolean') after.protected = changes.protected;
@@ -291,7 +322,6 @@ export class RegistryEngine {
       const reg = (p:string) => this.createKey(p,system());
       for (const key of ['SAM','SECURITY']) {
         const path='HKLM\\'+key;
-        reg(path);
         this.setSecurity(path,{ owner:SYSTEM_SID,protected:true,aces:[{sid:SYSTEM_SID,type:'allow',rights:['FullControl']}]},system());
       }
       const lsa='HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa';

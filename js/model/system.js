@@ -99,7 +99,7 @@
     const ws = isWorkstation();
     const [buildNumber, ubr] = String(s.build || '26100.1742').split('.');
     const reg = name => {
-      try { const v = WS.registry && WS.registry.getValue('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', name); return v ? v.data : null; }
+      try { const v = WS.registry && WS.registry.getValue('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', name, { system: true }); return v ? v.data : null; }
       catch (e) { return null; }
     };
     return {
@@ -144,7 +144,7 @@
       const m = machine(); if (!m) return;
       const cv = {};
       try {
-        for (const v of WS.registry.listValues('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'))
+        for (const v of WS.registry.listValues('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', { system: true }))
           cv[v.name] = { type: v.type, data: v.data };
       } catch (e) { /* registry not ready */ }
       const read = path => { try { return WS.fs.readFile(path); } catch (e) { return null; } };
