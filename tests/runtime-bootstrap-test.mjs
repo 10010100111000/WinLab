@@ -66,7 +66,11 @@ test('startup shows sign-in without using the local credential, including after 
     assert.equal(registryInitializations, 1);
     assert.deepEqual(calls, []);
   }
-  assert.doesNotMatch(shellSource, /autoLogon|preset\.password/);
+  // A preset username is a sign-in hint, not an authentication credential.
+  const presetReferences = shellSource.split('\n').filter(line => /autoLogon/.test(line));
+  assert.equal(presetReferences.length, 1);
+  assert.match(presetReferences[0], /^\s*const presetUser = WS\.runtime\.autoLogon && WS\.runtime\.autoLogon\.username;\s*$/);
+  assert.doesNotMatch(shellSource, /preset\.password/);
   assert.ok(manifest.indexOf('js/core/runtime-bootstrap.js') < manifest.indexOf('js/core/state.js'));
 });
 
