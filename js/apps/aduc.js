@@ -85,7 +85,7 @@
       return ((bits & 0x80000000) ? 'Security' : 'Distribution') + ' Group - ' + scope;
     };
     const cols = [
-      { key: 'rdnValue', label: 'Name', width: 200 },
+      { key: 'rdnValue', label: 'Name', width: 200, data: true },
       { key: 'type', label: 'Type', width: 200, value: typeLabel },
       { key: 'description', label: 'Description', width: 230, value: o => val(o, 'description').join('; ') }
     ];
@@ -287,8 +287,8 @@
             if (!host.isConnected) return;
             const lv = WS.ui.listView({
               columns: [
-                { key: 'name', label: 'Name', width: 240 },
-                { key: 'folder', label: 'Active Directory Domain Services Folder', width: 320 }
+                { key: 'name', label: 'Name', width: 240, data: true },
+                { key: 'folder', label: 'Active Directory Domain Services Folder', width: 320, data: true }
               ],
               rows: () => rows, getId: row => row.id, icon: () => direction === 'members' ? I.adUser : I.adGroup,
               multi: false, emptyText: direction === 'members' ? 'This group has no members.' : 'This object is not a member of any group.'
@@ -510,7 +510,7 @@
           { key: 'section', label: 'ACL', width: 55, value: row => row.section.toUpperCase() },
           { key: 'order', label: 'Index', width: 50, value: row => row.index },
           { key: 'type', label: 'Type', width: 60, value: row => row.ace.aceType },
-          { key: 'principal', label: 'Principal', width: 280, value: row => principalLabel(row.ace.trusteeSid, ctx) },
+          { key: 'principal', label: 'Principal', width: 280, data: true, value: row => principalLabel(row.ace.trusteeSid, ctx) },
           { key: 'mask', label: 'Access mask', width: 110, value: row => hex(row.ace.accessMask) }
         ],
         rows: () => entries, getId: row => row.id, multi: false, sortKey: null,

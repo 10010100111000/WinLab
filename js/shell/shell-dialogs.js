@@ -9,6 +9,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h, U = WS.util, I = WS.icons;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const gpOn = (side, key) => !!(WS.gpo && WS.gpo.policyEnabled(side, key));
 
   const RUN_ICON = '<svg viewBox="0 0 32 32"><rect x="3" y="6" width="26" height="20" rx="2" fill="#fff" stroke="#5b6b7d" stroke-width="1.5"/><rect x="3" y="6" width="26" height="4" fill="#2f7fd8"/><path d="M10 21l5-5-5-5" fill="none" stroke="#1b1b1b" stroke-width="2"/><path d="M17 22h6" stroke="#1b1b1b" stroke-width="2"/></svg>';
@@ -262,7 +263,7 @@
       const form = el.querySelector('.cpw-form');
       form.style.display = 'none';
       const ok = h('button.btn.primary', { onClick: () => { box.remove(); if (again) { form.style.display = ''; (again === 'old' ? oldPw : newPw).focus(); } else close(); } }, 'OK');
-      const box = h('div.cpw-notice', h('div', text), ok);
+      const box = h('div.cpw-notice', h('div', t(text)), ok);
       el.querySelector('.cpw-box').appendChild(box);
       setTimeout(() => ok.focus(), 20);
     };

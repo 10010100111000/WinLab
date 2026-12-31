@@ -71,8 +71,8 @@ export const checkSecurityDescriptorLab: CustomCheckHandler = async (input, { wo
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.sd');
   if (!machine || !snap || !snap.audit) {
-    item('WS01 security-descriptor state is available', false,
-      'Log on to WS01 and read C:\\WinLab-SD\\report.txt first.');
+    item('WS01 安全描述符状态可用', false,
+      '先登录 WS01 并读取 C:\\WinLab-SD\\report.txt。');
     return done();
   }
   const audit = snap.audit;
@@ -88,169 +88,169 @@ export const checkSecurityDescriptorLab: CustomCheckHandler = async (input, { wo
       && (rights == null || a.rights === rights));
   const answer = (prefix: string, needles: string[], label: string) => {
     item(label, containsAll(answerLine(answers, prefix), needles),
-      `Write the ${prefix} line in ${ANSWERS} citing: ${needles.join(', ')}.`);
+      `在 ${ANSWERS} 中写入 ${prefix} 行，并引用：${needles.join(', ')}。`);
   };
 
   if (mode === 'identity') {
-    item('alice queried her token (whoami) and read report.txt successfully',
+    item('alice 已查询其令牌（whoami）并成功读取 report.txt',
       did('read', 'alice', 'report.txt', true));
-    item('bob was denied reading report.txt',
+    item('bob 读取 report.txt 被拒绝',
       did('read', 'bob', 'report.txt', false),
-      'Run Get-Content C:\\WinLab-SD\\report.txt as bob and observe the denial.');
-    item('report.txt DACL grants WinLabReaders R, no Users grant; alice in the group, bob not',
+      '以 bob 运行 Get-Content C:\\WinLab-SD\\report.txt 并观察拒绝。');
+    item('report.txt DACL 授予 WinLabReaders R，无 Users 授权；alice 在组内，bob 不在',
       ace(snap.report, readers?.sid, 'R') && !ace(snap.report, USERS)
       && !!readers && !!alice && !!bob
       && readers.memberSids.some(s => same(s, alice.sid))
       && !readers.memberSids.some(s => same(s, bob.sid)),
-      'The fixture DACL/group is not in its expected state.');
+      '实验文件 DACL/组不在预期状态。');
   } else if (mode === 'gui-sd') {
-    item('report.txt owner is labadmin, primary group is Administrators',
+    item('report.txt 所有者是 labadmin，主组是 Administrators',
       same(snap.report?.owner, labadmin?.sid) && same(snap.report?.group, ADMIN),
-      'The fixture owner/group is not labadmin/Administrators.');
-    item('report.txt DACL: SYSTEM + Administrators F, WinLabReaders R',
+      '实验文件所有者/组不是 labadmin/Administrators。');
+    item('report.txt DACL：SYSTEM + Administrators F，WinLabReaders R',
       ace(snap.report, SYSTEM, 'F') && ace(snap.report, ADMIN, 'F')
       && ace(snap.report, readers?.sid, 'R'),
-      'The fixture DACL is not in its expected state.');
-    item('Get-Acl read the descriptor as labadmin',
+      '实验文件 DACL 不在预期状态。');
+    item('Get-Acl 已以 labadmin 读取描述符',
       did('get-acl', 'labadmin', 'report.txt', true),
-      'Run Get-Acl -LiteralPath C:\\WinLab-SD\\report.txt.');
-    item('SD Inspector opened from the labadmin window',
+      '运行 Get-Acl -LiteralPath C:\\WinLab-SD\\report.txt。');
+    item('已从 labadmin 窗口打开安全描述符观察器',
       audit.some(a => a.action === 'inspector' && a.ok
         && (a.principalName || '').toLowerCase() === 'labadmin'),
-      'Run sd-inspector and compare the same descriptor.');
+      '运行 sd-inspector 并对照同一描述符。');
   } else if (mode === 'owner') {
-    item('owner-test.txt owner is alice with no alice data grant in the DACL',
+    item('owner-test.txt 所有者是 alice，DACL 中无 alice 数据授权',
       same(snap.ownerTest?.owner, alice?.sid) && !ace(snap.ownerTest, alice?.sid),
-      'The fixture owner/DACL is not in its expected state.');
-    item('alice could not read the file data',
+      '实验文件所有者/DACL 不在预期状态。');
+    item('alice 无法读取文件数据',
       did('read', 'alice', 'owner-test.txt', false),
-      'Run Get-Content C:\\WinLab-SD\\owner-test.txt as alice.');
-    item('alice could read the descriptor (owner implicit READ_CONTROL)',
+      '以 alice 运行 Get-Content C:\\WinLab-SD\\owner-test.txt。');
+    item('alice 能读取描述符（所有者隐含 READ_CONTROL）',
       did('get-acl', 'alice', 'owner-test.txt', true),
-      'Run Get-Acl C:\\WinLab-SD\\owner-test.txt as alice.');
+      '以 alice 运行 Get-Acl C:\\WinLab-SD\\owner-test.txt。');
     answer('T3', ['read_control', 'write_dac'],
-      'T3 answer names the owner implicit READ_CONTROL/WRITE_DAC');
+      'T3 答案指明了所有者隐含的 READ_CONTROL/WRITE_DAC');
   } else if (mode === 'mask') {
-    item('alice read report.txt (FILE_READ_DATA granted)',
-      did('read', 'alice', 'report.txt', true), 'Read report.txt as alice.');
-    item('alice append was denied (no write bit in the granted mask)',
+    item('alice 已读取 report.txt（FILE_READ_DATA 已授予）',
+      did('read', 'alice', 'report.txt', true), '以 alice 读取 report.txt。');
+    item('alice 追加被拒绝（授予掩码中无写入位）',
       did('write', 'alice', 'report.txt', false),
-      'Try Add-Content C:\\WinLab-SD\\report.txt as alice.');
-    item('descriptor inspected with Get-Acl/icacls; WinLabReaders ACE is R only',
+      '以 alice 尝试 Add-Content C:\\WinLab-SD\\report.txt。');
+    item('已用 Get-Acl/icacls 查看描述符；WinLabReaders ACE 仅 R',
       audit.some(a => a.action === 'get-acl' && a.ok
         && (a.detail || '').toLowerCase().includes('report.txt'))
       && ace(snap.report, readers?.sid, 'R'),
-      'Run icacls / Get-Acl on report.txt and read the ACE mask.');
+      '对 report.txt 运行 icacls / Get-Acl 并读取 ACE 掩码。');
     answer('T4', ['0x1', '0x2'],
-      'T4 answer records FILE_READ_DATA 0x1 vs FILE_WRITE_DATA/append 0x2');
+      'T4 答案记录了 FILE_READ_DATA 0x1 与 FILE_WRITE_DATA/追加 0x2 的区别');
   } else if (mode === 'three-states') {
     const v = snap.demos?.virtual;
     const byName = (n: string) => v?.objects.find(o => o.name === n);
-    item('three-states demo ran in the inspector (audit)',
+    item('三种状态演示已在观察器中运行（审计）',
       audit.some(a => a.action === 'virtual-demo' && a.ok),
-      'Open sd-inspector and run DACL three states.');
-    item('absent DACL: not present, SRM DACL check passed for bob',
+      '打开 sd-inspector，运行「DACL 三种状态」。');
+    item('不存在的 DACL：未呈现，bob 的 SRM DACL 检查通过',
       byName('absent-dacl')?.daclPresent === false && byName('absent-dacl')?.readAllowed === true);
-    item('NULL DACL: present flag, null pointer, SRM DACL check passed',
+    item('NULL DACL：呈现标志、空指针，SRM DACL 检查通过',
       byName('null-dacl')?.daclPresent === true && byName('null-dacl')?.daclPointer === 'null'
       && byName('null-dacl')?.readAllowed === true);
-    item('empty DACL: present with 0 ACEs, SRM DACL check failed; subject was bob (non-owner)',
+    item('空 DACL：呈现且 0 条 ACE，SRM DACL 检查失败；主体为 bob（非所有者）',
       byName('empty-dacl')?.aceCount === 0 && byName('empty-dacl')?.readAllowed === false
       && same(v?.subject, bob?.sid));
     answer('T5', ['null', 'empty'],
-      'T5 answer distinguishes NULL DACL (grant) from empty DACL (deny)');
+      'T5 答案区分了 NULL DACL（授予）与空 DACL（拒绝）');
   } else if (mode === 'sacl') {
-    item('audit.txt SACL has a success read ACE for WinLabReaders; report.txt has none',
+    item('audit.txt SACL 有 WinLabReaders 的成功读取 ACE；report.txt 没有',
       (snap.auditFile?.sacl ?? []).some(a => a.type === 'success'
         && same(a.sid, readers?.sid) && (a.rights === 'R' || a.rights.split(',').includes('RD')))
       && (snap.report?.sacl ?? []).length === 0,
-      'The fixture SACL is not in its expected state.');
-    item('alice read audit.txt successfully; bob still cannot read it (SACL grants nothing)',
+      '实验文件 SACL 不在预期状态。');
+    item('alice 成功读取 audit.txt；bob 仍无法读取（SACL 不授予任何权限）',
       did('read', 'alice', 'audit.txt', true)
       && did('read', 'bob', 'audit.txt', false),
-      'Read audit.txt as alice (ok) and as bob (denied).');
-    item('4663 event recorded for audit.txt (preset success policy + SACL ACE + access)',
+      '以 alice 读取 audit.txt（成功），以 bob 读取（被拒绝）。');
+    item('audit.txt 已记录 4663 事件（预置成功策略 + SACL ACE + 访问）',
       (snap.events ?? []).some(e => e.id === 4663 && /audit\.txt/i.test(e.message)),
-      'No matching 4663 yet: policy, SACL and access must all match.');
-    item('SACL query by a token without SeSecurityPrivilege was denied',
+      '尚无匹配的 4663：策略、SACL 与访问必须全部匹配。');
+    item('无 SeSecurityPrivilege 的令牌查询 SACL 被拒绝',
       audit.some(a => a.action === 'get-acl-audit' && !a.ok
         && !holdsPriv(a, 'SeSecurityPrivilege')),
-      'Run Get-Acl -Audit as alice or filtered labadmin first.');
-    item('SACL query by a token holding SeSecurityPrivilege succeeded',
+      '先以 alice 或过滤的 labadmin 运行 Get-Acl -Audit。');
+    item('持有 SeSecurityPrivilege 的令牌查询 SACL 成功',
       audit.some(a => a.action === 'get-acl-audit' && a.ok
         && holdsPriv(a, 'SeSecurityPrivilege')),
-      'Run Get-Acl -Audit in an elevated window (token holds SeSecurityPrivilege).');
-    item('4663 queried with Get-WinEvent',
+      '在提升窗口运行 Get-Acl -Audit（令牌持有 SeSecurityPrivilege）。');
+    item('已用 Get-WinEvent 查询 4663',
       audit.some(a => a.action === 'get-winevent' && a.ok
         && (a.detail || '').includes('4663')),
-      'Run Get-WinEvent -FilterHashtable @{LogName=\'Security\';Id=4663}.');
+      '运行 Get-WinEvent -FilterHashtable @{LogName=\'Security\';Id=4663}。');
   } else if (mode === 'sddl') {
-    item('example SDDL parsed (O:BA G:SY, 2 ACEs)',
+    item('示例 SDDL 已解析（O:BA G:SY，2 条 ACE）',
       audit.some(a => a.action === 'sddl-parse' && a.ok
         && (a.detail || '').includes('O:BAG:SYD:P')),
-      'Parse the lesson SDDL with RawSecurityDescriptor.');
-    item('inspector SDDL demo: owner/group/ACE count/control flags parsed, invalid input rejected',
+      '用 RawSecurityDescriptor 解析教案 SDDL。');
+    item('观察器 SDDL 演示：owner/group/ACE 数/控制标志已解析，非法输入被拒绝',
       snap.demos?.sddl?.invalidRejected === true
       && same(snap.demos?.sddl?.owner, ADMIN) && same(snap.demos?.sddl?.group, SYSTEM)
       && snap.demos?.sddl?.aceCount === 2
       && ((snap.demos?.sddl?.controlFlags ?? 0) & 0x1000) !== 0,
-      'Run SDDL + binary demo in sd-inspector.');
-    item('actual file SDDL read via Get-Acl',
+      '在 sd-inspector 中运行「SDDL 与二进制演示」。');
+    item('已通过 Get-Acl 读取实际文件 SDDL',
       audit.some(a => a.action === 'get-acl' && a.ok
         && (a.detail || '').toLowerCase().includes('report.txt')),
-      'Run (Get-Acl C:\\WinLab-SD\\report.txt).Sddl.');
+      '运行 (Get-Acl C:\\WinLab-SD\\report.txt).Sddl。');
     answer('T7', ['s-1-5-32-544', 's-1-5-18'],
-      'T7 answer expands BA/SY to their SIDs');
+      'T7 答案把 BA/SY 展开为其 SID');
   } else if (mode === 'control') {
     const edited = findFrom(audit, 0, a => a.action === 'security-edit'
       && (a.detail || '').toLowerCase().includes('inherit-test.txt') && a.ok);
-    item('inheritance disabled on inherit-test.txt (security-edit audit, D:P)',
+    item('inherit-test.txt 已禁用继承（安全编辑审计，D:P）',
       edited >= 0 && /D:P/.test(audit[edited].newSddl ?? ''),
-      'Run icacls C:\\WinLab-SD\\inherit-test.txt /inheritance:d elevated.');
-    item('inherit-test.txt DACL is protected, former inherited ACEs explicit, readers R preserved',
+      '提升运行 icacls C:\\WinLab-SD\\inherit-test.txt /inheritance:d。');
+    item('inherit-test.txt DACL 已受保护，原继承 ACE 变为显式，readers R 保留',
       snap.inheritTest?.protected === true
       && (snap.inheritTest?.aces ?? []).length > 0
       && (snap.inheritTest?.aces ?? []).every(a => !a.inherited)
       && ace(snap.inheritTest, readers?.sid, 'R'),
-      'Convert (not remove) the inherited ACEs.');
-    item('alice read inherit-test.txt after the conversion (not before it)',
+      '转换（而非删除）继承的 ACE。');
+    item('alice 在转换后（而非转换前）读取了 inherit-test.txt',
       edited >= 0 && audit.some((a, i) => i > edited
         && a.action === 'read' && (a.principalName || '').toLowerCase() === 'alice'
         && (a.detail || '').toLowerCase().includes('inherit-test.txt') && a.ok),
-      'Read inherit-test.txt as alice after disabling inheritance.');
+      '禁用继承后以 alice 读取 inherit-test.txt。');
   } else if (mode === 'binary') {
     const b = snap.demos?.binary;
-    item('self-relative binary produced (revision 1, SE_SELF_RELATIVE)',
+    item('已生成自相对二进制（revision 1，SE_SELF_RELATIVE）',
       !!b && b.revision === 1 && (b.controlFlags & 0x8000) !== 0 && b.length > 20,
-      'Run SDDL + binary demo in sd-inspector.');
-    item('owner/group/DACL offsets inside the buffer; SACL offset zero (no SACL in the example)',
+      '在 sd-inspector 中运行「SDDL 与二进制演示」。');
+    item('owner/group/DACL 偏移在缓冲区内；SACL 偏移为零（示例无 SACL）',
       !!b && b.offsets.dacl >= 20 && b.offsets.dacl < b.length
       && b.offsets.owner >= 20 && b.offsets.owner < b.length
       && b.offsets.group >= 20 && b.offsets.group < b.length
       && b.offsets.sacl === 0,
-      'Run SDDL + binary demo in sd-inspector.');
-    item('round-trip preserved owner/group/ACE count',
+      '在 sd-inspector 中运行「SDDL 与二进制演示」。');
+    item('往返转换保留了 owner/group/ACE 数',
       same(b?.owner, ADMIN) && same(b?.group, SYSTEM) && b?.daclAceCount === 2);
-    item('GetBinaryForm executed from PowerShell',
+    item('已从 PowerShell 执行 GetBinaryForm',
       audit.some(a => a.action === 'binary-form' && a.ok),
-      'Run the RawSecurityDescriptor GetBinaryForm commands.');
+      '运行 RawSecurityDescriptor GetBinaryForm 命令。');
   } else if (mode === 'review') {
-    item('alice: report readable, private denied, owner-test data denied',
+    item('alice：report 可读，private 被拒绝，owner-test 数据被拒绝',
       did('read', 'alice', 'report.txt', true)
       && did('read', 'alice', 'private.txt', false)
       && did('read', 'alice', 'owner-test.txt', false),
-      'Investigate all three objects as alice.');
-    item('registry descriptor read (Get-Acl HKLM) and service descriptor read (sc.exe sdshow)',
+      '以 alice 调查全部三个对象。');
+    item('已读取注册表描述符（Get-Acl HKLM）与服务描述符（sc.exe sdshow）',
       audit.some(a => a.action === 'get-acl-registry' && a.ok)
       && audit.some(a => a.action === 'sdshow' && a.ok),
-      'Run Get-Acl HKLM:\\SOFTWARE and sc.exe sdshow WinLabDemo.');
-    item('audit evidence exists (4663 for audit.txt)',
+      '运行 Get-Acl HKLM:\\SOFTWARE 与 sc.exe sdshow WinLabDemo。');
+    item('审核证据存在（audit.txt 的 4663）',
       (snap.events ?? []).some(e => e.id === 4663 && /audit\.txt/i.test(e.message)),
-      'The audit investigation is incomplete.');
+      '审核调查不完整。');
     const line = answerLine(answers, 'T10');
-    item('T10 investigation record cites report/private/owner-test and the registry/service objects',
+    item('T10 调查记录引用了 report/private/owner-test 及注册表/服务对象',
       containsAll(line, ['report', 'private', 'owner-test', 'hklm', 'winlabdemo']),
-      `Write the T10 line in ${ANSWERS} covering all five objects; mark unfetched fields as not fetched.`);
+      `在 ${ANSWERS} 中写入 T10 行，覆盖全部五个对象；未获取的字段标为未获取。`);
   }
   return done();
 };

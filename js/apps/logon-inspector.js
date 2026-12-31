@@ -7,6 +7,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
 
   function launch() {
@@ -18,31 +19,31 @@
     const render = () => {
       const st = WS.sec.logonTypesState();
       const lines = [
-        'WinLab loopback model: SMB/RDP below run against WS01 itself.',
-        'They are not cross-machine SERVER01 protocol traffic.',
+        t('WinLab loopback model: SMB/RDP below run against WS01 itself.'),
+        t('They are not cross-machine SERVER01 protocol traffic.'),
         '',
-        'Logon types (observed = a real context exists in this lab):',
+        t('Logon types (observed = a real context exists in this lab):'),
         ...st.rows.map(r => `  ${String(r.type).padStart(2)} ${r.name.padEnd(24)} desktop=${r.desktop ? 'yes' : 'no '} observed=${r.observed ? 'yes' : 'concept-only'}  ${r.source}`),
         '',
-        'Credential boundaries:',
+        t('Credential boundaries:'),
         ...st.rows.map(r => `  ${r.name}: ${r.credentialBoundary}`),
         '',
-        'Logon contexts (real state):',
+        t('Logon contexts (real state):'),
         ...(st.contexts.length ? st.contexts.map(c =>
           `  [${c.state}] ${c.userName} SID=${c.userSid} Type=${c.logonType} (${c.logonTypeName}) AuthenticationId=${c.authenticationId.highPart}:${c.authenticationId.lowPart} LogonSid=${c.logonSid} TargetLogonId=${c.targetLogonId} SessionId=${c.sessionId} TokenType=${c.tokenType} Desktop=${c.desktop} Package=${c.authenticationPackage}${c.outboundUserName ? ' OutboundUser=' + c.outboundUserName : ''} Source=${c.source}`)
           : ['  (none yet)']),
         '',
-        'SMB connections (client) / sessions (server):',
+        t('SMB connections (client) / sessions (server):'),
         ...(st.smbConnections.length ? st.smbConnections.map(c =>
           `  [${c.state}] \\\\${c.serverName}\\${c.shareName} User=${c.userName} Dialect=${c.dialect} SmbSessionId=${c.sessionId} TargetLogonId=${c.targetLogonId} NumOpens=${c.numOpens}`)
           : ['  (none)']),
         '',
-        'Remote Desktop sessions:',
+        t('Remote Desktop sessions:'),
         ...(st.rdpSessions.length ? st.rdpSessions.map(s =>
           `  [${s.state}] ${s.userName} ${s.sessionName} ID=${s.sessionId} TargetLogonId=${s.targetLogonId} LogonTime=${s.logonTime}`)
           : ['  (none)']),
         '',
-        'Effective logon rights:',
+        t('Effective logon rights:'),
         ...['SeInteractiveLogonRight', 'SeNetworkLogonRight', 'SeBatchLogonRight',
           'SeServiceLogonRight', 'SeRemoteInteractiveLogonRight',
           'SeDenyBatchLogonRight'].map(k =>
@@ -51,7 +52,7 @@
         `BatchReport task: ${st.task ? st.task.principal.userId + ' LogonType=' + st.task.principal.logonType + ' State=' + st.task.state + ' LastResult=' + st.task.lastTaskResult : '(missing)'}`,
         `WinLabReport service: ${st.service ? st.service.status + ' / ' + st.service.startType + ' / ' + st.service.logon : '(missing)'}`,
         '',
-        'Recent 4624/4625 events:',
+        t('Recent 4624/4625 events:'),
         ...st.events.slice(-10).map(e =>
           `  #${e.record} ${e.id} ${e.data.TargetUserName || '-'} LogonType=${e.data.LogonType || '-'} Package=${e.data.AuthenticationPackageName || '-'} TargetLogonId=${e.data.TargetLogonId || '-'} Status=${e.data.Status || '-'}`)
       ];

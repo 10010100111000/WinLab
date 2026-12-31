@@ -70,8 +70,8 @@ export const checkInheritLab: CustomCheckHandler = async (input, { world }) => {
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.inherit');
   if (!machine || !snap || !snap.audit || !snap.tree) {
-    item('WS01 inheritance state is available', false,
-      'Log on to WS01 and read C:\\WinLab-Inherit\\Department\\Reports\\january.txt first.');
+    item('WS01 继承状态可用', false,
+      '先登录 WS01 并读取 C:\\WinLab-Inherit\\Department\\Reports\\january.txt。');
     return done();
   }
   const audit = snap.audit;
@@ -92,7 +92,7 @@ export const checkInheritLab: CustomCheckHandler = async (input, { world }) => {
       && (a.detail || '').toLowerCase().includes(frag.toLowerCase()) && a.ok === ok);
   const answer = (prefix: string, needles: string[], label: string) => {
     item(label, containsAll(answerLine(answers, prefix), needles),
-      `Write the ${prefix} line in ${ANSWERS} citing: ${needles.join(', ')}.`);
+      `在 ${ANSWERS} 中写入 ${prefix} 行，并引用：${needles.join(', ')}。`);
   };
   // Security edit on `frag` whose new SDDL gained an allow ACE for sid
   // with the given SDDL flag letters (e.g. 'OICI' or '').
@@ -103,22 +103,22 @@ export const checkInheritLab: CustomCheckHandler = async (input, { world }) => {
       && !new RegExp(`\\(A;${flags};[^)]*;;;${sid}\\)`).test(a.oldSddl ?? ''));
 
   if (mode === 'source') {
-    item('Department: explicit WinLabReaders RX (OI)(CI)',
+    item('Department：显式 WinLabReaders RX (OI)(CI)',
       ace(`${base}\\department`, readers?.sid,
         a => !a.inherited && !!a.oi && !!a.ci && a.rights === 'RX'),
-      'The rule is defined explicitly on Department.');
-    item('Reports and january.txt carry it as inherited (I)',
+      '该规则显式定义在 Department 上。');
+    item('Reports 与 january.txt 以继承 (I) 形式携带它',
       ace(`${base}\\department\\reports`, readers?.sid, a => !!a.inherited && !a.io)
       && ace(`${base}\\department\\reports\\january.txt`, readers?.sid,
         a => !!a.inherited && !a.io && !a.oi && !a.ci),
-      'Inherited copies are marked I; the file copy has no propagation flags.');
-    item('alice (WinLabReaders) read january.txt',
+      '继承副本标为 I；文件副本无传播标志。');
+    item('alice（WinLabReaders）读到 january.txt',
       did('read', 'alice', 'january.txt', true),
-      'Read january.txt as alice.');
-    item('descriptors inspected with Get-Acl (Department/Reports/january.txt)',
+      '以 alice 读取 january.txt。');
+    item('已用 Get-Acl 查看描述符（Department/Reports/january.txt）',
       audit.some(a => a.action === 'get-acl' && a.ok
         && (a.detail || '').toLowerCase().includes('january.txt')),
-      'Run Get-Acl on january.txt (and its parents) as labadmin.');
+      '以 labadmin 对 january.txt（及其父级）运行 Get-Acl。');
   } else if (mode === 'flags') {
     const matrix: Record<string, boolean[]> = {
       both: [true, true, true, true, true],
@@ -131,191 +131,191 @@ export const checkInheritLab: CustomCheckHandler = async (input, { world }) => {
     for (const [name, expected] of Object.entries(matrix)) {
       const got = spots.map(spot => ace(`${base}\\flags\\${name}${spot}`, readers?.sid,
         a => !a.io && a.rights === 'RX'));
-      item(`Flags\\${name} effective readers RX matrix ${expected.map(v => v ? 'Y' : 'N').join('')}`,
+      item(`Flags\\${name} 有效 readers RX 矩阵 ${expected.map(v => v ? 'Y' : 'N').join('')}`,
         got.every((v, i) => v === expected[i]),
-        `Grant the case rule as RX with icacls; got ${got.map(v => v ? 'Y' : 'N').join('')}.`);
+        `用 icacls 按 RX 授予该案例规则；实际得到 ${got.map(v => v ? 'Y' : 'N').join('')}。`);
     }
-    item('FileOnly Sub carries an inherit-only carrier, not a grant',
+    item('FileOnly Sub 携带仅继承载体，不是授权',
       ace(`${base}\\flags\\fileonly\\sub`, readers?.sid, a => !!a.io && !!a.oi && !!a.inherited),
-      'OI travels through the directory as (IO) so deep files can inherit.');
+      'OI 以 (IO) 穿过目录，使深层文件能继承。');
   } else if (mode === 'explicit-inherited') {
     const reportsGrant = gainedAce('department\\reports', editors?.sid, '');
     const deptGrant = gainedAce('winlab-inherit\\department', editors?.sid, 'OICI');
-    item('Reports gained explicit WinLabEditors M, this folder only (security-edit SDDL)',
+    item('Reports 新增显式 WinLabEditors M，仅此文件夹（安全编辑 SDDL）',
       reportsGrant >= 0,
-      'icacls Reports /grant WS01\\WinLabEditors:(M) (elevated).');
-    item('bob january.txt read denied after that grant and before any Department editors rule',
+      'icacls Reports /grant WS01\\WinLabEditors:(M)（提升）。');
+    item('该授权后、Department editors 规则前，bob 读 january.txt 被拒绝',
       reportsGrant >= 0 && audit.some((a, i) => i > reportsGrant
         && (deptGrant < 0 || i < deptGrant)
         && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'bob'
         && (a.detail || '').toLowerCase().includes('january.txt') && !a.ok),
-      'Test january.txt as bob before Task 5 adds the Department rule.');
+      'Task 5 添加 Department 规则前以 bob 测试 january.txt。');
     const demo = snap.demos?.order;
-    item('order demo ran (audit): explicit allow satisfies READ before inherited deny; READ|WRITE denied',
+    item('顺序演示已运行（审计）：显式允许在继承拒绝前满足 READ；READ|WRITE 被拒绝',
       audit.some(a => a.action === 'demo-order' && a.ok)
       && !!demo?.read?.granted && demo?.readWrite?.granted === false
       && (demo?.readWrite?.remaining ?? 0) !== 0 && demo?.denyFirst?.granted === false,
-      'Open inherit-inspector and run the order experiment.');
+      '打开 inherit-inspector，运行顺序实验。');
     answer('T3', ['explicit', 'inherited'],
-      'T3 answer states explicit ACEs are evaluated before inherited ones');
+      'T3 答案说明了显式 ACE 在继承 ACE 前评估');
   } else if (mode === 'convert-remove') {
     const conv = sec(`${base}\\department\\privateconvert`);
     const rem = sec(`${base}\\department\\privateremove`);
-    item('both Private copies are DACL-protected (D:P) via /inheritance:d and /inheritance:r',
+    item('两个 Private 副本均经 /inheritance:d 与 /inheritance:r 成为 DACL 受保护 (D:P)',
       conv?.protected === true && rem?.protected === true,
-      'icacls PrivateConvert /inheritance:d, PrivateRemove /inheritance:r (elevated).');
-    item('convert kept readers RX as explicit; remove dropped it',
+      'icacls PrivateConvert /inheritance:d、PrivateRemove /inheritance:r（提升）。');
+    item('转换把 readers RX 保留为显式；移除把它丢弃',
       ace(`${base}\\department\\privateconvert`, readers?.sid,
         a => !a.inherited && a.rights === 'RX')
       && !ace(`${base}\\department\\privateremove`, readers?.sid),
-      'Convert copies inherited ACEs to explicit; remove deletes them.');
-    item('alice reads convert test.txt, denied on remove test.txt (after the edits)',
+      '转换把继承 ACE 复制为显式；移除删除它们。');
+    item('alice 读到 convert 的 test.txt，remove 的 test.txt 被拒绝（编辑后）',
       did('read', 'alice', 'privateconvert\\test.txt', true)
       && did('read', 'alice', 'privateremove\\test.txt', false),
-      'Test both files as alice after disabling inheritance.');
+      '禁用继承后以 alice 测试两个文件。');
   } else if (mode === 'propagation') {
     const deptGrant = gainedAce('winlab-inherit\\department', editors?.sid, 'OICI');
-    item('Department gained explicit WinLabEditors RX (OI)(CI) (security-edit SDDL)',
+    item('Department 新增显式 WinLabEditors RX (OI)(CI)（安全编辑 SDDL）',
       deptGrant >= 0,
-      'icacls Department /grant WS01\\WinLabEditors:(OI)(CI)(RX) (elevated).');
-    item('propagation reached january.txt (bob read succeeded after the grant); protected copies excluded',
+      'icacls Department /grant WS01\\WinLabEditors:(OI)(CI)(RX)（提升）。');
+    item('传播到达 january.txt（授权后 bob 读取成功）；受保护副本被排除',
       deptGrant >= 0
       && audit.some((a, i) => i > deptGrant && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'bob'
         && (a.detail || '').toLowerCase().includes('january.txt') && a.ok)
       && !ace(`${base}\\department\\privateconvert`, editors?.sid)
       && !ace(`${base}\\department\\privateremove`, editors?.sid),
-      'Read january.txt as bob after granting; protection is an inheritance boundary.');
-    item('new.txt created in Reports and PrivateConvert; only the Reports copy inherited editors',
+      '授权后以 bob 读取 january.txt；保护是继承边界。');
+    item('new.txt 已在 Reports 与 PrivateConvert 中创建；仅 Reports 副本继承 editors',
       did('create', null, 'reports\\new.txt', true)
       && did('create', null, 'privateconvert\\new.txt', true)
       && !!sec(`${base}\\department\\privateconvert\\new.txt`)
       && !ace(`${base}\\department\\privateconvert\\new.txt`, editors?.sid),
-      'Create new.txt in both folders and compare ACLs.');
+      '在两个文件夹中创建 new.txt 并比较 ACL。');
   } else if (mode === 'creator-owner') {
     const aliceFile = sec(`${base}\\dropbox\\alice.txt`);
     const bobFile = sec(`${base}\\dropbox\\bob.txt`);
-    item('alice.txt created by alice: owner alice, substituted CREATOR OWNER Modify ACE',
+    item('alice.txt 由 alice 创建：所有者 alice，CREATOR OWNER Modify ACE 已替换',
       did('create', 'alice', 'dropbox\\alice.txt', true)
       && same(aliceFile?.owner, alice?.sid)
       && ace(`${base}\\dropbox\\alice.txt`, alice?.sid, a => a.rights === 'M' && !!a.inherited)
       && !ace(`${base}\\dropbox\\alice.txt`, 'S-1-3-0'),
-      'Create alice.txt as alice; the placeholder resolves to the owner.');
-    item('bob.txt created by bob: owner bob, substituted Modify ACE, no placeholder left',
+      '以 alice 创建 alice.txt；占位符解析为所有者。');
+    item('bob.txt 由 bob 创建：所有者 bob，Modify ACE 已替换，无占位符残留',
       did('create', 'bob', 'dropbox\\bob.txt', true)
       && same(bobFile?.owner, bob?.sid)
       && ace(`${base}\\dropbox\\bob.txt`, bob?.sid, a => a.rights === 'M' && !!a.inherited)
       && !ace(`${base}\\dropbox\\bob.txt`, 'S-1-3-0'),
-      'Create bob.txt as bob.');
-    item('own file readable, other file denied (both directions)',
+      '以 bob 创建 bob.txt。');
+    item('自己的文件可读，对方文件被拒绝（双向）',
       did('read', 'alice', 'dropbox\\alice.txt', true)
       && did('read', 'alice', 'dropbox\\bob.txt', false)
       && did('read', 'bob', 'dropbox\\bob.txt', true)
       && did('read', 'bob', 'dropbox\\alice.txt', false),
-      'Cross-read both files.');
+      '交叉读取两个文件。');
   } else if (mode === 'copy-move') {
-    item('copy: Destination\\sample-copy.txt inherited editors, no readers rule (new object)',
+    item('复制：Destination\\sample-copy.txt 继承 editors，无 readers 规则（新对象）',
       ace(`${base}\\destination\\sample-copy.txt`, editors?.sid, a => !!a.inherited)
       && !ace(`${base}\\destination\\sample-copy.txt`, readers?.sid)
       && did('copy', null, 'sample-copy.txt', true),
-      'Copy-Item Source\\sample-copy.txt to Destination (new object).');
-    item('same-volume move: sample-move.txt kept its descriptor (fixture source ACE was explicit readers R)',
+      'Copy-Item Source\\sample-copy.txt 到 Destination（新对象）。');
+    item('同卷移动：sample-move.txt 保留其描述符（实验源 ACE 为显式 readers R）',
       ace(`${base}\\destination\\sample-move.txt`, readers?.sid, a => !a.inherited)
       && audit.some(a => a.action === 'move' && a.sameVolume === true
         && (a.detail || '').toLowerCase().includes('sample-move.txt')),
-      'Move-Item within C: keeps the original descriptor.');
-    item('cross-volume move: D:\\Destination\\sample-cross.txt inherited editors',
+      '在 C: 内 Move-Item 保留原描述符。');
+    item('跨卷移动：D:\\Destination\\sample-cross.txt 继承 editors',
       ace('d:\\destination\\sample-cross.txt', editors?.sid, a => !!a.inherited)
       && !ace('d:\\destination\\sample-cross.txt', readers?.sid)
       && audit.some(a => a.action === 'move' && a.sameVolume === false
         && (a.detail || '').toLowerCase().includes('sample-cross.txt')),
-      'Move-Item to D: is copy+delete; the new object inherits there.');
-    item('actual reads follow the resulting DACLs (alice copy denied, move ok; bob copy ok)',
+      'Move-Item 到 D: 是复制+删除；新对象在那里继承。');
+    item('实际读取符合结果 DACL（alice 副本被拒绝、移动成功；bob 副本成功）',
       did('read', 'alice', 'destination\\sample-copy.txt', false)
       && did('read', 'alice', 'destination\\sample-move.txt', true)
       && did('read', 'bob', 'destination\\sample-copy.txt', true),
-      'Test the three results as alice and bob.');
+      '以 alice 与 bob 测试三个结果。');
   } else if (mode === 'dacl-sacl') {
     const child = sec(`${base}\\auditdemo\\child.txt`);
-    item('child.txt created in AuditDemo, inherited success-read audit ACE and readers DACL',
+    item('child.txt 已在 AuditDemo 中创建，继承成功读取审核 ACE 与 readers DACL',
       did('create', null, 'auditdemo\\child.txt', true)
       && (child?.sacl ?? []).some(a => same(a.sid, readers?.sid) && a.type === 'success' && !!a.inherited)
       && ace(`${base}\\auditdemo\\child.txt`, readers?.sid, a => !!a.inherited),
-      'Create child.txt in AuditDemo.');
-    item('SACL read back by a token holding SeSecurityPrivilege (Get-Acl -Audit)',
+      '在 AuditDemo 中创建 child.txt。');
+    item('持有 SeSecurityPrivilege 的令牌已读回 SACL（Get-Acl -Audit）',
       audit.some(a => a.action === 'get-acl-audit' && a.ok
         && holdsPriv(a, 'SeSecurityPrivilege')),
-      'Run Get-Acl -Audit in an elevated window.');
+      '在提升窗口运行 Get-Acl -Audit。');
     const daclChild = sec(`${base}\\auditparent\\daclchild`);
     const saclChild = sec(`${base}\\auditparent\\saclchild`);
-    item('DaclChild: DACL protected only (/inheritance:d); SaclChild: SACL protected only',
+    item('DaclChild：仅 DACL 受保护（/inheritance:d）；SaclChild：仅 SACL 受保护',
       daclChild?.protected === true && daclChild?.saclProtected !== true
       && saclChild?.saclProtected === true && saclChild?.protected !== true,
-      'Disable DACL inheritance on DaclChild, auditing inheritance on SaclChild (keep existing).');
-    item('new parent editors rules propagated independently (DACL RX and audit Success/ReadData, OI/CI)',
+      '在 DaclChild 上禁用 DACL 继承，在 SaclChild 上禁用审核继承（保留现有）。');
+    item('新的父级 editors 规则独立传播（DACL RX 与审核成功/ReadData，OI/CI）',
       !ace(`${base}\\auditparent\\daclchild`, editors?.sid)
       && (daclChild?.sacl ?? []).some(a => same(a.sid, editors?.sid) && !!a.inherited)
       && ace(`${base}\\auditparent\\saclchild`, editors?.sid, a => !!a.inherited)
       && !(saclChild?.sacl ?? []).some(a => same(a.sid, editors?.sid)),
-      'Add editors DACL + audit ACEs on AuditParent after protecting the children.');
-    item('alice read of child.txt produced a 4663 (preset policy + SACL + access)',
+      '保护子级后，在 AuditParent 上添加 editors DACL + 审核 ACE。');
+    item('alice 读 child.txt 产生 4663（预置策略 + SACL + 访问）',
       (snap.events ?? []).some(e => e.id === 4663
         && (e.data?.SubjectUserName || '').toLowerCase() === 'alice'
         && (e.data?.ObjectName || '').toLowerCase().includes('auditdemo\\child.txt')),
-      'Read child.txt as alice with File System success auditing on.');
+      '文件系统成功审核开启时以 alice 读取 child.txt。');
   } else if (mode === 'investigate') {
     const cs = `${base}\\casestudy`;
-    item('Current inherits readers; Drop protected but kept readers explicit',
+    item('Current 继承 readers；Drop 受保护但保留 readers 显式',
       ace(`${cs}\\current\\report.txt`, readers?.sid, a => !!a.inherited)
       && sec(`${cs}\\drop`)?.protected === true
       && ace(`${cs}\\drop`, readers?.sid, a => !a.inherited),
-      'Compare protection state and ACE origin on all four.');
-    item('Legacy protected with editors rule (folder and report.txt); Restricted protected, no readers/editors',
+      '比较四者的保护状态与 ACE 来源。');
+    item('Legacy 受保护且有 editors 规则（文件夹与 report.txt）；Restricted 受保护，无 readers/editors',
       sec(`${cs}\\legacy`)?.protected === true
       && ace(`${cs}\\legacy`, editors?.sid, a => !a.inherited)
       && ace(`${cs}\\legacy\\report.txt`, editors?.sid)
       && sec(`${cs}\\restricted`)?.protected === true
       && !ace(`${cs}\\restricted`, readers?.sid) && !ace(`${cs}\\restricted`, editors?.sid),
-      'Legacy kept a foreign rule; Restricted removed the inherited grant.');
-    item('alice actual reads: Current and Drop ok, Legacy and Restricted denied',
+      'Legacy 保留了外来规则；Restricted 移除了继承授权。');
+    item('alice 实际读取：Current 与 Drop 成功，Legacy 与 Restricted 被拒绝',
       did('read', 'alice', 'casestudy\\current\\report.txt', true)
       && did('read', 'alice', 'casestudy\\drop\\report.txt', true)
       && did('read', 'alice', 'casestudy\\legacy\\report.txt', false)
       && did('read', 'alice', 'casestudy\\restricted\\report.txt', false),
-      'Test all four report.txt files as alice.');
-    item('all four descriptors inspected with Get-Acl/icacls as admin',
+      '以 alice 测试全部四个 report.txt 文件。');
+    item('已以管理员用 Get-Acl/icacls 查看全部四个描述符',
       ['current', 'legacy', 'restricted', 'drop'].every(name =>
         audit.some(a => (a.action === 'get-acl' || a.action === 'icacls' || a.action === 'icacls-edit')
           && (a.detail || '').toLowerCase().includes(`casestudy\\${name}`))),
-      'Run Get-Acl on each CaseStudy folder.');
+      '对每个 CaseStudy 文件夹运行 Get-Acl。');
     answer('T9', ['current', 'legacy', 'restricted', 'drop'],
-      'T9 investigation record explains all four cases');
+      'T9 调查记录解释了全部四种情况');
   } else if (mode === 'restore') {
-    item('File System audit subcategory restored to No Auditing (auditpol set + get)',
+    item('文件系统审核子类别已恢复无审核（auditpol set + get）',
       snap.policy === 0
       && audit.some(a => a.action === 'auditpol-set' && a.ok)
       && audit.some(a => a.action === 'auditpol-get' && a.ok),
-      'auditpol /set ... /success:disable /failure:disable (elevated), then /get.');
-    item('editors rules from Tasks 3/5 removed: Department and Reports carry no WinLabEditors ACE, january.txt none',
+      'auditpol /set ... /success:disable /failure:disable（提升），然后 /get。');
+    item('Task 3/5 的 editors 规则已移除：Department 与 Reports 无 WinLabEditors ACE，january.txt 也没有',
       !ace(`${base}\\department`, editors?.sid)
       && !ace(`${base}\\department\\reports`, editors?.sid)
       && !ace(`${base}\\department\\reports\\january.txt`, editors?.sid),
-      'icacls Department /remove:g WS01\\WinLabEditors and the same on Reports.');
+      'icacls Department /remove:g WS01\\WinLabEditors，Reports 同样处理。');
     const lastSet = audit.map((a, i) => [a, i] as const)
       .filter(([a]) => a.action === 'auditpol-set' && a.ok).pop()?.[1] ?? -1;
-    item('access retested after restore: alice january.txt ok, bob denied',
+    item('恢复后已复测访问：alice january.txt 成功，bob 被拒绝',
       audit.some((a, i) => i > lastSet && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'alice'
         && (a.detail || '').toLowerCase().includes('january.txt') && a.ok)
       && audit.some((a, i) => i > lastSet && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'bob'
         && (a.detail || '').toLowerCase().includes('january.txt') && !a.ok),
-      'Re-read january.txt as alice (ok) and bob (denied); do not clear the Security log.');
-    item('group membership intact (alice in readers, bob in editors)',
+      '以 alice 重读 january.txt（成功）、以 bob 重读（被拒绝）；不要清除 Security 日志。');
+    item('组成员关系完整（alice 在 readers，bob 在 editors）',
       (readers?.memberSids ?? []).some(s => same(s, alice?.sid))
       && (editors?.memberSids ?? []).some(s => same(s, bob?.sid)),
-      'The preset groups were not dismantled.');
+      '预置组未被拆解。');
   }
   return done();
 };

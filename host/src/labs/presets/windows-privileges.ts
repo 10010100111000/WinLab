@@ -85,28 +85,28 @@ export const WINDOWS_PRIVILEGES_LAB: LabPackageSpec = LabPackageSpecSchema.parse
     {
       id: 'adjust', title: 'Task 5：程序如何启用已有特权？', targetMachine: machineId,
       docHtml: LAB14_DOC_SECTIONS['Task 5：程序如何启用已有特权？'],
-      body: '在提升 labadmin 窗口执行 privilege-inspector，点 Adjust demo（在令牌副本上）：已有特权启用/禁用，不存在的特权返回 ERROR_NOT_ALL_ASSIGNED（1300）且不新增，混合请求部分成功，无 TOKEN_ADJUST_PRIVILEGES 的句柄被拒，移除后不可恢复。真实令牌不受影响。',
+      body: '在提升 labadmin 窗口执行 privilege-inspector，点「调整演示」（Adjust demo）（在令牌副本上）：已有特权启用/禁用，不存在的特权返回 ERROR_NOT_ALL_ASSIGNED（1300）且不新增，混合请求部分成功，无 TOKEN_ADJUST_PRIVILEGES 的句柄被拒，移除后不可恢复。真实令牌不受影响。',
       code: 'privilege-inspector\nAdd-Content C:\\Users\\labadmin\\lab14-answers.txt "T5 absent privilege: ERROR_NOT_ALL_ASSIGNED 1300, not added"',
       check: privilegeLab('adjust', 'AdjustTokenPrivileges 语义：不能添加、部分成功、移除不可逆')
     },
     {
       id: 'traverse', title: 'Task 6：SeChangeNotifyPrivilege 与目录遍历', targetMachine: machineId,
       docHtml: LAB14_DOC_SECTIONS['Task 6：SeChangeNotifyPrivilege 与目录遍历'],
-      body: 'alice 执行 dir C:\\WinLab-Privileges\\Traverse（拒绝）与 type ...\\Traverse\\Known\\note.txt（成功）。Inspector 点 Traverse demo：禁用 SeChangeNotifyPrivilege 后已知路径也拒绝，恢复后成功。遍历特权不授予列目录或目标读取权。',
+      body: 'alice 执行 dir C:\\WinLab-Privileges\\Traverse（拒绝）与 type ...\\Traverse\\Known\\note.txt（成功）。Inspector 点「遍历演示」（Traverse demo）：禁用 SeChangeNotifyPrivilege 后已知路径也拒绝，恢复后成功。遍历特权不授予列目录或目标读取权。',
       code: 'dir C:\\WinLab-Privileges\\Traverse\ntype C:\\WinLab-Privileges\\Traverse\\Known\\note.txt\nprivilege-inspector',
       check: privilegeLab('traverse', '遍历绕过只跳过遍历检查，不授予列举/读取')
     },
     {
       id: 'backup', title: 'Task 7：备份和还原特权的边界', targetMachine: machineId,
       docHtml: LAB14_DOC_SECTIONS['Task 7：备份和还原特权的边界'],
-      body: '提升 CMD 把 bob 加入 Backup Operators，新 runas bob 窗口 whoami /priv 确认 SeBackupPrivilege/SeRestorePrivilege 存在且 Disabled，并 type C:\\WinLab-Privileges\\BackupDemo.txt 普通读取被拒。Inspector 点 Backup demo：普通读取启用前后都拒绝，备份意图读取仅启用时允许；还原意图写入允许、普通写入拒绝。',
+      body: '提升 CMD 把 bob 加入 Backup Operators，新 runas bob 窗口 whoami /priv 确认 SeBackupPrivilege/SeRestorePrivilege 存在且 Disabled，并 type C:\\WinLab-Privileges\\BackupDemo.txt 普通读取被拒。Inspector 点「备份演示」（Backup demo）：普通读取启用前后都拒绝，备份意图读取仅启用时允许；还原意图写入允许、普通写入拒绝。',
       code: '# 提升 CMD:\nnet localgroup "Backup Operators" bob /add\n# 新 bob 窗口:\nrunas /user:WS01\\bob cmd\nwhoami /priv\ntype C:\\WinLab-Privileges\\BackupDemo.txt\nprivilege-inspector',
       check: privilegeLab('backup', '备份/还原意图与普通访问采用不同限定检查')
     },
     {
       id: 'sensitive', title: 'Task 8：进程、模拟与安全敏感特权', targetMachine: machineId,
       docHtml: LAB14_DOC_SECTIONS['Task 8：进程、模拟与安全敏感特权'],
-      body: 'Inspector 点 Service contexts，比较 Local Service / Network Service 的特权集合（含 SeImpersonatePrivilege、无 SeDebugPrivilege）。对照提升 labadmin 的 SeDebug/SeLoadDriver/SeTakeOwnership。拥有某特权不等于漏洞，要结合可达接口与实际行为。',
+      body: 'Inspector 点「服务上下文」（Service contexts），比较 Local Service / Network Service 的特权集合（含 SeImpersonatePrivilege、无 SeDebugPrivilege）。对照提升 labadmin 的 SeDebug/SeLoadDriver/SeTakeOwnership。拥有某特权不等于漏洞，要结合可达接口与实际行为。',
       code: 'privilege-inspector\nwhoami /priv\nAdd-Content C:\\Users\\labadmin\\lab14-answers.txt "T8 SeImpersonatePrivilege in service contexts; verify reachable interface before claiming impact"',
       check: privilegeLab('sensitive', '服务上下文与管理员敏感特权集合可比较')
     },

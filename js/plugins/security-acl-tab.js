@@ -23,9 +23,19 @@
     return (wellKnownGroup || samGroup) ? (I.adGroup || '') : (I.adUser || '');
   }
   function principalItem(sid, label, o = {}) {
+    // Principal names are data: 'Users' the group must not render as '用户'.
+    const name = h()('span');
+    name.setAttribute('data-i18n-exclude', '');
+    name.textContent = label;
     const el = h()('div.acl-item' + (o.selected ? '.sel' : '') + (o.dim ? '.dim' : ''),
       o.onClick ? { onClick: o.onClick } : null,
-      h()('span.ic', { html: principalIcon(sid) }), h()('span', label));
+      h()('span.ic', { html: principalIcon(sid) }), name);
+    return el;
+  }
+  function dataSpan(text) {
+    const el = h()('span');
+    el.setAttribute('data-i18n-exclude', '');
+    el.textContent = text;
     return el;
   }
 
@@ -550,7 +560,7 @@
           const row = h()('tr' + (i === state.sel[kind] ? '.sel' : ''),
             h()('td', ace.type === 'deny' ? 'Deny' : ace.type === 'allow' ? 'Allow'
               : ace.type === 'both' ? 'All' : ace.type === 'failure' ? 'Failure' : 'Success'),
-            h()('td', h()('span.ic', { html: principalIcon(ace.sid) }), WS.fs.sidName(ace.sid)),
+            h()('td', h()('span.ic', { html: principalIcon(ace.sid) }), dataSpan(WS.fs.sidName(ace.sid))),
             h()('td', rightsLabel(ace.rights)),
             h()('td', ace.inherited ? parentPath : 'None'),
             h()('td', appliesLabel(ace)));

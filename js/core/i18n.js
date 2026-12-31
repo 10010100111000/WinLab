@@ -137,8 +137,8 @@
     'Explain': '说明', 'Setting': '设置', 'Policy': '策略', 'Comment': '注释',
     'Link an Existing GPO...': '链接现有 GPO...', 'Create a GPO in this domain, and Link it here...': '在此域中创建 GPO 并在此处链接...',
     // DNS / DHCP / services / misc MMC
-    'DNS Manager': 'DNS 管理器', 'Forward Lookup Zones': '正向查找区域', 'Reverse Lookup Zones': '反向查找区域',
-    'New Zone...': '新建区域...', 'New Host (A or AAAA)...': '新建主机(A 或 AAAA)...',
+    'DNS Manager': 'DNS 管理器', 'Forward Lookup Zones': '正向查找 Zone', 'Reverse Lookup Zones': '反向查找 Zone',
+    'New Zone...': '新建 Zone...', 'New Host (A or AAAA)...': '新建主机(A 或 AAAA)...',
     'DHCP': 'DHCP', 'IPv4': 'IPv4', 'Scope': '作用域', 'Address Pool': '地址池',
     'Address Leases': '地址租约', 'Reservations': '保留', 'Scope Options': '作用域选项',
     'Server Options': '服务器选项', 'Computer Management': '计算机管理',
@@ -233,7 +233,7 @@
     ' selected • ': ' 项已选择 • ',
     ' the service': '该服务',
     ' will be removed when the server restarts.': '将在服务器重新启动时删除。',
-    ' zone(s)': ' 个区域',
+    ' zone(s)': ' 个 Zone',
     ' · Paused': ' · 已暂停',
     ' • Granted: ': ' • 已授予：',
     ' • Reason: ': ' • 原因：',
@@ -361,7 +361,7 @@
     '<No Dependencies>': '<无依存关系>',
     '<No credentials provided>': '<未提供凭据>',
     '<local computer>': '<本地计算机>',
-    'A delegation for this DNS server cannot be created because the authoritative parent zone cannot be found or it does not run Windows DNS server. If you are integrating with an existing DNS infrastructure, you should manually create a delegation to this DNS server in the parent zone to ensure reliable name resolution from outside the domain "': '无法为此 DNS 服务器创建委派，因为找不到权威父区域，或者它未运行 Windows DNS 服务器。如果要与现有 DNS 基础结构集成，则应在父区域中手动为此 DNS 服务器创建委派，以确保从域“',
+    'A delegation for this DNS server cannot be created because the authoritative parent zone cannot be found or it does not run Windows DNS server. If you are integrating with an existing DNS infrastructure, you should manually create a delegation to this DNS server in the parent zone to ensure reliable name resolution from outside the domain "': '无法为此 DNS 服务器创建委派，因为找不到权威父 Zone，或者它未运行 Windows DNS 服务器。如果要与现有 DNS 基础结构集成，则应在父 Zone 中手动为此 DNS 服务器创建委派，以确保从域“',
     'A duplicate binding already exists.': '已存在重复的绑定。',
     'A reservation ensures that a DHCP client is always assigned the same IP address.': '保留可确保 DHCP 客户端始终分配到相同的 IP 地址。',
     'A scope is a range of IP addresses assigned to computers requesting a dynamic IP address. You must create and configure a scope before dynamic IP addresses can be assigned.': '作用域是分配给请求动态 IP 地址的计算机的 IP 地址范围。必须先创建并配置作用域，然后才能分配动态 IP 地址。',
@@ -576,7 +576,7 @@
     'Are you sure that you want to remove the selected virtual directory?': '确实要删除所选虚拟目录吗？',
     'Are you sure you want to delete this record?': '确实要删除此记录吗？',
     'Are you sure you want to delete this rule?': '确实要删除此规则吗？',
-    'Are you sure you want to delete zone ': '确实要从服务器中删除区域 ',
+    'Are you sure you want to delete zone ': '确实要从服务器中删除 Zone ',
     'Are you sure you want to restart ': '确实要重新启动 ',
     'Are you sure you want to restore your settings to default?': '确实要将设置还原为默认值吗？',
     'Assign Drive Letter or Path': '分配驱动器号或路径',
@@ -1135,7 +1135,7 @@
     'Enter a valid Schema GUID.': '请输入有效的架构 GUID。',
     'Enter a valid trustee SID.': '请输入有效的受托者 SID。',
     'Enter a value for the record.': '为记录输入一个值。',
-    'Enter a zone name.': '输入区域名称。',
+    'Enter a zone name.': '输入 Zone 名称。',
     'Enter an IP address.': '输入 IP 地址。',
     'Enter matching passwords.': '请输入相匹配的密码。',
     'Enter the amount of space to shrink in MB:': '输入压缩空间量(MB)：',
@@ -1352,7 +1352,7 @@
     'Create files / write data': '创建文件/写入数据',
     'Take ownership': '取得所有权',
     'Calculated from the DACL, group membership and owner. Token privileges, integrity level and share permissions can still change the actual result.': '根据 DACL、组成员身份和所有者计算。令牌特权、完整性级别和共享权限仍可能改变实际结果。',
-    'Convert': '转换权限', 'User Account Control': '用户账户控制',
+    'Convert': '转换权限', 'User Account Control': '用户帐户控制',
     'Select Users or Groups': '选择用户或组',
     'Enter the object name to select:': '输入要选择的对象名称：',
     'Windows Security': 'Windows 安全',
@@ -1677,7 +1677,7 @@
     'New &Share...': '新建共享...',
     'New &User...': '新用户...',
     'New &Window from Here': '从此处新建窗口',
-    'New &Zone...': '新建区域...',
+    'New &Zone...': '新建 Zone...',
     'New Connection Security Rule Wizard': '新建连接安全规则向导',
     'New Exclusion Range': '新建排除范围',
     'New Filter': '新建筛选器',
@@ -1716,7 +1716,7 @@
     'New Volume': '新建卷',
     'New Volume Wizard': '新建卷向导',
     'New Volume...': '新建卷...',
-    'New Zone Wizard': '新建区域向导',
+    'New Zone Wizard': '新建 Zone 向导',
     'New domain name:': '新域名：',
     'New iSCSI Virtual Disk Wizard': '新建 iSCSI 虚拟磁盘向导',
     'New iSCSI Virtual Disk...': '新建 iSCSI 虚拟磁盘...',
@@ -2603,7 +2603,7 @@
     'The volume size is not valid. Type a number.': '卷大小无效。键入数字。',
     'The volume uses space from the storage pool as needed, up to the volume size.': '卷根据需要使用存储池中的空间，最大可达卷大小。',
     'The volume uses storage capacity from the storage pool that is equal to the volume size.': '卷使用存储池中与卷大小相等的存储容量。',
-    'The zone file will be created with this name.': '将使用此名称创建区域文件。',
+    'The zone file will be created with this name.': '将使用此名称创建 Zone 文件。',
     'There are no Group Policy Modeling queries. Modeling is not available in the lab simulator.': '没有组策略建模查询。实验模拟器中无法使用建模。',
     'There are no Group Policy Objects linked to this ': '没有组策略对象链接到此',
     'There are no Starter GPOs in this domain.': '此域中没有起始 GPO。',
@@ -2613,13 +2613,13 @@
     'There are no items to show in this view.': '此视图中没有要显示的项目。',
     'There are no items to show in this view.\n\n': '此视图中没有要显示的项目。\n\n',
     'There are no predefined rule groups for this direction.': '此方向没有预定义规则组。',
-    'There are no records in this zone.': '此区域中没有记录。',
+    'There are no records in this zone.': '此 Zone 中没有记录。',
     'There are no saved queries.': '没有保存的查询。',
     'There are no shares.': '没有共享。',
     'There are no storage pools. Close this wizard and create a storage pool first.': '没有存储池。关闭此向导并先创建存储池。',
     'There are no sync shares.\nTo create a sync share for Work Folders, ': '没有同步共享。\n要为工作文件夹创建同步共享，请',
     'There are no tasks to show.': '没有要显示的任务。',
-    'There are no zones to show in this view.': '此视图中没有要显示的区域。',
+    'There are no zones to show in this view.': '此视图中没有要显示的 Zone。',
     'There is not enough free space in the storage pool for this layout.': '存储池中没有足够的可用空间用于此布局。',
     'There is not enough free space on the selected disk to create a volume.': '所选磁盘上没有足够的可用空间来创建卷。',
     'There is not enough space available on the disk(s) to complete this operation.': '磁盘上没有足够的可用空间来完成此操作。',
@@ -2973,8 +2973,8 @@
     'Your computer is about to be restarted.': '计算机即将重新启动。',
     'Your computer will restart because Active Directory Domain Services was installed or removed.': '由于已安装或删除 Active Directory 域服务，计算机将重新启动。',
     'Your drive was successfully scanned': '驱动器已成功扫描',
-    'Zone name:': '区域名称：',
-    'Zone type: Primary zone': '区域类型：主要区域',
+    'Zone name:': 'Zone 名称：',
+    'Zone type: Primary zone': 'Zone 类型：主要 Zone',
     '[Tools] ': '[工具] ',
     '] Policy': '] 策略',
     'allow': '允许',
@@ -3001,19 +3001,310 @@
     'the selected users': '所选用户',
     'total': '总计',
     'used': '已用',
+    // ---- batch 1 localization: shell / object picker / inspectors ----
+    'Welcome (cached credentials)': '欢迎（缓存凭据）',
+    'Submit': '提交',
+    'Starting…': '正在启动…',
+    'Restarting…': '正在重新启动…',
+    'Shutting down…': '正在关机…',
+    'Change password': '更改密码',
+    'New password': '新密码',
+    'Confirm password': '确认密码',
+    'Old password': '旧密码',
+    'The passwords don’t match.': '密码不匹配。',
+    'The account is locked. Contact your network administrator.': '帐户已锁定。请与网络管理员联系。',
+    'The account is disabled. Contact your network administrator.': '帐户已禁用。请与网络管理员联系。',
+    'The sign-in method you are trying to use is not allowed. Contact your network administrator for more information.': '不允许使用你尝试的登录方法。有关详细信息，请与网络管理员联系。',
+    'The Domain Controller is unavailable and no valid cached domain credentials are available.': '域控制器不可用，且没有有效的缓存域凭据。',
+    'The Domain Controller is unavailable. Check the network connection and try again.': '域控制器不可用。请检查网络连接，然后重试。',
+    'These credentials do not match the account that locked this session.': '这些凭据与锁定此会话的帐户不匹配。',
+    'This machine does not support local self-service password changes.': '此计算机不支持本地自助更改密码。',
+    'Reset lab': '重置实验',
+    'Lab recovery is managed by the AD Lab Host. The Machine cannot reset the shared directory.': '实验恢复由 AD Lab Host 管理。此机器无法重置共享目录。',
+    'There is no app associated with this file in the lab simulator.': '实验模拟器中没有与此文件关联的应用。',
+    'Delete Multiple Items': '删除多个项目',
+    'Restrictions': '限制',
+    'Programs and Features': '程序和功能',
+    'This operation has been cancelled due to restrictions in effect on this computer. Please contact your system administrator.': '由于此计算机的限制，本次操作已被取消。请与系统管理员联系。',
+    'Task Manager has been disabled by your administrator.': '任务管理器已被管理员禁用。',
+    'Registry editing has been disabled by your administrator.': '注册表编辑已被管理员禁用。',
+    'Your system administrator has disabled Programs and Features.': '系统管理员已禁用“程序和功能”。',
+    'Large icons': '大图标',
+    'Medium icons': '中等图标',
+    'Small icons': '小图标',
+    'Auto arrange icons': '自动排列图标',
+    'Align icons to grid': '将图标与网格对齐',
+    'Show desktop icons': '显示桌面图标',
+    'Empty Recycle Bin': '清空回收站',
+    'Taskbar settings': '任务栏设置',
+    'Open volume mixer': '打开音量混合器',
+    'Sound settings': '声音设置',
+    'Diagnose network problems': '诊断网络问题',
+    'Network and Internet settings': '网络和 Internet 设置',
+    'Show desktop': '显示桌面',
+    'Speakers: Muted': '扬声器：已静音',
+    'Search for apps, settings, and documents': '搜索应用、设置和文档',
+    'Change account settings': '更改帐户设置',
+    'Pin to Start': '固定到“开始”',
+    'Unpin from Start': '从“开始”取消固定',
+    'Pin to taskbar': '固定到任务栏',
+    'Unpin from taskbar': '从任务栏取消固定',
+    'Installed apps': '已安装的应用',
+    'Power Options': '电源选项',
+    'Terminal': '终端',
+    'Terminal (Admin)': '终端（管理员）',
+    'Shut down or sign out': '关机或注销',
+    'Dismiss': '关闭',
+    'Mute': '静音',
+    'Unmute': '取消静音',
+    'Edit quick settings': '编辑快速设置',
+    'All settings': '所有设置',
+    'Do not disturb': '请勿打扰',
+    'Turn off do not disturb': '关闭请勿打扰',
+    'No new notifications': '没有新通知',
+    'Previous month': '上个月',
+    'Next month': '下个月',
+    'Color filters': '颜色滤镜',
+    'More accessibility settings': '更多辅助功能设置',
+    'More Internet settings': '更多 Internet 设置',
+    'Manage {name} settings': '管理{name}设置',
+    'The requested operation requires elevation.': '请求的操作需要提升权限。',
+    'Show more details': '显示更多详细信息',
+    'Enter your credentials': '输入你的凭据',
+    'More choices': '更多选项',
+    'Select Users, Contacts, Computers, Service Accounts, or Groups': '选择用户、联系人、计算机、服务帐户或组',
+    'Select {types}': '选择{types}',
+    'Object Types...': '对象类型...',
+    'Locations...': '位置...',
+    'Locations': '位置',
+    'Check Names': '检查名称',
+    'Select this object type:': '选择此对象类型：',
+    'From this location:': '从此位置：',
+    'Enter the object names to select (': '输入要选择的对象名称（',
+    'Enter the object name to select (': '输入要选择的对象名称（',
+    'examples': '示例',
+    'Examples': '示例',
+    'Name Not Found': '找不到名称',
+    'Multiple Names Found': '找到多个名称',
+    'Object Types': '对象类型',
+    'Select the types of objects you want to find.': '选择要查找的对象类型。',
+    'Object types:': '对象类型：',
+    'E-Mail Address': '电子邮件地址',
+    'In Folder': '所在文件夹',
+    'Matching names:': '匹配的名称：',
+    'Starts with': '开头为',
+    'Is exactly': '完全等于',
+    'Disabled accounts': '已禁用的帐户',
+    'Common Queries': '常用查询',
+    'Find Now': '立即查找',
+    'Search results:': '搜索结果：',
+    'Object type:': '对象类型：',
+    'Built-in security principals': '内置安全主体',
+    'Built-in security principal': '内置安全主体',
+    'Contacts': '联系人',
+    'Contact': '联系人',
+    'Check the selected object types and location for accuracy and ensure that you typed the object name correctly, or remove this object from the selection.': '请检查所选对象类型和位置是否正确，并确保对象名称输入无误，或从所选内容中删除此对象。',
+    'An object ({types}) with the following name cannot be found: "{name}".': '找不到具有以下名称的对象（{types}）：“{name}”。',
+    'More than one object matched the name "{name}". Select one or more names from this list, or, reenter the name.': '与名称“{name}”匹配的对象不止一个。请从此列表中选择一个或多个名称，或重新输入名称。',
+    'Only one location is available in this lab:': '此实验中只有一个可用位置：',
+    'DisplayName (example: "FirstName LastName")\nObjectName (example: "Computer1")\nUserName (example: "User1")\nObjectName@DomainName (example: "User1@Domain.com")\nDomainName\\ObjectName (example: "Domain\\User1")': '显示名称（示例：“FirstName LastName”）\n对象名称（示例：“Computer1”）\n用户名（示例：“User1”）\nObjectName@DomainName（示例：“User1@Domain.com”）\nDomainName\\ObjectName（示例：“Domain\\User1”）',
+    'Convert inherited permissions into explicit permissions on this object, or remove all inherited permissions from this object.': '将继承的权限转换为此对象上的显式权限，或删除此对象上所有继承的权限。',
+    'Hide advanced permissions': '隐藏高级权限',
+    'Access is denied.': '拒绝访问。',
+    'The security descriptor could not be read.': '无法读取安全描述符。',
+    'This permission is inherited from the parent object. To change it, edit the parent or disable inheritance in Advanced.': '此权限是从父对象继承的。要更改它，请编辑父对象，或在“高级”中禁用继承。',
+    'Token Inspector': '令牌观察器',
+    'Token Inspector (WinLab teaching tool)': '令牌观察器（WinLab 教学工具）',
+    'Privilege Inspector': '特权观察器',
+    'Privilege Inspector (WinLab teaching tool)': '特权观察器（WinLab 教学工具）',
+    'Security Descriptor Inspector': '安全描述符观察器',
+    'Security Descriptor Inspector (WinLab teaching tool)': '安全描述符观察器（WinLab 教学工具）',
+    'Access Check Observer': '访问检查观察器',
+    'Access Check Observer (WinLab teaching tool)': '访问检查观察器（WinLab 教学工具）',
+    'Audit Observer': '审核观察器',
+    'Audit Observer (WinLab teaching tool)': '审核观察器（WinLab 教学工具）',
+    'Inheritance Observer': '继承观察器',
+    'Inheritance Observer (WinLab teaching tool)': '继承观察器（WinLab 教学工具）',
+    'MIC Probe': 'MIC 探针',
+    'MIC Probe (WinLab teaching tool)': 'MIC 探针（WinLab 教学工具）',
+    'SAM Inspector': 'SAM 观察器',
+    'SAM Inspector (WinLab teaching tool)': 'SAM 观察器（WinLab 教学工具）',
+    'LSA Inspector': 'LSA 观察器',
+    'LSA Inspector (WinLab teaching tool)': 'LSA 观察器（WinLab 教学工具）',
+    'Logon Inspector': '登录观察器',
+    'Logon Inspector (WinLab teaching tool)': '登录观察器（WinLab 教学工具）',
+    'Session Inspector': '会话观察器',
+    'Session Inspector (WinLab teaching tool)': '会话观察器（WinLab 教学工具）',
+    'Impersonation Inspector': '模拟观察器',
+    'Impersonation Inspector (WinLab teaching tool)': '模拟观察器（WinLab 教学工具）',
+    'Privilege adjust demo': '特权调整演示',
+    'Impersonation demo': '模拟演示',
+    'Adjust demo': '调整演示',
+    'Traverse demo': '遍历演示',
+    'Backup demo': '备份演示',
+    'Service contexts': '服务上下文',
+    'Fixture descriptors': '实验文件描述符',
+    'DACL three states': 'DACL 三种状态',
+    'SDDL + binary demo': 'SDDL 与二进制演示',
+    'Generic mapping': '通用映射',
+    'Manual derivation': '手动推导',
+    'ACE order': 'ACE 顺序',
+    'Group attributes': '组属性',
+    'Review': '复查',
+    'Run alice Low probe': '运行 alice Low 探针',
+    'Run execute demo': '运行执行演示',
+    'Run bob High probe': '运行 bob High 探针',
+    'Show tokens / UIPI': '显示令牌 / UIPI',
+    'Refresh descriptors': '刷新描述符',
+    'Refresh accounts': '刷新帐户',
+    'LsaLogonUser demo': 'LsaLogonUser 演示',
+    'Untrusted + LocalGroups': '不受信任 + LocalGroups',
+    'Launch missing program': '启动不存在的程序',
+    'Service identity: alice': '以服务身份：alice',
+    'Service identity: bob': '以服务身份：bob',
+    'Client identity: alice': '以客户端身份：alice',
+    'Client identity: bob': '以客户端身份：bob',
+    'Unauthenticated username: alice': '未认证用户名：alice',
+    'Levels': '级别',
+    'Privileges': '特权',
+    'Duplicate token': '复制令牌',
+    'Investigate A/B/C + handle': '调查 A/B/C 与句柄',
+    'Close requests': '关闭请求',
+    'password': '密码',
+    'DisplayName': '显示名称',
+    'Attributes': '属性',
+    'allowed': '允许',
+    'denied': '拒绝',
+    'Success and Failure': '成功和失败',
+    'No Auditing': '无审核',
+    'Demo failed: {error}': '演示失败：{error}',
+    'Process primary token: alice': '进程主令牌：alice',
+    'Thread A impersonating bob (Impersonation): read client-report.txt = {result}': '线程 A 模拟 bob（Impersonation）：读取 client-report.txt = {result}',
+    'Thread B (alice): read = {result}': '线程 B（alice）：读取 = {result}',
+    'Identification level access: {result}': 'Identification 级别访问：{result}',
+    'refused (BadImpersonationLevel)': '已拒绝（BadImpersonationLevel）',
+    'Thread A after revert (alice): read = {result}': '线程 A 恢复后（alice）：读取 = {result}',
+    'User: {name}  {sid}   Integrity: {integrity}   Elevation: {elevation}': '用户：{name}  {sid}   完整性：{integrity}   提升：{elevation}',
+    'alice test token, SeChangeNotifyPrivilege Enabled:': 'alice 测试令牌，SeChangeNotifyPrivilege 已启用：',
+    'SeChangeNotifyPrivilege Disabled:': 'SeChangeNotifyPrivilege 已禁用：',
+    'Re-enabled: type note.txt = {result}': '重新启用后：type note.txt = {result}',
+    'bob token does not hold SeBackupPrivilege. Add bob to Backup Operators (elevated) and run again.': 'bob 的令牌不持有 SeBackupPrivilege。请将 bob 加入 Backup Operators（提升窗口）后重试。',
+    'bob test token (Backup Operators), BackupDemo.txt DACL: SYSTEM/Administrators only': 'bob 测试令牌（Backup Operators），BackupDemo.txt DACL：仅 SYSTEM/Administrators',
+    '  ordinary read, privilege Disabled = {result}': '  普通读取，特权已禁用 = {result}',
+    '  backup-intent read, privilege Disabled = {result}': '  备份意图读取，特权已禁用 = {result}',
+    '  ordinary read, privilege Enabled = {result}': '  普通读取，特权已启用 = {result}',
+    '  backup-intent read, privilege Enabled = {result}': '  备份意图读取，特权已启用 = {result}',
+    '  ordinary write RestoreDemo.txt, Enabled = {result}': '  普通写入 RestoreDemo.txt，已启用 = {result}',
+    '  restore-intent write, Enabled = {result}': '  还原意图写入，已启用 = {result}',
+    '  SACL: not fetched (SeSecurityPrivilege required)': '  SACL：未获取（需要 SeSecurityPrivilege）',
+    '  (descriptor not readable by this token: {error})': '  （此令牌无法读取描述符：{error}）',
+    'Subject: bob ({sid}), request FILE_READ_DATA, non-owner': '主体：bob（{sid}），请求 FILE_READ_DATA，非所有者',
+    'Choose a scenario. Every result is computed by the access-check engine from the fixture DACLs and SAM SIDs.': '选择一个场景。每个结果都由访问检查引擎根据实验文件 DACL 与 SAM SID 计算。',
+    'Advanced audit policy — Object Access > File System: {setting}  {guid}': '高级审核策略 — 对象访问 > 文件系统：{setting}  {guid}',
+    '  SACL: (no audit ACEs)': '  SACL：（无审核 ACE）',
+    '  SACL: cannot read ({error}) — ACCESS_SYSTEM_SECURITY / SeSecurityPrivilege required': '  SACL：无法读取（{error}）— 需要 ACCESS_SYSTEM_SECURITY / SeSecurityPrivilege',
+    'Security events 4656/4663/4670 (newest first):': '安全事件 4656/4663/4670（最新在前）：',
+    'Task 3 experiment: explicit Allow Alice READ (0x1) stored before': 'Task 3 实验：显式 Allow Alice READ (0x1) 存储在',
+    'inherited Deny WinLabReaders READ (0x1), alice token (readers member).': '继承的 Deny WinLabReaders READ (0x1) 之前，alice 令牌（readers 成员）。',
+    '  deny stored first   -> {result}': '  拒绝 ACE 在前   -> {result}',
+    'AccessCheck walks the stored order and stops once the request': 'AccessCheck 按存储顺序逐条检查，请求一经满足即停止；',
+    'is satisfied; it does not collect all denies first.': '它不会先收集所有拒绝 ACE。',
+    'Demo unavailable: {error}': '演示不可用：{error}',
+    '  (cannot read descriptor)': '  （无法读取描述符）',
+    'C:\\WinLab-MIC descriptors (real engine state):': 'C:\\WinLab-MIC 描述符（真实引擎状态）：',
+    'no explicit label (effective Medium, NW)': '无显式标签（有效 Medium，NW）',
+    'Probe unavailable: {error}': '探针不可用：{error}',
+    'Local account records (real SAM state, credential material never shown):': '本地帐户记录（真实 SAM 状态，永不显示凭据材料）：',
+    'Administrators (S-1-5-32-544) direct members:': 'Administrators (S-1-5-32-544) 直接成员：',
+    '(unavailable)': '（不可用）',
+    '(never)': '（从未）',
+    'LSA (logical authority) hosted by lsass.exe (process):': 'LSA（逻辑权威）由 lsass.exe（进程）承载：',
+    '  lsass.exe not found': '  未找到 lsass.exe',
+    'Current desktop token / logon session:': '当前桌面令牌 / 登录会话：',
+    'Effective user rights (logon rights are not TokenPrivileges):': '有效用户权利（登录权利不是 TokenPrivileges）：',
+    'Configured packages (registry Control\\Lsa; not a runtime inventory):': '已配置的包（注册表 Control\\Lsa；不是运行时清单）：',
+    'Simulated runtime registrations:': '模拟的运行时注册：',
+    'Protection evidence (configured != running):': '保护证据（已配置 != 正在运行）：',
+    'Recent 4624/4625 events:': '最近的 4624/4625 事件：',
+    'LsaLogonUser boundary: authentication + token issuance here; process creation is separate.': 'LsaLogonUser 边界：此处是认证 + 令牌签发；进程创建是另一回事。',
+    'Logon result: {result}': '登录结果：{result}',
+    'Process launch result: {result}': '进程启动结果：{result}',
+    'WinLab loopback model: SMB/RDP below run against WS01 itself.': 'WinLab 回环模型：下面的 SMB/RDP 针对 WS01 本机运行。',
+    'They are not cross-machine SERVER01 protocol traffic.': '它们不是跨机的 SERVER01 协议流量。',
+    'Logon types (observed = a real context exists in this lab):': '登录类型（observed = 本实验中存在真实上下文）：',
+    'Credential boundaries:': '凭据边界：',
+    'Logon contexts (real state):': '登录上下文（真实状态）：',
+    'SMB connections (client) / sessions (server):': 'SMB 连接（客户端）/ 会话（服务器）：',
+    'Remote Desktop sessions:': '远程桌面会话：',
+    'Effective logon rights:': '有效登录权利：',
+    'Logon sessions (LSA AuthenticationId is a local LUID, unique only on this machine since boot):': '登录会话（LSA AuthenticationId 是本地 LUID，仅在本机自启动以来唯一）：',
+    'Processes and primary-token statistics (TOKEN_STATISTICS):': '进程与主令牌统计（TOKEN_STATISTICS）：',
+    'Scope objects:': '范围对象：',
+    'Recent 4624/4625/4634/4647 events:': '最近的 4624/4625/4634/4647 事件：',
+    'Requests (fixed report only):': '请求（仅固定报告）：',
+    'Recent 4656/4663 on report:': '最近报告上的 4656/4663：',
+    '"{name}" is not built yet.': '“{name}”尚未实现。',
+    'This tool is not part of the lab or has not been implemented yet.': '此工具不属于本实验，或尚未实现。',
+    'A file name can’t contain any of the following characters:\n\\ / : * ? " < > |':
+      '文件名不能包含以下任何字符：\n\\ / : * ? " < > |',
+    'There is already a folder with the same name in this location.': '此位置已存在同名的文件夹。',
+    'There is already a file with the same name in this location.': '此位置已存在同名的文件。',
+    'Are you sure you want to permanently delete this folder?': '确实要永久删除此文件夹吗？',
+    'Are you sure you want to permanently delete this file?': '确实要永久删除此文件吗？',
+    'Are you sure you want to permanently delete these {count} items?': '确实要永久删除这 {count} 个项目吗？',
   };
 
   // Composite titles built by concatenation, which no whole-string entry
-  // can cover: '<name> Properties' property sheets and the elevated
-  // terminal title 'Administrator: <profile>'. The name segment itself
-  // goes through the dictionary; account names like Guest are data and pass through.
+  // can cover: '<name> Properties' property sheets, the elevated
+  // terminal title 'Administrator: <profile>', and the security-dialog
+  // titles ('Advanced Security Settings for <name>' and friends).
+  // Account/group/principal names are data, never translated, even when
+  // they collide with a generic dictionary word ('Users' the built-in
+  // group is not '用户'). The name segment of a composite title keeps
+  // these verbatim; other segments (tool names) still translate.
+  const DATA_NAMES = new Set(['Users', 'User', 'Groups', 'Group', 'Guest', 'Guests',
+    'Administrator', 'Administrators', 'Domain Admins', 'Domain Users', 'Everyone',
+    'Authenticated Users', 'SYSTEM', 'NETWORK', 'INTERACTIVE', 'CREATOR OWNER',
+    'ANONYMOUS LOGON', 'LOCAL SERVICE', 'NETWORK SERVICE', 'SERVICE', 'BATCH',
+    'DIALUP', 'REMOTE INTERACTIVE LOGON', 'This Organization', 'Backup Operators',
+    'Remote Desktop Users', 'Power Users', 'Replicator', 'Account Operators',
+    'Server Operators', 'Print Operators', 'DnsAdmins', 'DnsUpdateProxy']);
   function patternZh(s) {
-    const seg = x => ZH[x] || x;
+    const seg = x => (DATA_NAMES.has(x) ? x : ZH[x] || x);
     if (s.startsWith('Administrator: ')) return '管理员: ' + seg(s.slice('Administrator: '.length));
-    if (s.endsWith(' Properties') && s.length > ' Properties'.length) {
-      return seg(s.slice(0, -' Properties'.length)) + ' 属性';
-    }
-    return null;
+    // Security-dialog / account composite titles: the object or account
+    // name is data and passes through untranslated.
+    const forTitle = (prefix, suffix) => (s.startsWith(prefix) && s.length > prefix.length
+      ? seg(s.slice(prefix.length)) + suffix : null);
+    return forTitle('Advanced Security Settings for ', ' 的高级安全设置')
+      ?? forTitle('Permission Entry for ', ' 的权限条目')
+      ?? forTitle('Auditing Entry for ', ' 的审核条目')
+      ?? forTitle('Permissions for ', ' 的权限')
+      ?? (s.startsWith('Set Password for ') && s.length > 'Set Password for '.length
+        ? '为 ' + seg(s.slice('Set Password for '.length)) + ' 设置密码' : null)
+      ?? (s.endsWith(' - Security') && s.length > ' - Security'.length
+        ? seg(s.slice(0, -' - Security'.length)) + ' - 安全' : null)
+      ?? (s.endsWith(' Properties') && s.length > ' Properties'.length
+        ? seg(s.slice(0, -' Properties'.length)) + ' 属性' : null)
+      ?? (/^Speakers: \d+%$/.test(s) ? '扬声器: ' + s.slice('Speakers: '.length) : null);
+  }
+
+  // Reverse of patternZh, for switching an already-rendered composite
+  // title back to English.
+  function patternEn(part) {
+    const seg = x => (DATA_NAMES.has(x) ? x : EN[x] || x);
+    if (part.startsWith('管理员: ')) return 'Administrator: ' + seg(part.slice('管理员: '.length));
+    const suffix = (zh, en) => (part.endsWith(zh) && part.length > zh.length
+      ? en(seg(part.slice(0, -zh.length))) : null);
+    return suffix(' 的高级安全设置', n => 'Advanced Security Settings for ' + n)
+      ?? suffix(' 的权限条目', n => 'Permission Entry for ' + n)
+      ?? suffix(' 的审核条目', n => 'Auditing Entry for ' + n)
+      ?? suffix(' 的权限', n => 'Permissions for ' + n)
+      ?? (part.startsWith('为 ') && part.endsWith(' 设置密码') && part.length > '为  设置密码'.length
+        ? 'Set Password for ' + seg(part.slice(2, -' 设置密码'.length)) : null)
+      ?? suffix(' - 安全', n => n + ' - Security')
+      ?? suffix(' 属性', n => n + ' Properties')
+      ?? (/^扬声器: \d+%$/.test(part) ? 'Speakers: ' + part.slice('扬声器: '.length) : null);
   }
 
   function has(s) {
@@ -3059,6 +3350,12 @@
 
   function bindText(node, key) {
     if (node && has(key)) {
+      // Re-binding the same node (window title via setTitle) replaces
+      // the old entry so a switch cannot resurrect the stale key.
+      const prev = boundTextByNode.get(node);
+      if (prev != null && prev !== key) {
+        for (const entry of boundText) if (entry.ref.deref() === node) boundText.delete(entry);
+      }
       boundText.add({ ref: new WeakRef(node), key });
       boundTextByNode.set(node, key);
     }
@@ -3095,15 +3392,7 @@
       // Composite titles (see patternZh), in both directions, for titles
       // rendered by direct textContent writes (window caption, setTitle).
       if (target === 'zh') return patternZh(part);
-      if (part.startsWith('管理员: ')) {
-        const rest = part.slice('管理员: '.length);
-        return 'Administrator: ' + (EN[rest] || rest);
-      }
-      if (part.endsWith(' 属性') && part.length > ' 属性'.length) {
-        const name = part.slice(0, -' 属性'.length);
-        return (EN[name] || name) + ' Properties';
-      }
-      return null;
+      return patternEn(part);
     };
     const direct = one(core);
     if (direct != null) return m[1] + direct + m[3];
@@ -3314,6 +3603,7 @@
   WS.i18n = {
     t,
     has,
+    isDataName: name => DATA_NAMES.has(name),
     lang: () => lang,
     dictSize: () => Object.keys(ZH).length,
     bindText,

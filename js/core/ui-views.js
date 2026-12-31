@@ -10,7 +10,8 @@
  *                  onSelect(rows), onActivate(row), onContext(rows, x, y), onKey(e, rows) })
  *   emptyText: a string, a node, or () => either. groupLabel(rows) -> text for a group header row above the rows
  *   (Server Manager's "DC01 (4)"; there is only ever one group).
- *   columns: [{ key, label, width, align: 'right', type: 'text'|'num'|'date'|'ip', value(row), render(row) -> string|node }]
+ *   columns: [{ key, label, width, align: 'right', type: 'text'|'num'|'date'|'ip', value(row), render(row) -> string|node,
+ *               data: true (cell text is data — account/group/file names — and is never translated) }]
  *   rows: array or () => array.  Selection survives refresh() (matched by getId).
  *   -> { el, refresh(), selected(), select(ids), selectAll(), focus(), rows(), sortBy(key, dir) } */
 (function () {
@@ -234,9 +235,18 @@
         if (opts.rowClass) String(opts.rowClass(r) || '').split(/\s+/).filter(Boolean).forEach(c => row.classList.add(c));
         cols.forEach((c, i) => {
           const content = c.render ? c.render(r) : valueOf(c, r);
+          // Data columns (account/group/file names) render verbatim in
+          // both languages: a group named 'Users' is not the word '用户'.
+          let cellText;
+          if (content instanceof Node) cellText = content;
+          else if (c.data) {
+            cellText = h('span.lv-t');
+            cellText.setAttribute('data-i18n-exclude', '');
+            cellText.textContent = content == null ? '' : String(content);
+          } else cellText = h('span.lv-t', content == null ? '' : String(content));
           const cell = h('div.lv-c' + (c.align === 'right' ? '.r' : ''), { style: { width: c.width + 'px' }, dataset: { col: i } },
             i === 0 && opts.icon ? h('span.lv-ic', { html: opts.icon(r) || '' }) : null,
-            content instanceof Node ? content : h('span.lv-t', content == null ? '' : String(content)));
+            cellText);
           row.appendChild(cell);
         });
         body.appendChild(row);

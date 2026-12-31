@@ -79,7 +79,7 @@ export const WINDOWS_TOKEN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     {
       id: 'privileges', title: 'Task 5：特权存在与特权启用', targetMachine: machineId,
       docHtml: LAB13_DOC_SECTIONS['Task 5：特权存在与特权启用'],
-      body: '比较两窗口 whoami /priv：SeChangeNotifyPrivilege 默认启用，提升令牌多出 SeDebugPrivilege 等且多为 Disabled。Token Inspector 点 Privilege adjust demo：已有特权可禁用/启用，不存在的 SeDebugPrivilege 调整失败——AdjustTokenPrivileges 不能添加特权。',
+      body: '比较两窗口 whoami /priv：SeChangeNotifyPrivilege 默认启用，提升令牌多出 SeDebugPrivilege 等且多为 Disabled。Token Inspector 点 「特权调整演示」（Privilege adjust demo）：已有特权可禁用/启用，不存在的 SeDebugPrivilege 调整失败——AdjustTokenPrivileges 不能添加特权。',
       code: 'whoami /priv\ntoken-inspector',
       check: tokenLab('privileges', '特权启用/禁用/不存在三种状态可区分')
     },
@@ -93,7 +93,7 @@ export const WINDOWS_TOKEN_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     {
       id: 'impersonation', title: 'Task 7：线程模拟为什么不等于整个进程切换用户', targetMachine: machineId,
       docHtml: LAB13_DOC_SECTIONS['Task 7：线程模拟为什么不等于整个进程切换用户'],
-      body: 'Token Inspector 点 Impersonation demo：进程主令牌 alice，线程 A 模拟 bob 读 client-report.txt 成功，线程 B（alice）被拒，Identification 级别被拒，恢复后线程 A 仍被拒。模拟只影响目标线程；Delegation 级别不等于已配置 Kerberos 委派。把结论写入 lab13-answers.txt 的 T7 行（须提到 bob 与 Identification）。',
+      body: 'Token Inspector 点 「模拟演示」（Impersonation demo）：进程主令牌 alice，线程 A 模拟 bob 读 client-report.txt 成功，线程 B（alice）被拒，Identification 级别被拒，恢复后线程 A 仍被拒。模拟只影响目标线程；Delegation 级别不等于已配置 Kerberos 委派。把结论写入 lab13-answers.txt 的 T7 行（须提到 bob 与 Identification）。',
       code: 'token-inspector\n# labadmin PowerShell:\nAdd-Content C:\\Users\\labadmin\\lab13-answers.txt "T7 thread A as bob read ok; Identification refused"',
       check: tokenLab('impersonation', '模拟仅影响目标线程，Identification 不可当 Impersonation')
     },

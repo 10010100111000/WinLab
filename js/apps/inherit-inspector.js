@@ -6,6 +6,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
   const flags = ace => [ace.oi ? 'OI' : '', ace.ci ? 'CI' : '', ace.np ? 'NP' : '',
     ace.io ? 'IO' : '', ace.inherited ? 'I' : ''].filter(Boolean).join(' ') || '-';
@@ -20,22 +21,22 @@
       const lines = [];
       try {
         const demo = WS.fs.inheritDemo();
-        lines.push('Task 3 experiment: explicit Allow Alice READ (0x1) stored before');
-        lines.push('inherited Deny WinLabReaders READ (0x1), alice token (readers member).');
+        lines.push(t('Task 3 experiment: explicit Allow Alice READ (0x1) stored before'));
+        lines.push(t('inherited Deny WinLabReaders READ (0x1), alice token (readers member).'));
         lines.push('  request READ        -> ' + (demo.read.granted ? 'GRANTED' : 'DENIED')
           + ' (remaining 0x' + demo.read.remaining.toString(16) + ')');
         lines.push('  request READ|WRITE  -> ' + (demo.readWrite.granted ? 'GRANTED' : 'DENIED')
           + ' (remaining 0x' + demo.readWrite.remaining.toString(16) + ')');
-        lines.push('  deny stored first   -> ' + (demo.denyFirst.granted ? 'GRANTED' : 'DENIED'));
-        lines.push('AccessCheck walks the stored order and stops once the request');
-        lines.push('is satisfied; it does not collect all denies first.');
-      } catch (e) { lines.push('Demo unavailable: ' + e.message); }
+        lines.push(t('  deny stored first   -> {result}').replace('{result}', demo.denyFirst.granted ? 'GRANTED' : 'DENIED'));
+        lines.push(t('AccessCheck walks the stored order and stops once the request'));
+        lines.push(t('is satisfied; it does not collect all denies first.'));
+      } catch (e) { lines.push(t('Demo unavailable: {error}').replace('{error}', e.message)); }
       lines.push('');
       const walk = path => {
         let sec;
         try { sec = WS.fs.getSecurity(path, null, { audit: true, quiet: true }); }
         catch (e) {
-          try { sec = WS.fs.getSecurity(path, null, { quiet: true }); } catch (e2) { lines.push(path + '  (cannot read descriptor)'); return; }
+          try { sec = WS.fs.getSecurity(path, null, { quiet: true }); } catch (e2) { lines.push(path + t('  (cannot read descriptor)')); return; }
         }
         lines.push(path + '  owner=' + WS.fs.sidName(sec.owner)
           + ' DACL' + (sec.protected ? ' protected' : ' inheriting')

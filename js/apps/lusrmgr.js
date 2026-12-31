@@ -266,7 +266,7 @@
   }
   function snapin(opts = {}) {
     const usersView = {
-      columns: [{ key: 'name', label: 'Name', width: 160 }, { key: 'fullName', label: 'Full Name', width: 160 }, { key: 'description', label: 'Description', width: 380 }],
+      columns: [{ key: 'name', label: 'Name', width: 160, data: true }, { key: 'fullName', label: 'Full Name', width: 160, data: true }, { key: 'description', label: 'Description', width: 380 }],
       rows: () => (L.available() ? L.users() : []), getId: u => u.name, icon: u => (u.enabled ? ICON.user : ICON.userOff), sortKey: 'name', multi: true,
       menu: (rows, mmc) => {
         if (!rows.length) return usersMenu();
@@ -281,7 +281,7 @@
       properties: u => userProperties(u.name), delete: rows => deleteUsers(rows.map(r => r.name)), rename: u => rename('user', u.name), itemLabel: u => u.name
     };
     const groupsView = {
-      columns: [{ key: 'name', label: 'Name', width: 240 }, { key: 'description', label: 'Description', width: 520 }],
+      columns: [{ key: 'name', label: 'Name', width: 240, data: true }, { key: 'description', label: 'Description', width: 520 }],
       rows: () => (L.available() ? L.groups() : []), getId: g => g.name, icon: () => ICON.group, sortKey: 'name', multi: true,
       menu: (rows, mmc) => {
         if (!rows.length) return groupsMenu();

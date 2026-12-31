@@ -68,8 +68,8 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.token');
   if (!machine || !snap || !snap.audit) {
-    item('WS01 token state is available', false,
-      'Log on to WS01 and run whoami /all first.');
+    item('WS01 令牌状态可用', false,
+      '先登录 WS01 并运行 whoami /all。');
     return done();
   }
   const audit = snap.audit;
@@ -90,30 +90,30 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
     !!sid && a.tokenSids.some(x => x.toLowerCase() === sid.toLowerCase());
   const answer = (prefix: string, needles: string[], label: string) => {
     item(label, containsAll(answerLine(answers, prefix), needles),
-      `Write the ${prefix} line in ${ANSWERS} citing: ${needles.join(', ')}.`);
+      `在 ${ANSWERS} 中写入 ${prefix} 行，并引用：${needles.join(', ')}。`);
   };
 
   switch (mode) {
     case 'identity': {
       const bare = who('alice').filter(a => (a.detail || '').trim() === '(none)');
-      item('alice ran whoami, /user, /groups and /priv',
+      item('alice 已运行 whoami、/user、/groups 和 /priv',
         bare.length >= 1 && who('alice', '/user').length >= 1
         && who('alice', '/groups').length >= 1 && who('alice', '/priv').length >= 1);
-      item('bare whoami repeated after the queries with the same alice SID (USERNAME string cannot change it)',
+      item('查询后再次运行裸 whoami，仍为同一 alice SID（USERNAME 字符串改不了它）',
         !!alice && bare.length >= 2
         && bare.every(a => a.principalSid === alice.sid)
         && audit.indexOf(bare[bare.length - 1]) > audit.indexOf(who('alice', '/priv')[0])
         && who('alice').some(a => a.integrityLevel === 'Medium'));
       answer('T1', [alice?.sid ?? 'alice-sid', 'medium'],
-        'T1 answer cites alice SID and Medium integrity from the token');
+        'T1 答案引用了令牌中的 alice SID 与 Medium 完整性');
       return done();
     }
     case 'structure': {
-      item('alice whoami /all and WindowsIdentity.GetCurrent() read the same token',
+      item('alice 的 whoami /all 与 WindowsIdentity.GetCurrent() 读到同一令牌',
         who('alice', '/all').length >= 1
         && audit.some(a => a.action === 'windows-identity'
           && a.principalSid === alice?.sid));
-      item('Token Inspector opened from the alice window; token carries TokenId/Owner/PrimaryGroup/DefaultDacl',
+      item('已从 alice 窗口打开令牌观察器；令牌带有 TokenId/Owner/PrimaryGroup/DefaultDacl',
         audit.some(a => a.action === 'token-inspector'
           && (a.principalName || '').toLowerCase() === 'alice' && !!a.tokenId
           && !!a.ownerSid && !!a.primaryGroupSid && a.defaultDacl.length >= 2));
@@ -129,7 +129,7 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
             || (!!readers && v === readers.sid)));
       const addedAt = samIdx('sam-group.add-member');
       const removedAt = samIdx('sam-group.remove-member');
-      item('WinLabReaders created in SAM, alice added then removed (SAM audit)',
+      item('WinLabReaders 已在 SAM 中创建，alice 已加入后又移除（SAM 审计）',
         !!readers && addedAt >= 0 && removedAt > addedAt
         && !(readers.members || []).some(m =>
           m.toLowerCase() === 'alice' || m === alice?.sid));
@@ -151,16 +151,16 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
             && authKey(a) !== authKey(audit[newRead])
             && authKey(a) !== authKey(audit[oldDenied]), retained + 1)
         : -1;
-      item('old alice token (no WinLabReaders SID) was denied report.txt',
+      item('旧 alice 令牌（无 WinLabReaders SID）读 report.txt 被拒绝',
         oldDenied >= 0 && !hasSid(audit[oldDenied], readers?.sid));
-      item('fresh alice logon (new AuthenticationId, group SID in token) read report.txt; bob was denied',
+      item('新 alice 登录（新 AuthenticationId，令牌含组 SID）读到 report.txt；bob 被拒绝',
         newRead > oldDenied && idxOf(isRead('bob', 'report.txt', false)) >= 0);
-      item('after removal the retained logon still read, a fresh logon (another AuthenticationId, no group SID) was denied',
+      item('移除后保留的登录仍可读，新登录（另一 AuthenticationId，无组 SID）被拒绝',
         retained > newRead && freshDenied > retained);
-      item('whoami /groups shows the same old/new/removed token sequence',
+      item('whoami /groups 显示同样的旧/新/移除后令牌序列',
         who('alice', '/groups').some(a => !hasSid(a, readers?.sid))
         && who('alice', '/groups').some(a => hasSid(a, readers?.sid)));
-      item('report.txt DACL grants WinLabReaders RX (exact) and never Users',
+      item('report.txt DACL 授予 WinLabReaders RX（精确），且从未授予 Users',
         !!readers && (snap.report?.aces ?? []).some(a =>
           a.sid === readers.sid && a.type === 'allow' && a.rights === 'RX')
         && !(snap.report?.aces ?? []).some(a => a.sid === USERS));
@@ -173,15 +173,15 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
       const elevated = who('labadmin', '/groups').find(a =>
         hasSid(a, ADMIN) && !a.denyOnlySids.some(x => x.toUpperCase() === ADMIN)
         && a.integrityLevel === 'High' && a.isElevated);
-      item('filtered labadmin token: Administrators deny-only, Medium; its report read was denied',
+      item('过滤的 labadmin 令牌：Administrators 为 deny-only、Medium；其读 report 被拒绝',
         !!filtered && audit.some(a => isRead('labadmin', 'report.txt', false)(a)
           && !a.isElevated
           && a.denyOnlySids.some(x => x.toUpperCase() === ADMIN)));
-      item('elevated labadmin token: same user SID, Administrators enabled, High; its report read succeeded',
+      item('提升的 labadmin 令牌：同一用户 SID，Administrators 已启用、High；其读 report 成功',
         !!elevated && !!labadmin && filtered?.principalSid === labadmin.sid
         && elevated.principalSid === labadmin.sid
         && audit.some(a => isRead('labadmin', 'report.txt', true)(a) && a.isElevated));
-      item('both windows queried /user and /priv',
+      item('两个窗口都查询了 /user 和 /priv',
         who('labadmin', '/user').some(a => !a.isElevated)
         && who('labadmin', '/user').some(a => a.isElevated)
         && who('labadmin', '/priv').some(a => !a.isElevated)
@@ -190,18 +190,18 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
     }
     case 'privileges': {
       const adj = audit.filter(a => a.action === 'adjust-privilege');
-      item('present privilege disabled then re-enabled on own token',
+      item('已在自身令牌上禁用再重新启用存在的特权',
         adj.some(a => a.ok && (a.detail || '').includes('SeChangeNotifyPrivilege=disable'))
         && adj.some(a => a.ok && (a.detail || '').includes('SeChangeNotifyPrivilege=enable')));
-      item('absent privilege cannot be added (ERROR_NOT_ALL_ASSIGNED 1300)',
+      item('不存在的特权无法添加（ERROR_NOT_ALL_ASSIGNED 1300）',
         adj.some(a => !a.ok && (a.detail || '').includes('SeDebugPrivilege')
           && (a.detail || '').includes('1300')));
-      item('elevated token holds SeDebugPrivilege present but Disabled; filtered token does not hold it',
+      item('提升令牌持有 SeDebugPrivilege 但为 Disabled；过滤令牌不持有它',
         who('labadmin', '/priv').some(a => a.isElevated
           && a.privileges.some(p => p.name === 'SeDebugPrivilege' && !p.enabled))
         && who('labadmin', '/priv').some(a => !a.isElevated
           && !a.privileges.some(p => p.name === 'SeDebugPrivilege')));
-      item('SeChangeNotifyPrivilege is Enabled by default in the alice token',
+      item('alice 令牌中 SeChangeNotifyPrivilege 默认 Enabled',
         who('alice', '/priv').some(a => a.privileges.some(p =>
           p.name === 'SeChangeNotifyPrivilege' && p.enabled)));
       return done();
@@ -209,14 +209,14 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
     case 'primary': {
       const started = idxOf(a => a.action === 'start-process'
         && (a.principalName || '').toLowerCase() === 'alice');
-      item('alice started a child process (Start-Process) from her window',
+      item('alice 已从其窗口启动子进程（Start-Process）',
         started >= 0);
-      item('child window whoami /all carries the same AuthenticationId as the parent alice logon',
+      item('子窗口 whoami /all 的 AuthenticationId 与父 alice 登录相同',
         started >= 0 && audit.some((a, i) => i > started
           && a.action === 'whoami' && (a.detail || '').includes('/all')
           && (a.principalName || '').toLowerCase() === 'alice'
           && authKey(a) === authKey(audit[started])));
-      item('runas bob is a different logon: bob SID and different AuthenticationId',
+      item('runas bob 是不同的登录：bob SID 与不同的 AuthenticationId',
         !!bob && who('bob', '/user').some(a => a.principalSid === bob.sid
           && !!a.authenticationId
           && who('alice').every(x => authKey(x) !== authKey(a))));
@@ -224,18 +224,18 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
     }
     case 'impersonation': {
       const d = snap.impersonation;
-      item('impersonation demo ran (audit): thread A (bob) read, thread B (alice) denied',
+      item('模拟演示已运行（审计）：线程 A（bob）可读，线程 B（alice）被拒绝',
         audit.some(a => a.action === 'impersonation-demo')
         && !!d && d.processUser === 'alice' && d.threadARead && !d.threadBRead);
-      item('Identification level refused; after revert alice denied again',
+      item('Identification 级别被拒绝；恢复后 alice 再次被拒绝',
         !!d && d.identificationRefused && !d.afterRevertRead);
-      item('client-report.txt DACL allows bob only (no alice, no Users; SYSTEM/Administrators retained)',
+      item('client-report.txt DACL 仅允许 bob（无 alice、无 Users；保留 SYSTEM/Administrators）',
         !!bob && (snap.clientReport?.aces ?? []).some(a => a.sid === bob.sid && a.type === 'allow')
         && !(snap.clientReport?.aces ?? []).some(a => a.sid === alice?.sid || a.sid === USERS)
         && (snap.clientReport?.aces ?? []).some(a => a.sid === SYSTEM)
         && (snap.clientReport?.aces ?? []).some(a => a.sid === ADMIN));
       answer('T7', ['bob', 'identification'],
-        'T7 answer records which thread read and that Identification was refused');
+        'T7 答案记录了哪个线程可读、Identification 被拒绝');
       return done();
     }
     case 'sessions': {
@@ -244,20 +244,20 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
       const aliceSessions = new Set(logonIds
         .filter(a => (a.principalName || '').toLowerCase() === 'alice')
         .map(a => a.logonSid));
-      item('alice queried /logonid in two different logon sessions, bob in another',
+      item('alice 已在两个不同登录会话中查询 /logonid，bob 在另一个会话中查询',
         aliceSessions.size >= 2
         && logonIds.some(a => (a.principalName || '').toLowerCase() === 'bob'));
-      item('query session was run',
+      item('已运行 query session',
         audit.some(a => a.action === 'query-session' && a.ok));
-      item('logon SID form S-1-5-5-X-Y matches the AuthenticationId LUID of the same query',
+      item('登录 SID 形式 S-1-5-5-X-Y 与同次查询的 AuthenticationId LUID 对应',
         logonIds.some(a => a.authenticationId
           && a.logonSid === `S-1-5-5-${a.authenticationId.highPart >>> 0}-${a.authenticationId.lowPart >>> 0}`));
       answer('T8', ['sessionid', 'authenticationid'],
-        'T8 answer distinguishes SessionId from AuthenticationId');
+        'T8 答案区分了 SessionId 与 AuthenticationId');
       return done();
     }
     case 'default-dacl': {
-      item('Token DefaultDacl inspected (SYSTEM/user Full; Administrators only when elevated)',
+      item('已查看令牌 DefaultDacl（SYSTEM/用户 Full；Administrators 仅提升时出现）',
         audit.some(a => a.action === 'token-inspector'
           && a.defaultDacl.some(x => x.sid === SYSTEM && x.rights === 'F')
           && !!a.principalSid
@@ -273,7 +273,7 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
       const deleted = aclRead >= 0 ? idxOf(a => a.action === 'delete'
         && (a.detail || '').toLowerCase().includes('winlab-token-demo.txt'),
         aclRead + 1) : -1;
-      item('demo file created, its DACL read with Get-Acl, then deleted (in that order)',
+      item('演示文件已创建、用 Get-Acl 读其 DACL、再删除（按此顺序）',
         created >= 0 && aclRead > created && deleted > aclRead
         && snap.demoFilePresent === false);
       return done();
@@ -282,13 +282,13 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
       // Bound to this task's own investigation record: it must cite
       // the live SIDs and the three contexts' distinguishing facts.
       const line = answerLine(answers, 'T10');
-      item('T10 investigation record cites alice and labadmin SIDs',
+      item('T10 调查记录引用了 alice 与 labadmin 的 SID',
         containsAll(line, [alice?.sid ?? 'alice-sid', labadmin?.sid ?? 'labadmin-sid']),
-        `Write the T10 line in ${ANSWERS} with both user SIDs from whoami /user.`);
-      item('T10 record distinguishes deny-only/Medium from enabled/High and the report read results',
+        `在 ${ANSWERS} 中写入 T10 行，包含 whoami /user 查到的两个用户 SID。`);
+      item('T10 记录区分了 deny-only/Medium 与 enabled/High 及 report 读取结果',
         containsAll(line, ['deny', 'medium', 'high']),
-        'Record Administrators deny-only + Medium (filtered, read denied) vs enabled + High (elevated, read ok).');
-      item('three contexts were actually queried (/groups in each, /logonid present)',
+        '记录 Administrators deny-only + Medium（过滤，读取被拒绝）与 enabled + High（提升，读取成功）的对照。');
+      item('三种上下文都实际查询过（各自 /groups，且有 /logonid）',
         who('alice', '/groups').length >= 1
         && who('labadmin', '/groups').some(a => !a.isElevated
           && a.denyOnlySids.some(x => x.toUpperCase() === ADMIN))

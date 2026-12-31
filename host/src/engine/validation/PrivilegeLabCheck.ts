@@ -76,8 +76,8 @@ export const checkPrivilegeLab: CustomCheckHandler = async (input, { world }) =>
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.privileges');
   if (!machine || !snap || !snap.audit) {
-    item('WS01 privilege state is available', false,
-      'Log on to WS01 and run whoami /priv first.');
+    item('WS01 特权状态可用', false,
+      '先登录 WS01 并运行 whoami /priv。');
     return done();
   }
   const audit = snap.audit;
@@ -104,36 +104,36 @@ export const checkPrivilegeLab: CustomCheckHandler = async (input, { world }) =>
     && tzAssigned.includes(operators.sid.toLowerCase());
   const answer = (prefix: string, needles: string[], label: string) => {
     item(label, containsAll(answerLine(answers, prefix), needles),
-      `Write the ${prefix} line in ${ANSWERS} citing: ${needles.join(', ')}.`);
+      `在 ${ANSWERS} 中写入 ${prefix} 行，并引用：${needles.join(', ')}。`);
   };
 
   switch (mode) {
     case 'distinction': {
-      item('alice token queried: whoami /user and /priv',
+      item('已查询 alice 令牌：whoami /user 和 /priv',
         who('alice', '/user').length >= 1 && who('alice', '/priv').length >= 1);
-      item('alice holds SeChangeNotifyPrivilege Enabled, no SeBackupPrivilege',
+      item('alice 持有 SeChangeNotifyPrivilege 且 Enabled，无 SeBackupPrivilege',
         who('alice', '/priv').some(a =>
           privEnabled(a, 'SeChangeNotifyPrivilege') && !hasPriv(a, 'SeBackupPrivilege')));
-      item('alice actually read readme.txt and inspected its DACL (icacls/Get-Acl)',
+      item('alice 已实际读取 readme.txt 并查看其 DACL（icacls/Get-Acl）',
         did('read', 'alice', 'readme.txt', true)
         && audit.some(a => (a.action === 'get-acl')
           && (a.detail || '').toLowerCase().includes('readme.txt') && a.ok));
-      item('readme.txt DACL grants Users RX (the read is DACL-authorized, not privilege-authorized)',
+      item('readme.txt DACL 授予 Users RX（读取由 DACL 授权，不是特权授权）',
         (snap.readme?.aces ?? []).some(a =>
           a.sid === USERS && a.type === 'allow' && a.rights === 'RX'));
       return done();
     }
     case 'rights-source': {
-      item('secedit exported USER_RIGHTS from an elevated token',
+      item('secedit 已从提升令牌导出 USER_RIGHTS',
         audit.some(a => a.action === 'secedit-export' && a.ok && a.isElevated));
-      item('rights.inf was exported with the SeTimeZonePrivilege line and searched with Select-String',
+      item('rights.inf 已导出并含 SeTimeZonePrivilege 行，且用 Select-String 搜索过',
         audit.some(a => a.action === 'secedit-export' && a.ok)
         && audit.some(a => a.action === 'select-string' && a.ok
           && (a.detail || '').toLowerCase().includes('rights.inf')));
-      item('SeTimeZonePrivilege assigned to Administrators in effective policy (snapshot: no Users, disclosed in the task text)',
+      item('有效策略中 SeTimeZonePrivilege 分配给 Administrators（快照：无 Users，任务文本已说明）',
         tzAssigned.includes(ADMIN.toLowerCase()));
       answer('T2', ['senetworklogonright'],
-        'T2 answer names a logon right that never appears in whoami /priv');
+        'T2 答案指明了一个从不出现在 whoami /priv 中的登录权利');
       return done();
     }
     case 'policy-token': {
@@ -159,27 +159,27 @@ export const checkPrivilegeLab: CustomCheckHandler = async (input, { world }) =>
       const newLogon = oldAfterGrant >= 0 ? privIdx(oldAfterGrant + 1, true) : -1;
       const retained = revokedAt >= 0 ? privIdx(revokedAt + 1, true) : -1;
       const freshAfterRevoke = retained >= 0 ? privIdx(retained + 1, false) : -1;
-      item('WinLabOperators exists with alice as member',
+      item('WinLabOperators 存在且 alice 为成员',
         !!operators && (operators.memberSids ?? []).some(s => s === alice?.sid));
-      item('policy granted SeTimeZonePrivilege to WinLabOperators, then revoked it (policy-change audit)',
+      item('策略曾把 SeTimeZonePrivilege 授予 WinLabOperators，后又撤销（策略变更审计）',
         grantedAt >= 0 && revokedAt > grantedAt);
-      item('old alice token lacked the privilege before and after the grant (same AuthenticationId)',
+      item('旧 alice 令牌在授予前后都缺该特权（同一 AuthenticationId）',
         before >= 0 && before < grantedAt && oldAfterGrant > grantedAt
         && authKey(audit[oldAfterGrant]) === authKey(audit[before]));
-      item('fresh alice logon (new AuthenticationId) held the privilege',
+      item('新 alice 登录（新 AuthenticationId）持有了该特权',
         newLogon > oldAfterGrant
         && authKey(audit[newLogon]) !== authKey(audit[before]));
-      item('after revocation the retained logon still held it; a fresh logon did not',
+      item('撤销后保留的登录仍持有它；新登录则没有',
         retained > revokedAt && authKey(audit[retained]) === authKey(audit[newLogon])
         && freshAfterRevoke > retained
         && authKey(audit[freshAfterRevoke]) !== authKey(audit[newLogon]));
-      item('effective policy no longer assigns SeTimeZonePrivilege to WinLabOperators',
+      item('有效策略已不再把 SeTimeZonePrivilege 分配给 WinLabOperators',
         !operatorsAssigned && tzAssigned.includes(ADMIN.toLowerCase()));
       void alicePriv;
       return done();
     }
     case 'luid-state': {
-      item('Privilege Inspector opened from a labadmin window',
+      item('已从 labadmin 窗口打开特权观察器',
         audit.some(a => a.action === 'privilege-inspector'
           && (a.principalName || '').toLowerCase() === 'labadmin'));
       const filtered = who('labadmin', '/priv').find(a => !a.isElevated
@@ -190,12 +190,12 @@ export const checkPrivilegeLab: CustomCheckHandler = async (input, { world }) =>
         && a.principalSid === labadmin?.sid
         && a.privileges.some(p => p.name === 'SeDebugPrivilege'
           && !p.enabled && p.luid === 20));
-      item('filtered labadmin token: Medium, Administrators deny-only, no SeDebugPrivilege, fewer privileges than elevated',
+      item('过滤的 labadmin 令牌：Medium、Administrators deny-only、无 SeDebugPrivilege，特权少于提升令牌',
         !!filtered && !!elevated
         && filtered.privileges.length < elevated.privileges.length);
-      item('elevated labadmin token: same SID, SeDebugPrivilege present Disabled, LUID 20',
+      item('提升的 labadmin 令牌：同一 SID，SeDebugPrivilege 存在但 Disabled，LUID 20',
         !!elevated);
-      item('SeChangeNotifyPrivilege LUID 23 with ENABLED_BY_DEFAULT|ENABLED in a labadmin token',
+      item('labadmin 令牌中 SeChangeNotifyPrivilege LUID 23，带 ENABLED_BY_DEFAULT|ENABLED',
         who('labadmin', '/priv').some(a => a.privileges.some(p =>
           p.name === 'SeChangeNotifyPrivilege' && p.luid === 23
           && (p.attributes & 0x3) === 0x3)));
@@ -203,29 +203,29 @@ export const checkPrivilegeLab: CustomCheckHandler = async (input, { world }) =>
     }
     case 'adjust': {
       const d = snap.demos?.adjust;
-      item('adjust demo ran from a labadmin window (audit) on a token copy',
+      item('调整演示已从 labadmin 窗口运行（审计），作用于令牌副本',
         audit.some(a => a.action === 'adjust-demo'
           && (a.principalName || '').toLowerCase() === 'labadmin') && !!d);
-      item('held privilege toggled; absent privilege not added (named in the demo result)',
+      item('持有的特权已切换；不存在的特权未被添加（演示结果中已指明）',
         !!d && !!d.held && !!d.absent && d.held !== d.absent);
-      item('mixed request partially succeeded (ERROR_NOT_ALL_ASSIGNED 1300)',
+      item('混合请求部分成功（ERROR_NOT_ALL_ASSIGNED 1300）',
         !!d && d.mixedPartial);
-      item('handle without TOKEN_ADJUST_PRIVILEGES refused; removal irreversible',
+      item('无 TOKEN_ADJUST_PRIVILEGES 的句柄被拒绝；移除不可逆',
         !!d && d.handleDenied && d.removedIrreversible);
       answer('T5', ['1300'],
-        'T5 answer records ERROR_NOT_ALL_ASSIGNED (1300) for the absent privilege');
+        'T5 答案记录了不存在特权的 ERROR_NOT_ALL_ASSIGNED (1300)');
       return done();
     }
     case 'traverse': {
       const d = snap.demos?.traverse;
-      item('alice listing Traverse was denied, known-path note.txt read succeeded (real operations)',
+      item('alice 列 Traverse 被拒绝，已知路径 note.txt 读取成功（真实操作）',
         did('list', 'alice', 'winlab-privileges\\traverse', false)
         && did('read', 'alice', 'note.txt', true));
-      item('traverse demo ran: known path denied with privilege disabled, readable again after re-enable',
+      item('遍历演示已运行：特权禁用时已知路径被拒绝，重新启用后可读',
         audit.some(a => a.action === 'traverse-demo')
         && !!d && d.readEnabled && !d.listEnabled
         && !d.readDisabled && d.readRestored);
-      item('Traverse DACL grants Users nothing; note.txt grants Users R',
+      item('Traverse DACL 不授予 Users 任何权限；note.txt 授予 Users R',
         !(snap.traverse?.aces ?? []).some(a => a.sid === USERS)
         && (snap.note?.aces ?? []).some(a =>
           a.sid === USERS && a.type === 'allow' && a.rights === 'R'));
@@ -235,55 +235,55 @@ export const checkPrivilegeLab: CustomCheckHandler = async (input, { world }) =>
       const d = snap.demos?.backup;
       // Historical: Task 10 removes bob again, so membership is
       // judged from the SAM audit + bob token, not final state.
-      item('bob was added to Backup Operators (SAM audit)',
+      item('bob 已加入 Backup Operators（SAM 审计）',
         sam.some(e => e.action === 'sam-group.add-member'
           && [((e as { groupName?: string }).groupName || ''), e.detail || '']
             .some(v => v.toLowerCase().includes('backup operators')
               || v === BACKUP_OPS)));
-      item('bob token holds SeBackupPrivilege and SeRestorePrivilege, both Disabled by default',
+      item('bob 令牌持有 SeBackupPrivilege 与 SeRestorePrivilege，默认均为 Disabled',
         who('bob', '/priv').some(a => a.privileges.some(p =>
             p.name === 'SeBackupPrivilege' && !p.enabled && p.luid === 17)
           && a.privileges.some(p =>
             p.name === 'SeRestorePrivilege' && !p.enabled)));
-      item('bob ordinary read of BackupDemo.txt was denied (real operation)',
+      item('bob 普通读取 BackupDemo.txt 被拒绝（真实操作）',
         did('read', 'bob', 'backupdemo.txt', false));
-      item('backup demo: ordinary read denied disabled and enabled; backup-intent only when enabled',
+      item('备份演示：普通读取在禁用/启用时均被拒绝；备份意图读取仅启用时允许',
         audit.some(a => a.action === 'backup-demo')
         && !!d && d.held && !d.normalDisabled && !d.backupDisabled
         && !d.normalEnabled && d.backupEnabled);
-      item('restore-intent write allowed, ordinary write denied',
+      item('还原意图写入允许，普通写入被拒绝',
         !!d && !d.restoreNormal && d.restoreIntent);
-      item('BackupDemo.txt DACL never grants Users/bob directly',
+      item('BackupDemo.txt DACL 从未直接授予 Users/bob',
         !(snap.backupDemo?.aces ?? []).some(a =>
           a.sid === USERS || a.sid === bob?.sid));
       return done();
     }
     case 'sensitive': {
       const contexts = snap.demos?.services?.contexts ?? [];
-      item('service contexts compared in the inspector (audit): Local Service and Network Service',
+      item('已在观察器中比较服务上下文（审计）：Local Service 与 Network Service',
         audit.some(a => a.action === 'service-contexts') && contexts.length >= 2);
-      item('service contexts hold SeImpersonatePrivilege, not SeDebugPrivilege',
+      item('服务上下文持有 SeImpersonatePrivilege，不持有 SeDebugPrivilege',
         contexts.length >= 2 && contexts.every(c =>
           c.privileges.includes('SeImpersonatePrivilege')
           && !c.privileges.includes('SeDebugPrivilege')));
-      item('elevated labadmin holds the sensitive set (Debug/LoadDriver/TakeOwnership)',
+      item('提升的 labadmin 持有敏感特权集（Debug/LoadDriver/TakeOwnership）',
         who('labadmin', '/priv').some(a => a.isElevated
           && hasPriv(a, 'SeDebugPrivilege')
           && hasPriv(a, 'SeLoadDriverPrivilege')
           && hasPriv(a, 'SeTakeOwnershipPrivilege')));
       answer('T8', ['seimpersonateprivilege'],
-        'T8 answer names a sensitive privilege and what else must be verified');
+        'T8 答案指明了一个敏感特权及还需验证什么');
       return done();
     }
     case 'review': {
       const line = answerLine(answers, 'T9');
-      item('T9 investigation record cites alice and labadmin SIDs',
+      item('T9 调查记录引用了 alice 与 labadmin 的 SID',
         containsAll(line, [alice?.sid ?? 'alice-sid', labadmin?.sid ?? 'labadmin-sid']),
-        `Write the T9 line in ${ANSWERS} with both user SIDs.`);
-      item('T9 record distinguishes Medium/deny-only from High and SeDebugPrivilege only when elevated',
+        `在 ${ANSWERS} 中写入 T9 行，包含两个用户 SID。`);
+      item('T9 记录区分了 Medium/deny-only 与 High，以及 SeDebugPrivilege 仅提升时存在',
         containsAll(line, ['medium', 'high', 'sedebugprivilege']),
-        'Record integrity and SeDebugPrivilege presence per context.');
-      item('three contexts were actually queried (/user, /groups, /priv)',
+        '按上下文记录完整性与 SeDebugPrivilege 是否存在。');
+      item('三种上下文都实际查询过（/user、/groups、/priv）',
         who('alice', '/priv').length >= 1
         && who('labadmin', '/priv').some(a => !a.isElevated && !hasPriv(a, 'SeDebugPrivilege'))
         && who('labadmin', '/priv').some(a => a.isElevated && hasPriv(a, 'SeDebugPrivilege'))
@@ -293,25 +293,25 @@ export const checkPrivilegeLab: CustomCheckHandler = async (input, { world }) =>
     }
     case 'restore': {
       const backupOps = (snap.groups ?? []).find(g => g.sid === BACKUP_OPS);
-      item('bob removed from Backup Operators (SAM audit and current membership)',
+      item('bob 已从 Backup Operators 移除（SAM 审计与当前成员关系）',
         sam.some(e => e.action === 'sam-group.remove-member'
           && [((e as { groupName?: string }).groupName || ''), e.detail || '']
             .some(v => v.toLowerCase().includes('backup operators')
               || v === BACKUP_OPS))
         && !!backupOps && !(backupOps.memberSids ?? []).some(s => s === bob?.sid));
-      item('SeTimeZonePrivilege back to the snapshot assignment (Administrators + Local Service, no WinLabOperators, no Users)',
+      item('SeTimeZonePrivilege 已恢复快照分配（Administrators + Local Service，无 WinLabOperators、无 Users）',
         !operatorsAssigned
         && tzAssigned.includes(ADMIN.toLowerCase())
         && tzAssigned.includes(LOCAL_SERVICE.toLowerCase())
         && !tzAssigned.includes(USERS.toLowerCase()));
-      item('rights.inf deleted after export (delete audit, file absent)',
+      item('rights.inf 导出后已删除（删除审计，文件不存在）',
         snap.rightsInfPresent === false
         && audit.some(a => a.action === 'delete'
           && (a.detail || '').toLowerCase().includes('rights.inf')));
       const lastAlice = who('alice', '/priv').slice(-1)[0];
       const heldAlice = who('alice', '/priv')
         .filter(a => hasPriv(a, 'SeTimeZonePrivilege')).slice(-1)[0];
-      item('fresh alice logon after the experiment no longer holds SeTimeZonePrivilege',
+      item('实验后的新 alice 登录不再持有 SeTimeZonePrivilege',
         !!lastAlice && !hasPriv(lastAlice, 'SeTimeZonePrivilege')
         && (!heldAlice || authKey(lastAlice) !== authKey(heldAlice)));
       return done();

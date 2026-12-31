@@ -68,8 +68,8 @@ export const checkSaclLab: CustomCheckHandler = async (input, { world }) => {
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.sacl');
   if (!machine || !snap || !snap.audit) {
-    item('WS01 SACL state is available', false,
-      'Log on to WS01 and read C:\\WinLab-SACL\\report.txt first.');
+    item('WS01 SACL 状态可用', false,
+      '先登录 WS01 并读取 C:\\WinLab-SACL\\report.txt。');
     return done();
   }
   const audit = snap.audit;
@@ -97,29 +97,29 @@ export const checkSaclLab: CustomCheckHandler = async (input, { world }) => {
     (sec?.sacl ?? []).find(a => same(a.sid, sid) && (type == null || a.type === type));
 
   if (mode === 'allow-vs-record') {
-    item('alice read report.txt while File System policy was No Auditing',
+    item('文件系统策略为无审核时 alice 读取了 report.txt',
       did('alice', 'read', 'report.txt', true, 0),
-      'Read report.txt as alice before enabling the policy.');
-    item('alice append denied by the DACL (not by auditing)',
+      '启用策略前以 alice 读取 report.txt。');
+    item('alice 追加被 DACL 拒绝（不是被审核拒绝）',
       did('alice', 'write', 'report.txt', false, 0),
-      'Try Add-Content report.txt as alice.');
-    item('report.txt DACL: alice read-only, bob read+write',
+      '以 alice 尝试 Add-Content report.txt。');
+    item('report.txt DACL：alice 只读，bob 读写',
       (snap.report?.aces ?? []).some(a => same(a.sid, alice?.sid)
         && a.type === 'allow' && rightsSet(a.rights).has('RD'))
       && (snap.report?.aces ?? []).some(a => same(a.sid, bob?.sid)
         && a.type === 'allow' && rightsSet(a.rights).has('WD')),
-      'The fixture DACL is not in its expected state.');
+      '实验文件 DACL 不在预期状态。');
   } else if (mode === 'audit-ace') {
     const created = saclEdit('report.txt', alice?.sid, 'SAFA', '(?:RDWDAD|0x7)');
-    item('alice audit ACE (Success+Failure, RD|WD|AD = 0x7) was created on report.txt (security-edit SDDL)',
+    item('已在 report.txt 上创建 alice 审核 ACE（成功+失败，RD|WD|AD = 0x7）（安全编辑 SDDL）',
       created >= 0,
-      'Add the alice audit entry in Advanced Security > Auditing.');
-    item('SACL read back by a token holding SeSecurityPrivilege',
+      '在“高级安全设置 > 审核”中添加 alice 审核条目。');
+    item('持有 SeSecurityPrivilege 的令牌已读回 SACL',
       audit.some(a => a.action === 'get-acl-audit' && a.ok
         && holdsPriv(a, 'SeSecurityPrivilege')
         && (a.detail || '').toLowerCase().includes('report.txt')),
-      'Run Get-Acl -Audit in an elevated window.');
-    item('alice repeated read (ok) and append (denied) after the ACE, policy still off',
+      '在提升窗口运行 Get-Acl -Audit。');
+    item('ACE 后 alice 重复读取（成功）与追加（被拒绝），策略仍关闭',
       created >= 0
       && audit.some((a, i) => i > created && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'alice'
@@ -129,52 +129,52 @@ export const checkSaclLab: CustomCheckHandler = async (input, { world }) => {
         && (a.principalName || '').toLowerCase() === 'alice'
         && (a.detail || '').toLowerCase().includes('report.txt')
         && !a.ok && a.policy === 0),
-      'Repeat the read/append as alice before enabling the policy.');
+      '启用策略前以 alice 重复读取/追加。');
   } else if (mode === 'policy') {
-    item('File System policy set to Success+Failure by a token holding SeSecurityPrivilege',
+    item('持有 SeSecurityPrivilege 的令牌已把文件系统策略设为成功+失败',
       audit.some(a => a.action === 'auditpol-set' && a.ok
         && holdsPriv(a, 'SeSecurityPrivilege')
         && (a.detail || '').toLowerCase().includes('file system')),
-      'Run auditpol /set /subcategory:"File System" /success:enable /failure:enable elevated.');
-    item('auditpol /get read the policy back',
+      '提升运行 auditpol /set /subcategory:"File System" /success:enable /failure:enable。');
+    item('auditpol /get 已读回策略',
       audit.some(a => a.action === 'auditpol-get' && a.ok
         && (a.detail || '').toLowerCase().includes('file system')),
-      'Run auditpol /get /subcategory:"File System".');
-    item('alice read with policy on produced 4663; failed append produced 4656 and no success event',
+      '运行 auditpol /get /subcategory:"File System"。');
+    item('策略开启时 alice 读取产生 4663；失败追加产生 4656 且无成功事件',
       did('alice', 'read', 'report.txt', true, 3)
       && !!evtFor(4663, 'alice', 'report.txt')
       && did('alice', 'write', 'report.txt', false, 3)
       && !!evtFor(4656, 'alice', 'report.txt'));
-    item('quiet.txt read with policy on but no SACL ACE produced no event',
+    item('策略开启但无 SACL ACE 时读 quiet.txt 未产生事件',
       did('alice', 'read', 'quiet.txt', true, 3)
       && !events.some(e => (e.data?.ObjectName ?? '').toLowerCase().includes('quiet.txt')));
   } else if (mode === 'read-events') {
     const success = evtFor(4663, 'alice', 'report.txt');
-    item('Get-WinEvent queried both 4656 and 4663',
+    item('Get-WinEvent 已查询 4656 与 4663',
       audit.some(a => a.action === 'get-winevent' && a.ok
         && (a.detail || '').includes('4656') && (a.detail || '').includes('4663')),
-      'Query Security 4656,4663 with Get-WinEvent.');
-    item('alice 4663 on report.txt has FILE_READ_DATA (0x1) in AccessMask',
+      '用 Get-WinEvent 查询 Security 4656,4663。');
+    item('alice 在 report.txt 上的 4663 的 AccessMask 含 FILE_READ_DATA (0x1)',
       !!success && (maskBits(success.data?.AccessMask) & 0x1) === 0x1);
-    item('failed append appears as 4656, not as a success 4663',
+    item('失败追加表现为 4656，不是成功 4663',
       !!evtFor(4656, 'alice', 'report.txt')
       && !events.some(e => e.id === 4663
         && (e.data?.SubjectUserName ?? '').toLowerCase() === 'alice'
         && (e.data?.ObjectName ?? '').toLowerCase().includes('report.txt')
         && (maskBits(e.data?.AccessMask) & 0x2) === 0x2));
-    item('SACL Inspector opened to compare ACE, policy and events',
+    item('已打开审核观察器对照 ACE、策略与事件',
       audit.some(a => a.action === 'inspector' && a.ok),
-      'Run sacl-inspector.');
+      '运行 sacl-inspector。');
   } else if (mode === 'subject-bits') {
     const bobAce = saclEdit('report.txt', bob?.sid, 'SA', '(?:WDAD|0x6)');
     const aliceNarrowed = saclEdit('report.txt', alice?.sid, 'FA', '(?:RDWDAD|0x7)');
-    item('bob append before his audit ACE produced no event (policy on)',
+    item('bob 在其审核 ACE 前追加未产生事件（策略开启）',
       bobAce > 0 && audit.some((a, i) => i < bobAce && a.action === 'write'
         && (a.principalName || '').toLowerCase() === 'bob'
         && (a.detail || '').toLowerCase().includes('report.txt')
         && a.ok && a.policy === 3 && (a.events ?? []).length === 0),
-      'Append as bob once before adding his audit entry.');
-    item('bob audit ACE (Success, WD|AD = 0x6) added; bob read after it silent, append recorded',
+      '添加 bob 审核条目前先以 bob 追加一次。');
+    item('bob 审核 ACE（成功，WD|AD = 0x6）已添加；其后 bob 读取无事件、追加被记录',
       bobAce >= 0
       && audit.some((a, i) => i > bobAce && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'bob'
@@ -184,7 +184,7 @@ export const checkSaclLab: CustomCheckHandler = async (input, { world }) => {
         && (a.principalName || '').toLowerCase() === 'bob'
         && (a.detail || '').toLowerCase().includes('report.txt')
         && a.ok && (a.events ?? []).includes(4663)));
-    item('alice audit ACE narrowed to Failure-only; her read silent, failed append recorded as 4656',
+    item('alice 审核 ACE 已收窄为仅失败；其读取无事件，失败追加记录为 4656',
       aliceNarrowed >= 0
       && audit.some((a, i) => i > aliceNarrowed && a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'alice'
@@ -194,7 +194,7 @@ export const checkSaclLab: CustomCheckHandler = async (input, { world }) => {
         && (a.principalName || '').toLowerCase() === 'alice'
         && (a.detail || '').toLowerCase().includes('report.txt')
         && !a.ok && (a.events ?? []).includes(4656)));
-    item('final SACL (before restore): bob success WD,AD; alice failure-only',
+    item('最终 SACL（恢复前）：bob 成功 WD,AD；alice 仅失败',
       (() => {
         const bobAceNow = saclAce(snap.report, bob?.sid, 'success');
         const aliceAceNow = saclAce(snap.report, alice?.sid, 'failure');
@@ -203,95 +203,95 @@ export const checkSaclLab: CustomCheckHandler = async (input, { world }) => {
           && !!aliceAceNow && !saclAce(snap.report, alice?.sid, 'success'));
       })());
   } else if (mode === 'who-can-read') {
-    item('alice read the DACL but Get-Acl -Audit was denied (token lacks SeSecurityPrivilege)',
+    item('alice 读到 DACL，但 Get-Acl -Audit 被拒绝（令牌缺 SeSecurityPrivilege）',
       did('alice', 'get-acl', 'report.txt', true)
       && audit.some(a => a.action === 'get-acl-audit' && !a.ok
         && (a.principalName || '').toLowerCase() === 'alice'
         && !holdsPriv(a, 'SeSecurityPrivilege')),
-      'As alice: Get-Acl report.txt (ok), Get-Acl -Audit (denied).');
-    item('elevated labadmin read the SACL (token holds SeSecurityPrivilege)',
+      '以 alice：Get-Acl report.txt（成功），Get-Acl -Audit（被拒绝）。');
+    item('提升的 labadmin 读到 SACL（令牌持有 SeSecurityPrivilege）',
       audit.some(a => a.action === 'get-acl-audit' && a.ok
         && (a.principalName || '').toLowerCase() === 'labadmin'
         && holdsPriv(a, 'SeSecurityPrivilege')),
-      'Run Get-Acl -Audit in an elevated window.');
-    item('whoami /priv compared for alice and elevated labadmin',
+      '在提升窗口运行 Get-Acl -Audit。');
+    item('已比较 alice 与提升 labadmin 的 whoami /priv',
       audit.some(a => a.action === 'whoami'
         && (a.principalName || '').toLowerCase() === 'alice'
         && (a.detail || '').toLowerCase().includes('/priv'))
       && audit.some(a => a.action === 'whoami'
         && (a.principalName || '').toLowerCase() === 'labadmin'
         && (a.detail || '').toLowerCase().includes('/priv') && a.isElevated),
-      'Run whoami /priv in both windows.');
+      '在两个窗口运行 whoami /priv。');
   } else if (mode === 'sddl') {
-    item('report.txt SDDL parsed, containing the AU audit entries (SA/FA)',
+    item('report.txt SDDL 已解析，含 AU 审核条目（SA/FA）',
       audit.some(a => a.action === 'sddl-parse' && a.ok
         && (a.detail || '').includes('AU;')),
-      'Parse (Get-Acl -Audit report.txt).Sddl with RawSecurityDescriptor.');
-    item('SACL read by a token holding SeSecurityPrivilege',
+      '用 RawSecurityDescriptor 解析 (Get-Acl -Audit report.txt).Sddl。');
+    item('持有 SeSecurityPrivilege 的令牌已读取 SACL',
       audit.some(a => a.action === 'get-acl-audit' && a.ok
         && holdsPriv(a, 'SeSecurityPrivilege')),
-      'Run Get-Acl -Audit in an elevated window.');
+      '在提升窗口运行 Get-Acl -Audit。');
     const line = answerLine(answers, 'T7');
-    item('T7 record maps SA/FA to the subjects (bob success, alice failure)',
+    item('T7 记录把 SA/FA 对应到主体（bob 成功，alice 失败）',
       containsAll(line, ['bob', 'alice', 'sa', 'fa']),
-      `Write the T7 line in ${ANSWERS}: bob SA, alice FA with their masks.`);
+      `在 ${ANSWERS} 中写入 T7 行：bob SA、alice FA 及各自掩码。`);
   } else if (mode === 'permission-change') {
-    item('labadmin audit ACE for WRITE_DAC (Success, 0x40000) created on report.txt',
+    item('已在 report.txt 上创建 labadmin 的 WRITE_DAC 审核 ACE（成功，0x40000）',
       saclEdit('report.txt', labadmin?.sid, 'SA', '(?:WDAC|0x40000)') >= 0,
-      'Add a labadmin audit entry: Success, Change permissions.');
+      '添加 labadmin 审核条目：成功、更改权限。');
     const change = events.find(e => e.id === 4670
       && (e.data?.ObjectName ?? '').toLowerCase().includes('report.txt'));
-    item('4670 recorded for the DACL change (subject labadmin, AccessMask 0x40000, Old/New SDDL differ)',
+    item('DACL 变更已记录 4670（主体 labadmin，AccessMask 0x40000，新旧 SDDL 不同）',
       !!change
       && (change.data?.SubjectUserName ?? '').toLowerCase() === 'labadmin'
       && maskBits(change.data?.AccessMask) === 0x40000
       && !!change.data?.OldSd && !!change.data?.NewSd
       && change.data.OldSd !== change.data.NewSd);
-    item('4670 queried with Get-WinEvent; alice DACL gained Read attributes (RA)',
+    item('已用 Get-WinEvent 查询 4670；alice DACL 新增读取属性 (RA)',
       audit.some(a => a.action === 'get-winevent' && a.ok
         && (a.detail || '').includes('4670'))
       && ((snap.report?.aces ?? []).some(a => same(a.sid, alice?.sid)
           && a.type === 'allow' && rightsSet(a.rights).has('RA'))
         || audit.some(a => a.action === 'security-edit'
           && new RegExp(`\\(A;;[^)]*RA[^)]*;;;${alice?.sid}\\)`).test(a.newSddl ?? ''))),
-      'Grant alice Read attributes and query 4670.');
+      '授予 alice 读取属性并查询 4670。');
   } else if (mode === 'investigate') {
     const aliceRead = evtFor(4663, 'alice', 'practice.txt');
     const aliceFail = evtFor(4656, 'alice', 'practice.txt');
     const bobWrite = evtFor(4663, 'bob', 'practice.txt');
-    item('practice.txt operations produced alice 4663 (read), alice 4656 (failed append), bob 4663 (append)',
+    item('practice.txt 操作产生了 alice 4663（读）、alice 4656（失败追加）、bob 4663（追加）',
       !!aliceRead && !!aliceFail && !!bobWrite,
-      'Perform the three operations on practice.txt with the policy on.');
-    item('quiet.txt read produced no event and no quiet.txt events exist',
+      '策略开启时对 practice.txt 执行这三项操作。');
+    item('读 quiet.txt 未产生事件，且不存在 quiet.txt 事件',
       did('alice', 'read', 'quiet.txt', true, 3)
       && !events.some(e => (e.data?.ObjectName ?? '').toLowerCase().includes('quiet.txt')));
-    item('events queried with Get-WinEvent',
+    item('已用 Get-WinEvent 查询事件',
       audit.some(a => a.action === 'get-winevent' && a.ok),
-      'Query the Security log before writing the investigation record.');
+      '写调查记录前先查询 Security 日志。');
     const line = answerLine(answers, 'T9');
     const recordIds = [aliceRead, aliceFail, bobWrite]
       .map(e => e?.record).filter((r): r is number => r != null);
-    item('T9 investigation record cites the three event RecordIds and the quiet.txt absence',
+    item('T9 调查记录引用了三个事件 RecordId 与 quiet.txt 无事件',
       recordIds.length === 3
       && recordIds.every(r => (line ?? '').includes(String(r)))
       && containsAll(line, ['quiet']),
-      `Write the T9 line in ${ANSWERS} with the RecordIds of the three practice.txt events.`);
+      `在 ${ANSWERS} 中写入 T9 行，包含三个 practice.txt 事件的 RecordId。`);
   } else if (mode === 'restore') {
-    item('File System policy back to No Auditing (auditpol set + get)',
+    item('文件系统策略已恢复无审核（auditpol set + get）',
       snap.policy === 0
       && audit.some(a => a.action === 'auditpol-set' && a.ok
         && (a.detail || '').toLowerCase().includes('file system'))
       && audit.some(a => a.action === 'auditpol-get' && a.ok),
-      'Disable File System success/failure and verify with auditpol /get.');
-    item('report.txt audit ACEs removed (SACL empty)',
+      '禁用文件系统成功/失败，并用 auditpol /get 验证。');
+    item('report.txt 审核 ACE 已移除（SACL 为空）',
       (snap.report?.sacl ?? []).length === 0,
-      'Remove the alice/bob/labadmin audit entries in Advanced Security > Auditing.');
-    item('alice DACL back to read-only (RA grant removed, RD kept)',
+      '在“高级安全设置 > 审核”中移除 alice/bob/labadmin 审核条目。');
+    item('alice DACL 已恢复只读（RA 授权移除，RD 保留）',
       (snap.report?.aces ?? []).some(a => same(a.sid, alice?.sid)
         && a.type === 'allow' && rightsSet(a.rights).has('RD')
         && !rightsSet(a.rights).has('RA')),
-      'Remove the Read attributes grant added in Task 8.');
-    item('access retested after restore: alice read ok, bob append ok',
+      '移除 Task 8 添加的读取属性授权。');
+    item('恢复后已复测访问：alice 读取成功，bob 追加成功',
       audit.some((a, i) => a.action === 'read'
         && (a.principalName || '').toLowerCase() === 'alice'
         && (a.detail || '').toLowerCase().includes('report.txt')
@@ -300,8 +300,8 @@ export const checkSaclLab: CustomCheckHandler = async (input, { world }) => {
         && (a.principalName || '').toLowerCase() === 'bob'
         && (a.detail || '').toLowerCase().includes('report.txt')
         && a.ok && a.policy === 0),
-      'Retest reads/writes after disabling the policy.');
-    item('historical events retained (practice.txt events still in the log)',
+      '禁用策略后复测读/写。');
+    item('历史事件保留（practice.txt 事件仍在日志中）',
       !!evtFor(4663, 'alice', 'practice.txt')
       && !!evtFor(4656, 'alice', 'practice.txt')
       && !!evtFor(4663, 'bob', 'practice.txt'));

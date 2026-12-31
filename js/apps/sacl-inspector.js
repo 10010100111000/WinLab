@@ -7,6 +7,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
   const setting = mode => mode === 3 ? 'Success and Failure'
     : mode === 1 ? 'Success' : mode === 2 ? 'Failure' : 'No Auditing';
@@ -20,8 +21,9 @@
     const render = () => {
       const lines = [];
       const mode = WS.evt.auditSubcategoryMode('File System');
-      lines.push('Advanced audit policy — Object Access > File System: ' + setting(mode)
-        + '  {0CCE921D-69AE-11D9-BED3-505054503030}');
+      lines.push(t('Advanced audit policy — Object Access > File System: {setting}  {guid}')
+        .replace('{setting}', t(setting(mode)))
+        .replace('{guid}', '{0CCE921D-69AE-11D9-BED3-505054503030}'));
       lines.push('');
       for (const name of ['report.txt', 'quiet.txt', 'practice.txt']) {
         const path = 'C:\\WinLab-Audit\\' + name;
@@ -29,17 +31,17 @@
         try {
           const sec = WS.fs.getSecurity(path, null, { audit: true, quiet: true });
           const sacl = sec.sacl || [];
-          if (!sacl.length) lines.push('  SACL: (no audit ACEs)');
+          if (!sacl.length) lines.push(t('  SACL: (no audit ACEs)'));
           for (const ace of sacl)
             lines.push('  AU ' + ace.type + ' ' + WS.fs.sidName(ace.sid)
               + ' rights=' + ace.rights + (ace.inherited ? ' (inherited)' : ''));
           lines.push('  SDDL: ' + WS.fs.sddl(path));
         } catch (e) {
-          lines.push('  SACL: cannot read (' + e.message + ') — ACCESS_SYSTEM_SECURITY / SeSecurityPrivilege required');
+          lines.push(t('  SACL: cannot read ({error}) — ACCESS_SYSTEM_SECURITY / SeSecurityPrivilege required').replace('{error}', e.message));
         }
       }
       lines.push('');
-      lines.push('Security events 4656/4663/4670 (newest first):');
+      lines.push(t('Security events 4656/4663/4670 (newest first):'));
       const events = (WS.evt.list('Security') || [])
         .filter(e => [4656, 4663, 4670].includes(e.id)).slice(0, 30);
       if (!events.length) lines.push('  (none)');

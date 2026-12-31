@@ -8,6 +8,7 @@
 (function () {
   'use strict';
   const WS = window.WS, h = WS.h;
+  const t = str => (WS.i18n ? WS.i18n.t(str) : str);
   const ICON = WS.icons.shield || WS.icons.gear;
 
   function launch(args) {
@@ -19,8 +20,9 @@
       title: 'Privilege Inspector (WinLab teaching tool)', icon: ICON, width: 880, height: 620 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });
     const head = h('div', { style: { padding: '8px 12px', fontSize: '13px' } },
-      'User: ' + f.principalName + '  ' + f.principalSid
-      + '   Integrity: ' + f.integrityLevel + '   Elevation: ' + f.elevationType);
+      t('User: {name}  {sid}   Integrity: {integrity}   Elevation: {elevation}')
+        .replace('{name}', f.principalName).replace('{sid}', f.principalSid)
+        .replace('{integrity}', f.integrityLevel).replace('{elevation}', f.elevationType));
     const table = h('table', { style: { borderCollapse: 'collapse', width: '100%', fontSize: '13px' } },
       h('tr', null, ['Name', 'DisplayName', 'LUID', 'Attributes', 'State'].map(c =>
         h('th', { style: { textAlign: 'left', padding: '5px 10px', borderBottom: '2px solid #ccc' } }, c))),
@@ -38,37 +40,37 @@
       style: { margin: '8px 8px 8px 0', padding: '6px 14px' },
       onclick: async () => { out.textContent = await fn(); }
     }, label);
-    const yn = v => v ? 'allowed' : 'denied';
+    const yn = v => t(v ? 'allowed' : 'denied');
     const bar = h('div', { style: { padding: '4px 12px' } },
       btn('Adjust demo', () => {
         const r = WS.sec.runAdjustDemo(identity);
-        return r.ok ? r.lines.join('\n') : 'Demo failed: ' + r.error;
+        return r.ok ? r.lines.join('\n') : t('Demo failed: {error}').replace('{error}', r.error);
       }),
       btn('Traverse demo', async () => {
         const r = await WS.sec.runTraverseDemo();
-        if (!r.ok) return 'Demo failed: ' + r.error;
+        if (!r.ok) return t('Demo failed: {error}').replace('{error}', r.error);
         return [
-          'alice test token, SeChangeNotifyPrivilege Enabled:',
+          t('alice test token, SeChangeNotifyPrivilege Enabled:'),
           '  dir C:\\WinLab-Privileges\\Traverse = ' + yn(r.listEnabled),
           '  type ...\\Traverse\\Known\\note.txt = ' + yn(r.readEnabled),
-          'SeChangeNotifyPrivilege Disabled:',
+          t('SeChangeNotifyPrivilege Disabled:'),
           '  type ...\\Traverse\\Known\\note.txt = ' + yn(r.readDisabled),
-          'Re-enabled: type note.txt = ' + yn(r.readRestored)
+          t('Re-enabled: type note.txt = {result}').replace('{result}', yn(r.readRestored))
         ].join('\n');
       }),
       btn('Backup demo', async () => {
         const r = await WS.sec.runBackupDemo();
-        if (!r.ok) return 'Demo failed: ' + r.error;
-        if (!r.held) return 'bob token does not hold SeBackupPrivilege. '
-          + 'Add bob to Backup Operators (elevated) and run again.';
+        if (!r.ok) return t('Demo failed: {error}').replace('{error}', r.error);
+        if (!r.held) return t('bob token does not hold SeBackupPrivilege. Add bob to Backup Operators (elevated) and run again.');
+        const line = (key, v) => t(key).replace('{result}', yn(v));
         return [
-          'bob test token (Backup Operators), BackupDemo.txt DACL: SYSTEM/Administrators only',
-          '  ordinary read, privilege Disabled = ' + yn(r.normalDisabled),
-          '  backup-intent read, privilege Disabled = ' + yn(r.backupDisabled),
-          '  ordinary read, privilege Enabled = ' + yn(r.normalEnabled),
-          '  backup-intent read, privilege Enabled = ' + yn(r.backupEnabled),
-          '  ordinary write RestoreDemo.txt, Enabled = ' + yn(r.restoreNormal),
-          '  restore-intent write, Enabled = ' + yn(r.restoreIntent)
+          t('bob test token (Backup Operators), BackupDemo.txt DACL: SYSTEM/Administrators only'),
+          line('  ordinary read, privilege Disabled = {result}', r.normalDisabled),
+          line('  backup-intent read, privilege Disabled = {result}', r.backupDisabled),
+          line('  ordinary read, privilege Enabled = {result}', r.normalEnabled),
+          line('  backup-intent read, privilege Enabled = {result}', r.backupEnabled),
+          line('  ordinary write RestoreDemo.txt, Enabled = {result}', r.restoreNormal),
+          line('  restore-intent write, Enabled = {result}', r.restoreIntent)
         ].join('\n');
       }),
       btn('Service contexts', () => {
