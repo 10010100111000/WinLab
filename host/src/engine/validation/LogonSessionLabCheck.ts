@@ -146,7 +146,7 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
       && did('read', false, a => /LogonScope\.txt$/i.test(a.detail || '')
         && authKey(a.authenticationId) === authKey(independent?.authenticationId)),
       'In SessionAliceIndependent: type both files; LogonScope must be denied.');
-    item('whoami /groups observed (logon SID group attribute)',
+    item('whoami /groups observed (real whoami filters the logon SID group)',
       did('whoami', true, a => a.detail === '/groups' && same(a.principalName, 'alice')));
   }
 

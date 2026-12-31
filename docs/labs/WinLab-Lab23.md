@@ -79,7 +79,7 @@ whoami /groups
 whoami /logonid
 ```
 
-`/groups` 显示令牌中的组 SID 和属性。交互登录令牌通常包含形如 `S-1-5-5-X-Y` 的登录 SID，其组属性带有 `SE_GROUP_LOGON_ID`。它可用于将对象访问授权给特定登录上下文，而不是授权给该用户的所有登录。
+`/groups` 显示令牌中的组 SID 和属性，但真实 Windows 的 `whoami /groups`（及 `/all` 的 GROUP INFORMATION）会过滤掉登录 SID 组，不显示 `LogonSessionId` 行；登录 SID 要用 `whoami /logonid` 单独看。交互登录令牌内部通常包含形如 `S-1-5-5-X-Y` 的登录 SID，其组属性带有 `SE_GROUP_LOGON_ID`。它可用于将对象访问授权给特定登录上下文，而不是授权给该用户的所有登录。
 
 执行 `session-inspector` 查看 Task 1 的原始登录和独立 runas 登录。比较 User SID、Logon SID、AuthenticationId。登录 SID 与登录 LUID 有关联，但不要把字符串形式的 SID 当成通用的 LUID 查询接口；某些登录上下文也不一定具备同样的登录 SID 表现。
 

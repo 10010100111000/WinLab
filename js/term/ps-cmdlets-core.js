@@ -476,12 +476,17 @@
             smbIdentity = r.identity || null;
           }
           const read = fn => smbIdentity ? WS.fs.withIdentity(smbIdentity, fn) : fn();
+          // Pass the path as typed plus the session cwd so the fs layer
+          // records how it was addressed (relative vs absolute); the
+          // resolved detail path is unchanged.
+          const asTyped = path === resolve(ctx, raw) ? raw : path;
+          const cwd = ctx.session && ctx.session.cwd;
           if (/^byte$/i.test(String(p.Encoding || ''))) {
-            try { ctx.outMany([...await read(() => WS.fs.readBytes(path, null, { stream: p.Stream }))]); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
+            try { ctx.outMany([...await read(() => WS.fs.readBytes(asTyped, cwd, { stream: p.Stream }))]); } catch (e) { if (e instanceof WS.fs.Error) fsError(ctx, e, path); else throw e; }
             continue;
           }
           let text;
-          try { text = await read(() => WS.fs.readFile(path, null, { stream: p.Stream })); } catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
+          try { text = await read(() => WS.fs.readFile(asTyped, cwd, { stream: p.Stream })); } catch (e) { if (e instanceof WS.fs.Error) { fsError(ctx, e, path); continue; } throw e; }
           if (p.Raw) { ctx.out(text); continue; }
           let lines = text.split(/\r?\n/);
           if (lines.length && lines[lines.length - 1] === '') lines.pop();

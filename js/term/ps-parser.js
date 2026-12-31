@@ -396,6 +396,40 @@
       const m = this.rest().match(/^[^\s|;(){},&]+/);
       if (!m) this.err(`Unexpected token '${c}' in expression or statement.`, 'UnexpectedToken');
       let text = m[0];
+      // Argument mode joins a quoted option value into the bareword:
+      // /comment:"Research employee" is ONE argument in real
+      // PowerShell, not /comment:"Research plus employee".
+      const quoteAt = text.search(/[:=]["']/);
+      if (quoteAt >= 0) {
+        const q = text[quoteAt + 1];
+        if (!text.slice(quoteAt + 2).includes(q)) {
+          let joined = text.slice(0, quoteAt + 1);
+          let i = this.i + quoteAt + 2;
+          let closed = false;
+          while (i < this.s.length) {
+            const ch = this.s[i];
+            if (ch === q) {
+              if (this.s[i + 1] === q) { joined += q; i += 2; continue; }
+              closed = true; i++; break;
+            }
+            if (q === '"' && ch === '`' && i + 1 < this.s.length) { joined += this.s[i + 1]; i += 2; continue; }
+            joined += ch; i++;
+          }
+          if (closed) {
+            // Continue the bareword after the closing quote.
+            const tail = this.s.slice(i).match(/^[^\s|;(){},&]+/);
+            if (tail) { joined += tail[0]; i += tail[0].length; }
+            text = joined;
+            const start2 = this.i;
+            this.i = i;
+            if (text.includes('$')) return { type: 'String', parts: new Parser(text).dqContent(null, start2), bare: true };
+            return { type: 'Literal', value: text, bare: true };
+          }
+        } else {
+          text = text.slice(0, quoteAt + 1) + text.slice(quoteAt + 2, text.lastIndexOf(q))
+            + text.slice(text.lastIndexOf(q) + 1);
+        }
+      }
       // a trailing ">" belongs to a redirection
       const r = text.search(/[1-6*]?>/);
       if (r > 0) text = text.slice(0, r);

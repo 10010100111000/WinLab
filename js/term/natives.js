@@ -1114,8 +1114,12 @@
         io.writeLine('ERROR: The current Hosted logon token is unavailable.');
         return 1;
       }
-      // Directory lookups only translate the original group's SID into a name.
-      const groups = new Map(token.groups.map(group => [group.sid, group.attributes]));
+      // Real whoami /groups (and /all) filters the logon SID group out of
+      // GROUP INFORMATION even though the token carries it; whoami
+      // /logonid is the separate display path. Token stays untouched.
+      const groups = new Map(token.groups
+        .filter(group => !/^S-1-5-5-\d+-\d+$/.test(group.sid))
+        .map(group => [group.sid, group.attributes]));
       const sids = [...groups.keys()];
       const domainLogon = identity.accountAuthority === 'domain';
       const localGroups = new Map(WS.sys.isDC() ? [] : WS.sam.groups().map(group => [
@@ -1123,8 +1127,6 @@
       ]));
       const rows = await Promise.all(sids.map(async sid => {
         let name = logonGroupNames.get(sid) || localGroups.get(sid);
-        const logonSidMatch = /^S-1-5-5-(\d+)-(\d+)$/.exec(sid);
-        if (!name && logonSidMatch) name = 'NT AUTHORITY\\LogonSessionId_' + logonSidMatch[1] + '_' + logonSidMatch[2];
         if (!name && domainLogon && WS.directory?.findIdentity) {
           try {
             const group = await WS.directory.findIdentity(sid, 'group');
@@ -1142,7 +1144,7 @@
       const integritySid = token.integritySid;
       const width = Math.max('Group Name'.length, integrityName.length, ...rows.map(([name]) => name.length));
       const sidWidth = Math.max('SID'.length, integritySid.length, ...sids.map(sid => sid.length));
-      const typeOf = (name, sid) => logonGroupNames.has(sid) || /^S-1-5-5-/.test(sid) ? 'Well-known group'
+      const typeOf = (name, sid) => logonGroupNames.has(sid) ? 'Well-known group'
         : /^BUILTIN\\/.test(name) || localGroups.has(sid) ? 'Alias' : 'Group';
       io.writeLine('\nGROUP INFORMATION\n-----------------\n');
       io.writeLine('Group Name'.padEnd(width) + ' Type'.padEnd(17) + ' SID'.padEnd(sidWidth + 2) + ' Attributes');
@@ -1769,11 +1771,21 @@
     const u = WS.sam.user(name);
     const active = flags.find(f => f.startsWith('/active:'));
     if (active && !/^\/active:(yes|no)$/.test(active)) return netErr(io, 'Invalid /active value.', 87);
+    // net user /fullname:"..." /comment:"..." set the account's full
+    // name and description (real net.exe options), on create and update.
+    const optionValue = prefix => {
+      const token = argv.find(a => lc(a).startsWith(prefix));
+      return token == null ? undefined : token.slice(prefix.length).replace(/^"|"$/g, '');
+    };
+    const fullName = optionValue('/fullname:');
+    const description = optionValue('/comment:');
     if (flags.includes('/add')) {
       let pw = args[1];
       if (pw === '*') pw = await askPassword(io);
       if (pw == null) return 2;
-      const r = await WS.sam.createUser(name, { password: pw, enabled: active !== '/active:no' });
+      const r = await WS.sam.createUser(name, { password: pw, enabled: active !== '/active:no',
+        ...(fullName !== undefined ? { fullName } : {}),
+        ...(description !== undefined ? { description } : {}) });
       if (!r.ok) return netErr(io, r.error, ['UserExists', 'GroupExists'].includes(r.code) ? 2224 : r.code === 'InvalidPassword' ? 2245 : 87);
       return netOk(io);
     }
@@ -1786,11 +1798,16 @@
       const r = await WS.sam.setPassword(u.sid, pw);
       if (!r.ok) return netErr(io, r.error, r.code === 'InvalidPassword' ? 2245 : 5);
     }
-    if (active) {
-      const result = await WS.sam.setUser(u.sid, { enabled: active.endsWith(':yes') });
+    const updates = {
+      ...(active ? { enabled: active.endsWith(':yes') } : {}),
+      ...(fullName !== undefined ? { fullName } : {}),
+      ...(description !== undefined ? { description } : {})
+    };
+    if (Object.keys(updates).length) {
+      const result = await WS.sam.setUser(u.sid, updates);
       if (!result.ok) return netErr(io, result.error, 5);
     }
-    if (active || args[1]) return netOk(io);
+    if (active || args[1] || fullName !== undefined || description !== undefined) return netOk(io);
     // details
     if (WS.sam.note) WS.sam.note('net-user', u.name, true,
       { targetSid: u.sid, targetEnabled: !!u.enabled });

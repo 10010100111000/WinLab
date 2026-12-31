@@ -6,11 +6,11 @@
 
 在 Windows 中，管理员账户并不意味着该账户启动的每个程序都拥有管理员权限。假设你使用管理员账户登录，打开浏览器阅读网页，再打开记事本编辑文件。如果这些程序默认都以完整管理员权限运行，那么普通的程序错误也可能影响整个系统。用户账户控制（User Account Control，UAC）正是为了减少这种不必要的高权限运行。
 
-本课使用隔离的 Windows 11 Pro 教学计算机 WS01，Windows PowerShell 5.1，NTFS 系统卷。预置本地管理员 labadmin（非 RID 500 内置管理员，密码见凭据面板）和标准用户 bob（密码见凭据面板）。下文 Alice 即 labadmin。启用默认管理员审批模式及安全桌面；Alice 的提升采用同意提示，Bob 的提升采用凭据提示。管理员预置 `C:\WinLab\Protected`，SYSTEM 和 Administrators 完全控制，Users 读取和执行，不允许普通用户写入；目录不包含其他授权。实验不改变真实机器的 UAC 配置。下文输出为示意，SID、PID 和显示语言以实际环境为准。
+本课使用隔离的 Windows 11 Pro 教学计算机 WS01，Windows PowerShell 5.1，NTFS 系统卷。预置本地管理员 labadmin（非 RID 500 内置管理员，密码见凭据面板）和标准用户 bob（密码见凭据面板）。启用默认管理员审批模式及安全桌面；labadmin 的提升采用同意提示，Bob 的提升采用凭据提示。管理员预置 `C:\WinLab\Protected`，SYSTEM 和 Administrators 完全控制，Users 读取和执行，不允许普通用户写入；目录不包含其他授权。实验不改变真实机器的 UAC 配置。下文输出为示意，SID、PID 和显示语言以实际环境为准。
 
 ## Task 1：管理员账户为什么也会遇到访问拒绝？
 
-使用 Alice 登录。打开开始菜单，搜索“命令提示符”，直接打开，不要选择“以管理员身份运行”。
+使用 labadmin 登录。打开开始菜单，搜索“命令提示符”，直接打开，不要选择“以管理员身份运行”。
 
 ```cmd
 whoami
@@ -27,7 +27,7 @@ echo normal > C:\WinLab\Protected\normal.txt
 
 预期出现“拒绝访问”。`>` 是 CMD 的输出重定向符号，由命令解释器打开目标文件；不是 echo 命令本身赋予了写权限。随后运行 `dir C:\WinLab\Protected`，读取目录仍应成功。这说明同一个身份可以获得读取权限而没有写入权限。
 
-打开“计算机管理 → 系统工具 → 本地用户和组 → 组 → Administrators”，确认 Alice 是成员。也可以运行：
+打开“计算机管理 → 系统工具 → 本地用户和组 → 组 → Administrators”，确认 labadmin 是成员。也可以运行：
 
 ```cmd
 net localgroup Administrators
@@ -35,9 +35,9 @@ net localgroup Administrators
 
 中文系统的组名称可能本地化，应使用实际名称。这里的 `localgroup` 查询本地组数据库，组名指定查询对象。它与 `whoami /groups` 的观察角度不同。
 
-**思考：** Alice 明明属于管理员组，为什么写入失败？先保留两个查询结果，下一节将解释这种差异。
+**思考：** labadmin 明明属于管理员组，为什么写入失败？先保留两个查询结果，下一节将解释这种差异。
 
-**完成条件：** 记录 Alice 的管理员组成员关系、普通进程的组属性和写入失败结果。
+**完成条件：** 记录 labadmin 的管理员组成员关系、普通进程的组属性和写入失败结果。
 
 ## Task 2：比较两个命令提示符
 
@@ -78,7 +78,7 @@ type C:\WinLab\Protected\elevated.txt
 
 筛选不仅涉及管理员组属性，也涉及某些特权的移除。特权不存在与特权存在但未启用是不同状态：程序不能仅通过启用操作获得一个原本不在令牌中的特权。
 
-打开“任务管理器 → 详细信息”，右键列标题，选择“选择列”，启用“用户名”和“已提升”（具体译名随版本变化）。比较两个 cmd.exe。为便于区分，可在两个 CMD 窗口分别执行 `title Normal` 和 `title Elevated`；标题仅用于人工识别，不是安全属性。
+打开“任务管理器 → 详细信息”比较两个 cmd.exe 的用户名与会话（模拟的任务管理器没有“已提升”列，也没有选择列入口；提升状态用各窗口 whoami /groups 的完整性级别与 Administrators 属性判断）。为便于区分，可在两个 CMD 窗口分别执行 `title Normal` 和 `title Elevated`；标题仅用于人工识别，不是安全属性。
 
 在各窗口启动 Windows PowerShell（直接输入 `powershell`），执行：
 
@@ -92,7 +92,7 @@ Get-Process -Id $PID | Select-Object Id, ProcessName, SessionId
 
 随后执行 `whoami /groups`，观察普通启动的子进程通常继承启动者的安全上下文。这里说的是普通进程创建，不包括显式指定其他令牌或经系统代理提升的情况。
 
-任务管理器的“已提升”列不是组成员关系查询，也不能说明目标进程拥有所有特权。进程的实际权限还需要结合令牌和目标对象的访问控制。
+即使真实 Windows 的“已提升”列也只是令牌状态标记，不是组成员关系查询，也不能说明目标进程拥有所有特权；本模拟用 whoami /groups 取得同样的令牌事实。进程的实际权限还需要结合令牌和目标对象的访问控制。
 
 **完成条件：** 能指出哪个进程已提升，并解释为什么同一个账户能同时拥有两种运行状态。
 
@@ -131,7 +131,7 @@ icacls C:\WinLab\integrity.txt
 - `(M)`：修改权限。
 - `/setintegritylevel H`：为文件设置高完整性标签。
 
-预置要求：该文件所在目录允许 Alice 和 Bob 遍历，文件无额外拒绝 ACE，管理员可管理该文件。普通窗口尝试 `type C:\WinLab\integrity.txt`，再尝试 `echo test >> C:\WinLab\integrity.txt`。在默认 No Write Up 策略下，预期读取可以成功，追加写入失败，即使 DACL 已允许修改。提升窗口再次追加应成功。
+预置要求：该文件所在目录允许 labadmin 和 Bob 遍历，文件无额外拒绝 ACE，管理员可管理该文件。普通窗口尝试 `type C:\WinLab\integrity.txt`，再尝试 `echo test >> C:\WinLab\integrity.txt`。在默认 No Write Up 策略下，预期读取可以成功，追加写入失败，即使 DACL 已允许修改。提升窗口再次追加应成功。
 
 这次拒绝的原因与 Task 1 不同。Task 1 的允许 ACE 未被普通令牌满足；本次 DACL 可以允许写入，但完整性检查仍然限制低于目标标签的写入请求。实际访问必须同时满足适用的安全检查。
 
@@ -139,9 +139,9 @@ icacls C:\WinLab\integrity.txt
 
 ## Task 5：同意提示与凭据提示
 
-Alice 的提升通常只需确认同意，因为系统已经有该管理员登录时建立的完整令牌。现在注销 Alice，使用标准用户 Bob 登录，打开普通 CMD，执行 `whoami /user` 和 `whoami /groups`。
+labadmin 的提升通常只需确认同意，因为系统已经有该管理员登录时建立的完整令牌。现在注销 labadmin，使用标准用户 Bob 登录，打开普通 CMD，执行 `whoami /user` 和 `whoami /groups`。
 
-再次选择“以管理员身份运行”。在预设策略下，系统要求提供管理员凭据。先取消提示，确认没有新的提升窗口。再次操作，使用实验提供的 Alice 凭据完成授权。
+再次选择“以管理员身份运行”。在预设策略下，系统要求提供管理员凭据。先取消提示，确认没有新的提升窗口。再次操作，使用实验提供的 labadmin 凭据完成授权。
 
 在新窗口执行：
 
@@ -150,7 +150,7 @@ whoami /user
 whoami /groups
 ```
 
-比较 Bob 原窗口与新窗口的用户 SID。新窗口应以 Alice 身份运行，而不是给 Bob 的原令牌添加管理员权限。回到 Bob 的原窗口，确认其身份没有改变。
+比较 Bob 原窗口与新窗口的用户 SID。新窗口应以 labadmin 身份运行，而不是给 Bob 的原令牌添加管理员权限。回到 Bob 的原窗口，确认其身份没有改变。
 
 这里有两种不同情况：管理员批准使用自己的完整令牌；标准用户提供另一个管理员账户的凭据，以该管理员身份运行程序。企业策略也可能直接拒绝标准用户的提升请求，或要求管理员重新输入凭据，因此不能只根据弹窗样式推断账户类型。
 
@@ -168,7 +168,7 @@ whoami /groups
 
 这不是程序自行给自己添加权限的机制。系统仍根据调用者身份、策略和用户授权决定是否允许启动。
 
-回到 Alice 的普通 PowerShell，执行：
+回到 labadmin 的普通 PowerShell，执行：
 
 ```powershell
 Start-Process -FilePath cmd.exe -Verb RunAs
@@ -210,16 +210,16 @@ Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies
 
 ## Task 8：独立调查——判断当前进程的真实权限
 
-实验环境预置三个命令窗口：Alice 普通窗口、Alice 提升窗口、Bob 普通窗口，标题使用随机编号，不直接透露身份。学员需要自行选择本课工具，判断每个窗口的用户 SID、管理员组状态、完整性级别，以及是否能够写入 Protected 目录。使用不同的临时文件名，避免前一个窗口留下的文件影响判断。
+Task 5 注销后原窗口已消失，本 Task 重新凑齐三个窗口：labadmin 普通窗口、labadmin 提升窗口，再用 runas /user:WS01\bob cmd 打开 Bob 普通窗口（不要注销 labadmin）。学员需要自行选择本课工具，判断每个窗口的用户 SID、管理员组状态、完整性级别。
 
-提交一张证据表：窗口编号、用户 SID、Administrators SID 属性、完整性级别、写入结果、判断理由。再回答：为什么一个账户属于 Administrators 组，却不代表当前进程能够修改受保护文件？为什么 High 完整性也不代表可以访问任意对象？
+把证据表写入 `C:\Users\labadmin\lab06-investigation.txt`：每窗口一行用户 SID、Administrators SID 属性、完整性级别，并回答下面两问。再回答：为什么一个账户属于 Administrators 组，却不代表当前进程能够修改受保护文件？为什么 High 完整性也不代表可以访问任意对象？
 
 红队基础认知：信息收集时，应先区分账户的潜在权限与当前进程已经拥有的权限。发现管理员组成员身份不是已经获得提升的证据；发现某项特权存在也不是该特权已经启用的证据。UAC 本身不应被当作隔离同一管理员账户下恶意代码的可靠安全边界，但这不意味着标准用户能够无条件取得管理员身份。本课不涉及绕过方法。
 
 ## 开发者附录（不进入学员正文）
 
 - 账户数据库、进程令牌、登录会话和文件访问检查必须分离；组数据库成员关系不能代替令牌属性。
-- 为审批模式下的 Alice 建立关联的筛选令牌与完整令牌；保留用户 SID，正确处理 deny-only、特权集合、完整性 SID 与提升类型。Bob 不应凭空获得关联管理员令牌。
+- 为审批模式下的 labadmin 建立关联的筛选令牌与完整令牌；保留用户 SID，正确处理 deny-only、特权集合、完整性 SID 与提升类型。Bob 不应凭空获得关联管理员令牌。
 - 普通进程创建继承适用的安全上下文；Shell 提升请求应经过策略和授权状态机，取消不得创建目标进程。凭据提升使用被验证的管理员身份。
 - 文件访问同时考虑 DACL 和强制标签；Task 4 的允许读取、拒绝写入应来自真实检查，而非命令字符串匹配。
 - 任务管理器、whoami、PowerShell、注册表和安全策略界面读取一致状态；安全桌面可教学模拟，但必须明确区别于真实操作系统隔离。
