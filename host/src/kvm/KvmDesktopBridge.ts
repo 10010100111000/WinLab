@@ -5,6 +5,8 @@ import type { LabServices } from '../engine/world/LabServices';
 import { decodeHttpResponse } from '../engine/protocol/HttpWire';
 import { RegistryEngine } from '../engine/objects/registry/RegistryEngine';
 import * as registryFile from '../engine/objects/registry/RegistryRegFile';
+import { LsaProvider } from '../engine/lsa/LsaProvider';
+import { LsaAuthenticationEngine } from '../engine/lsa/AuthenticationEngine';
 import type { LabCredentialSpec } from '../labs/schema';
 
 export interface DesktopControls {
@@ -140,9 +142,30 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
   const shadow = container.shadowRoot ?? container.attachShadow({ mode: 'open' });
   const report = (error: unknown) => reportError(error instanceof Error ? error.message : String(error));
   const registryEngine = new RegistryEngine(machine);
+  const lsaProvider = new LsaProvider(machine);
+  const lsaAuthentication = new LsaAuthenticationEngine(lsaProvider);
   const app: DesktopApplication = {
     context: {
       registryEngine, registryFile,
+      // The host supplies the authenticated identity and group SIDs from
+      // LSASS; the desktop cannot forge an offline admin token in the cache.
+      lsaCache: {
+        trim: (maximum: number) => lsaProvider.trimCachedDomainLogons(maximum),
+        record: (hint: { principalSid: string; domain: string }, password: string, maximum: number) => {
+          const active = labServices.lsassSessionEngine.getCurrentInteractiveSession(world.id, machine.id);
+          const domain = machine.identity.domain;
+          if (!active || active.logonType !== 'Interactive' ||
+            (active.authPackage !== 'Kerberos' && active.authPackage !== 'Negotiate') ||
+            !Array.isArray(active.tokenSids) || !active.tokenSids.length ||
+            active.principalSid.toUpperCase() !== hint?.principalSid?.toUpperCase() ||
+            !domain || domain.toLowerCase() !== hint?.domain?.toLowerCase())
+            throw Object.assign(new Error('A verified domain logon is required.'), {code:'AuthenticationRequired'});
+          return lsaAuthentication.cacheSuccessfulDomainLogon({
+            accountAuthority:'domain',domain,principalName:active.username,
+            principalSid:active.principalSid,tokenSids:active.tokenSids
+          }, password, maximum);
+        }
+      },
       machine, labId: world.id, capabilities: world.capabilities, registry, credentials,
       client: labServices.clientFor(machine), signal, decodeHttpResponse,
       flush: () => world.persistence.flush(),

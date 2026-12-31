@@ -8,7 +8,6 @@
     s.security = s.security || { policy: { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 } };
     s.security.policy = s.security.policy || { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 };
     if (!Number.isSafeInteger(s.security.policy.cachedLogonsCount)) s.security.policy.cachedLogonsCount = 10;
-    if (!Array.isArray(s.domainLogonCache)) s.domainLogonCache = [];
   });
 
   const ieq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -640,63 +639,33 @@
     return id;
   }
 
-  const CACHE_ITERATIONS = 120000;
   const CACHE_MAX = 50;
-  const cacheState = () => WS.store.machineDomain('domainLogonCache');
-  const bytesToBase64 = bytes => {
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    return btoa(binary);
-  };
-  async function deriveCachedVerifier(password, salt, iterations) {
-    if (!window.crypto || !window.crypto.subtle) throw new Error('Secure credential caching is unavailable in this browser.');
-    const key = await window.crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
-    return new Uint8Array(await window.crypto.subtle.deriveBits({
-      name: 'PBKDF2', hash: 'SHA-256', salt, iterations
-    }, key, 256));
-  }
   function cachedLogonLimit() {
-    // Computer-side Group Policy overrides the local security policy value.
-    // The effective security-template setting is normalized to a number.
+    // Computer-side Group Policy overrides the existing local security policy.
     const managed = WS.gpo && WS.gpo.effective
       ? WS.gpo.effective('computer', 'CachedLogonsCount') : undefined;
     const configured = Number(managed !== undefined ? managed : policy().cachedLogonsCount ?? 10);
     return Number.isFinite(configured) ? Math.max(0, Math.min(CACHE_MAX, Math.trunc(configured))) : 10;
   }
   function enforceCachedLogonLimit(limit = cachedLogonLimit()) {
-    const records = cacheState();
-    if (records.length > limit) {
-      WS.store.setMachineDomain('domainLogonCache', records.slice(0, limit));
-      WS.store.changed('security');
-    }
-    return cacheState();
+    // LSA owns the only cached-verifier store inside HKLM\SECURITY.
+    // The desktop never gets a copy of the verifier or salt.
+    return WS.context.lsaCache.trim(limit);
   }
   async function cacheDomainLogon(identity, password) {
     const count = cachedLogonLimit();
     enforceCachedLogonLimit(count);
-    if (!count || !identity || identity.accountAuthority !== 'domain' || !identity.domain || !identity.principalSid || !password) {
+    if (!count || !identity || identity.accountAuthority !== 'domain' ||
+      !identity.domain || !identity.principalSid || !password) {
       return { ok: true, cached: false };
     }
-    const salt = window.crypto.getRandomValues(new Uint8Array(16));
-    const verifier = await deriveCachedVerifier(password, salt, CACHE_ITERATIONS);
-    const domainDnsName = String(identity.domain).toLowerCase();
-    const principalName = String(identity.principalName || '').toLowerCase();
-    const loginNames = [...new Set([identity.loginName, identity.principalName].filter(Boolean).map(value => String(value).toLowerCase()))];
-    const record = {
-      domainDnsName, principalName, loginNames, principalSid: identity.principalSid,
-      tokenSids: memberDomainTokenSids(Array.isArray(identity.tokenSids) ? identity.tokenSids : [identity.principalSid]).slice(0, 256),
-      salt: bytesToBase64(salt), verifier: bytesToBase64(verifier),
-      iterations: CACHE_ITERATIONS, cachedAt: Date.now(), lastUsed: Date.now()
-    };
-    const records = cacheState().filter(item => !(item.domainDnsName === domainDnsName
-      && (item.principalName === principalName || Array.isArray(item.loginNames) && item.loginNames.some(name => loginNames.includes(name)))));
-    records.unshift(record);
-    WS.store.setMachineDomain('domainLogonCache', records.slice(0, count));
-    WS.store.changed('security');
-    return { ok: true, cached: true };
+    const cached = await WS.context.lsaCache.record({
+      domain: String(identity.domain), principalSid: identity.principalSid
+    }, password, count);
+    return { ok: true, cached };
   }
   async function verifyCachedDomainLogon(username, password, domainDnsName, resumeLogonId) {
-    if (!username || !password || !domainDnsName || !enforceCachedLogonLimit().length) return null;
+    if (!username || !password || !domainDnsName || enforceCachedLogonLimit() === 0) return null;
     const response = await WS.runtime.requestEngine({ engine: 'security', operation: 'lsass.cached-logon',
       arguments: { username, password, ...(resumeLogonId ? { resumeLogonId } : {}) } });
     if (!response.ok) {

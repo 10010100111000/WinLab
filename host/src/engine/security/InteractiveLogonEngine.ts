@@ -197,6 +197,7 @@ export class InteractiveLogonEngine {
       username: resolvedName,
       domain: domainLabel,
       principalSid,
+      tokenSids,
       logonType: 'Interactive',
       authPackage: 'Kerberos',
       logonServer: (tgt.kdcHost || resolvedRealm).toUpperCase(),

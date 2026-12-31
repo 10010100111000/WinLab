@@ -147,6 +147,9 @@ export class RegistryEngine {
     }
   }
   private hiddenValue(hive: string, name: string): boolean {
+    // SECURITY private LSA material is readable only by LsaProvider, never
+    // through ordinary RegistryEngine query/handle/value enumeration APIs.
+    if (hive === 'security') return true;
     return hive === 'sam' && this.hiddenSamValues.has(fold(name));
   }
   setHandle(handle: number, name: string, value: RegistryValue): void {

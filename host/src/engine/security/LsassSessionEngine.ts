@@ -31,6 +31,8 @@ export interface LsassLogonSession {
   username: string;
   domain: string;
   principalSid: string;
+  /** Host-verified enabled group SIDs for reusing the logon identity in LSA. */
+  tokenSids?: string[];
   logonType: LsassLogonType;
   authPackage: LsassAuthPackage;
   logonServer: string;
@@ -81,6 +83,8 @@ export interface RegisterLogonSessionInput {
   username: string;
   domain: string;
   principalSid: string;
+  /** Host-verified enabled group SIDs for reusing the logon identity in LSA. */
+  tokenSids?: string[];
   logonType: LsassLogonType;
   authPackage: LsassAuthPackage;
   logonServer: string;
@@ -215,6 +219,7 @@ export class LsassSessionEngine {
       username: input.username,
       domain: input.domain,
       principalSid: input.principalSid,
+      ...(input.tokenSids ? {tokenSids:[...input.tokenSids]} : {}),
       logonType: input.logonType,
       authPackage: input.authPackage,
       logonServer: input.logonServer,

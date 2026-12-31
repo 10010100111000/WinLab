@@ -420,6 +420,7 @@ export class LabServices {
           username: principalName,
           domain: domainDnsName,
           principalSid,
+          tokenSids,
           logonServer: machine?.identity.computerName || targetMachineId,
           authPackage,
           isAdmin: tokenSids.includes('S-1-5-32-544'),

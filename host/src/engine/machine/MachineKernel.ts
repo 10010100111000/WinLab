@@ -394,8 +394,9 @@ export class MachineKernel {
     this.services.importPersistentState(config.services);
     this.persistentExtensions.clear();
     for (const [key, val] of Object.entries(config.extensions)) {
-      // MachineSamEngine owns local accounts, including persisted credentials.
-      if (key === 'os.local') continue;
+      // Pre-release local SAM and cached-domain-verifier slices have no
+      // compatibility path: only the current SAM/SECURITY hive is authority.
+      if (key === 'os.local' || key === 'os.domainLogonCache') continue;
       const value = structuredClone(val);
       if (key === 'os.settings' && value && typeof value === 'object' && 'adminPassword' in value) {
         delete value.adminPassword;
