@@ -3,6 +3,7 @@ import { WINDOWS_USERS_GROUPS_LAB } from './windows-users-groups';
 import { WINDOWS_SID_LAB } from './windows-sid';
 import { WINDOWS_FILESYSTEM_LAB } from './windows-filesystem';
 import { WINDOWS_ACCESS_LAB } from './windows-access';
+import { WINDOWS_PROCESSES_LAB } from './windows-processes';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -14,7 +15,8 @@ export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_USERS_GROUPS_LAB,
   WINDOWS_SID_LAB,
   WINDOWS_FILESYSTEM_LAB,
-  WINDOWS_ACCESS_LAB
+  WINDOWS_ACCESS_LAB,
+  WINDOWS_PROCESSES_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;

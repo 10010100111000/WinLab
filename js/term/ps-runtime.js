@@ -339,6 +339,28 @@
     convert: { toint32: x => Math.trunc(toNum(x)), tostring: x => toStr(x), toboolean: x => toBool(x), tobase64string: x => btoa(toStr(x)) },
     int: { maxvalue: 2147483647, minvalue: -2147483648 }, int32: { maxvalue: 2147483647, minvalue: -2147483648 }
   };
+  STATICS['io.file'] = {
+    // [System.IO.File]::Open(path, mode, access, share) -> FileStream holding
+    // a real sharing lock in the filesystem model until Dispose().
+    open(path, mode, access, share) {
+      const full = WS.fs.full(toStr(path), this.cwd);
+      const handle = WS.fs.openHandle(full, null, {
+        access: /write/i.test(toStr(access || 'Read')) ? 'write' : 'read',
+        share: toStr(share || 'None'), ownerPid: this.pid || null
+      });
+      let disposed = false;
+      return psobj('System.IO.FileStream', {
+        Name: full, Length: (WS.fs.stat(full) || {}).size || 0,
+        CanRead: !/write/i.test(toStr(access || 'Read')), CanWrite: /write/i.test(toStr(access || 'Read')),
+        CanSeek: true, Position: 0
+      }, { str: 'System.IO.FileStream', methods: {
+        Dispose() { if (!disposed) { disposed = true; WS.fs.closeHandle(handle); } return null; },
+        Close() { if (!disposed) { disposed = true; WS.fs.closeHandle(handle); } return null; }
+      } });
+    },
+    exists: path => !!WS.fs.stat(toStr(path)),
+    readalltext: path => WS.fs.readFile(toStr(path))
+  };
   STATICS['system.math'] = STATICS.math;
 
   function getProp(obj, name) {
@@ -871,7 +893,7 @@
       const k = Object.keys(table).find(x => x === name.toLowerCase());
       if (!k) throw rtError(args ? `Method invocation failed because [${typeNode.name}] does not contain a method named '${name}'.` : `The property '${name}' cannot be found on type [${typeNode.name}].`, { category: 'InvalidOperation', id: args ? 'MethodNotFound' : 'PropertyNotFound' });
       const m = table[k];
-      if (typeof m === 'function') return args ? m(...args) : m();
+      if (typeof m === 'function') return args ? m.call(this, ...args) : m.call(this);
       return m;
     }
 

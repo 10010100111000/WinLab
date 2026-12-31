@@ -464,7 +464,7 @@
     const userCol = p => (p.key === 'idle' || p.key === 'system' || p.key === 'registry' ? 'SYSTEM' : prefs().fullAccountName ? WS.proc.qualifiedUser(p) : p.user);
     function detailsRows() {
       return WS.proc.list().filter(p => !tm.search || p.image.toLowerCase().includes(tm.search) || String(p.pid) === tm.search || (p.description || '').toLowerCase().includes(tm.search))
-        .map(p => { const l = WS.proc.live(p); return { id: String(p.pid), p, name: p.key === 'idle' ? 'System Idle Process' : p.image, pid: p.pid, status: p.status, user: userCol(p), cpu: l.cpu, mem: l.memKB, arch: p.key === 'idle' || p.key === 'system' || p.key === 'registry' ? '' : 'x64', desc: p.description || '' }; });
+        .map(p => { const l = WS.proc.live(p); return { id: String(p.pid), p, name: p.key === 'idle' ? 'System Idle Process' : p.image, pid: p.pid, status: p.status, user: userCol(p), cpu: l.cpu, mem: l.memKB, arch: p.key === 'idle' || p.key === 'system' || p.key === 'registry' ? '' : 'x64', desc: p.description || '', session: p.session, threads: p.threads, handles: p.handles, cmdline: p.protected ? '' : (p.cmdLine || p.path || ''), imagepath: p.protected ? '' : (p.path || '') }; });
     }
     function openDetails() {
       frame('Details');
@@ -473,7 +473,7 @@
           { key: 'pid', label: 'PID', width: 60, align: 'right', type: 'num' }, { key: 'status', label: 'Status', width: 90 }, { key: 'user', label: 'User name', width: 120 },
           { key: 'cpu', label: 'CPU', width: 46, align: 'right', type: 'num', render: r => twoDigit(r.cpu) },
           { key: 'mem', label: 'Memory (active private working set)', width: 120, align: 'right', type: 'num', render: r => Math.round(r.mem).toLocaleString('en-US') + ' K' },
-          { key: 'arch', label: 'Architecture', width: 80 }, { key: 'desc', label: 'Description', width: 260 }],
+          { key: 'arch', label: 'Architecture', width: 80 }, { key: 'session', label: 'Session ID', width: 70, align: 'right', type: 'num' }, { key: 'threads', label: 'Threads', width: 60, align: 'right', type: 'num' }, { key: 'handles', label: 'Handles', width: 60, align: 'right', type: 'num' }, { key: 'cmdline', label: 'Command line', width: 320 }, { key: 'imagepath', label: 'Image path name', width: 280 }, { key: 'desc', label: 'Description', width: 260 }],
         rows: detailsRows, getId: r => r.id, sortKey: 'name', sortDir: 1,
         onSelect: rows => { tm.sel.details = rows[0] ? rows[0].id : null; setCommands(detailCommands()); },
         onContext: (rows, x, y) => { if (rows[0]) WS.ui.contextMenu(x, y, detailMenu(rows[0].p)); },

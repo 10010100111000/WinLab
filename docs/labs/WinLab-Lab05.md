@@ -1,6 +1,6 @@
 # Lab 05：Windows 进程
 
-预计时间：90–120 分钟。前置课程：Lab 01–04。环境：独立 Windows 11 或 Windows Server 2025 桌面体验，Windows PowerShell 5.1，普通账户 Alice、Bob 和独立管理员账户。所有操作仅针对本实验计算机及自行启动的测试进程。
+预计时间：90–120 分钟。前置课程：Lab 01–04。环境：独立工作站 WS01（Windows 11 Pro，工作组），Windows PowerShell 5.1，预置本地管理员 labadmin 与普通账户 alice、bob（密码见实验面板“凭据”）。所有操作仅针对本实验计算机及自行启动的测试进程；Task 9 的三个调查进程由实验环境预先启动，不要终止它们。
 
 打开记事本，再打开一个记事本窗口。磁盘上并没有因此多出一份 notepad.exe，但系统可能启动了新的进程，也可能让已有进程处理新窗口。程序文件、进程和窗口并不是同一种对象。今天我们就从这些看得见的现象开始认识 Windows 的运行环境。
 
@@ -126,7 +126,7 @@ Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ParentProcessId)" |
 
 ## Task 5：进程与运行身份
 
-使用 Alice 登录，打开普通 CMD，执行：
+使用 alice 登录（或 runas 以 alice 身份打开 PowerShell），打开普通 CMD，执行：
 
 ```cmd
 whoami
@@ -140,12 +140,12 @@ whoami /priv
 在管理员准备好的 Bob 账户下启动一个测试 CMD：
 
 ```cmd
-runas /user:%COMPUTERNAME%\Bob "cmd.exe /d /k title WinLab-Bob"
+runas /user:%COMPUTERNAME%\bob "cmd.exe /d /k title WinLab-Bob"
 ```
 
 `/user` 指定运行身份；按提示交互输入 Bob 的实验密码，不要把密码写入命令行。需要 Secondary Logon 服务可用且 Bob 具备相应登录权限。若环境不支持 runas，可切换用户登录后启动测试进程。
 
-在 Bob 窗口中执行 whoami /user，比较 Alice 与 Bob 的 SID。管理员观察窗口中可查询测试进程的账户：
+在 bob 窗口中执行 whoami /user，比较 alice 与 bob 的 SID。WinLab-Bob 窗口保持打开，Task 8 还要用。管理员观察窗口中可查询测试进程的账户：
 
 ```powershell
 $p = Get-CimInstance Win32_Process -Filter 'ProcessId = 5864'
@@ -166,7 +166,7 @@ Get-Process -Name cmd | Select-Object Id, SessionId, ProcessName
 
 会话用于隔离交互环境。服务通常运行于 Session 0，交互登录通常使用非零会话。runas 创建不同身份的进程时可能仍处于原来的交互会话，所以会话 ID 与用户 SID、登录会话 LUID 都不是同一个概念。
 
-使用管理员账户分别打开普通 CMD 和右键「以管理员身份运行」的 CMD，执行 `whoami /groups`。观察 Mandatory Label 对应的 SID：S-1-16-8192 为中完整性，S-1-16-12288 为高完整性。具体结果取决于 UAC 配置和账户类型；本实验预设 UAC 开启且使用普通 Administrators 成员，而不是特殊配置的内置 Administrator。
+以 labadmin 分别打开普通 CMD（Task 1 的 WinLab-B 即是）和提升的 CMD（Start-Process cmd -Verb RunAs，同意 UAC），执行 `whoami /groups`。两个 CMD 都保持打开。观察 Mandatory Label 对应的 SID：S-1-16-8192 为中完整性，S-1-16-12288 为高完整性。具体结果取决于 UAC 配置和账户类型；本实验预设 UAC 开启且使用普通 Administrators 成员，而不是特殊配置的内置 Administrator。
 
 同一个账户可以拥有不同的令牌。用户名相同不代表权限相同。完整性级别也不是管理员组成员关系本身；它是强制完整性控制的一部分。UAC 的详细机制留到 Lab 06。
 
@@ -209,7 +209,7 @@ Stop-Process -Id 5864 -ErrorAction Stop
 
 替换为明确核对过的 Bob 测试 PID。`Stop-Process` 请求终止进程；`-ErrorAction Stop` 将非终止错误提升为终止错误，方便观察失败。只允许操作本实验创建的空闲 CMD，不得选择系统进程。预设普通用户之间没有额外进程终止授权，预期 Alice 可以看到基本信息，但终止 Bob 的进程失败。若实际结果不同，检查目标 PID、运行身份和实验权限配置，不要强行认定输出错误。
 
-随后由 Bob 在自己的会话中输入 `exit` 正常结束测试 CMD。正常退出与外部强制终止不同，后者可能导致未保存的数据丢失。
+先点任务检查确认拒绝结果、bob 进程仍在，再由 bob 在自己的窗口输入 `exit` 正常结束测试 CMD。正常退出与外部强制终止不同，后者可能导致未保存的数据丢失。
 
 进程访问检查可能涉及对象 DACL、调用者令牌、完整性级别以及受保护进程等额外限制。管理员身份也不保证能访问所有进程。SeDebugPrivilege 的作用与限制将在特权课程中单独讲解。
 

@@ -91,7 +91,8 @@
       NotSupported: ['NotImplemented', 'NotSupportedException', 'NotSupported', e.message],
       ReparseLoop: ['InvalidOperation', 'IOException', 'ReparsePointLoop', e.message],
       NotADirectory: ['InvalidArgument', 'ArgumentException', 'NotADirectory', e.message],
-      IsADirectory: ['PermissionDenied', 'UnauthorizedAccessException', unauthorizedId(ctx), `Access to the path '${path}' is denied.`]
+      IsADirectory: ['PermissionDenied', 'UnauthorizedAccessException', unauthorizedId(ctx), `Access to the path '${path}' is denied.`],
+      SharingViolation: ['ReadError', 'IOException', 'GetContentReaderIOError', e.message]
     };
     const [category, exception, id, message] = map[e.code] || ['NotSpecified', 'Exception', 'Error', e.message];
     const rec = { message, category, target: path, targetType: 'String', exception, id: `${o.id || id},${ctx.def.cls}` };
@@ -1703,13 +1704,14 @@
         if (!WS.proc.get(q.pid)) continue;
         // a process the current user doesn't own asks first unless -Force (as Stop-Process does)
         const owned = q.user.toLowerCase() === me.toLowerCase();
-        if (!(await ctx.confirm('Stop-Process', procLabel(q), owned || p.Force ? {} : { impact: 'High', query: `Are you sure you want to perform the Stop-Process operation on the following item: ${q.name}(${q.pid})?` }))) continue;
+        const access = WS.proc.canTerminate ? WS.proc.canTerminate(q, { callerIdentity: ctx.session.identity || null }) : { ok: true };
+        if (access.ok && !(await ctx.confirm('Stop-Process', procLabel(q), owned || p.Force ? {} : { impact: 'High', query: `Are you sure you want to perform the Stop-Process operation on the following item: ${q.name}(${q.pid})?` }))) continue;
         if (q.pid === 0 || q.key === 'system' || q.key === 'registry' || q.protected) {
           ctx.error({ message: `Cannot stop process "${procLabel(q)}" because of the following error: Access is denied`, category: 'CloseError', target: `System.Diagnostics.Process (${q.name})`, targetType: 'Process', exception: 'ProcessCommandException', id: 'CouldNotStopProcess,Microsoft.PowerShell.Commands.StopProcessCommand' });
           continue;
         }
         const obj = p.PassThru ? procObj(q) : null;
-        const r = WS.proc.kill(q.pid, {});
+        const r = WS.proc.kill(q.pid, { callerIdentity: ctx.session.identity || null });
         if (!r.ok) { ctx.error({ message: `Cannot stop process "${procLabel(q)}" because of the following error: ${r.error.replace(/\.$/, '')}`, category: 'CloseError', target: `System.Diagnostics.Process (${q.name})`, targetType: 'Process', exception: 'ProcessCommandException', id: 'CouldNotStopProcess,Microsoft.PowerShell.Commands.StopProcessCommand' }); continue; }
         if (obj) { obj.HasExited = true; ctx.out(obj); }
         if (r.crashed) return;
@@ -1732,6 +1734,8 @@
           ctx.throw({ message: 'This command cannot be run due to the error: The operation was canceled by the user.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'InvalidOperationException,Microsoft.PowerShell.Commands.StartProcessCommand' });
         r.args = { ...(r.args || {}), identity };
       }
+      r.args = { ...(r.args || {}), parentPid: ctx.session.pid || undefined,
+        identity: (r.args && r.args.identity) || ctx.session.identity || undefined };
       const before = new Set(WS.proc.list().map(x => x.pid));
       WS.term.launchResolved(r);
       if (!p.PassThru) return;
@@ -1742,6 +1746,66 @@
   cmdlet({ name: 'Get-HotFix', module: MGMT, params: { Id: { type: 'string[]', pos: 0 } },
     process(ctx, p) {
       for (const x of WS.wu.hotfixes()) if (!p.Id || p.Id.some(i => wild(i, x.kb))) ctx.out(psobj('System.Management.ManagementObject#root\\cimv2\\Win32_QuickFixEngineering', { Source: WS.sys.name, Description: x.kind, HotFixID: x.kb, InstalledBy: x.by, InstalledOn: x.installedOn }));
+    } });
+
+  cmdlet({ name: 'Join-Path', module: MGMT, synopsis: 'Combines a path and a child path into a single path.',
+    params: { Path: { type: 'string', pos: 0, mandatory: true }, ChildPath: { type: 'string[]', pos: 1, mandatory: true } },
+    process(ctx, p) {
+      let out = p.Path.replace(/\\+$/, '');
+      for (const child of p.ChildPath) out += '\\' + String(child).replace(/^\\+/, '');
+      ctx.out(out);
+    } });
+  cmdlet({ name: 'Get-AuthenticodeSignature', module: 'Microsoft.PowerShell.Security', synopsis: 'Gets information about the Authenticode signature for a file.',
+    params: { FilePath: { type: 'string[]', pos: 0, mandatory: true, alias: ['Path', 'LiteralPath'] } },
+    process(ctx, p) {
+      for (const fp of p.FilePath) {
+        const full = WS.fs.full(fp, ctx.session.cwd);
+        const st = WS.fs.stat(fp, ctx.session.cwd);
+        if (!st) { ctx.error({ message: `Cannot find path '${full}' because it does not exist.`, category: 'ObjectNotFound', target: full, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetAuthenticodeSignatureCommand' }); continue; }
+        // Windows system binaries are catalog/embedded-signed by Microsoft;
+        // user-created files carry no signature.
+        const signed = /^C:\\Windows\\/i.test(full) && /\.(exe|dll|sys|ocx|cpl|scr|cat)$/i.test(full);
+        ctx.out(psobj('System.Management.Automation.Signature', {
+          SignerCertificate: signed ? psobj('System.Security.Cryptography.X509Certificates.X509Certificate2',
+            { Subject: 'CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US',
+              Issuer: 'CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation, L=Redmond, S=Washington, C=US' },
+            { str: '[Subject]\n  CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US' }) : null,
+          TimeStamperCertificate: null,
+          Status: signed ? 'Valid' : 'NotSigned',
+          StatusMessage: signed ? 'Signature verified.' : 'The file ' + full + ' is not digitally signed.',
+          Path: full, SignatureType: signed ? 'Catalog' : 'None', IsOSBinary: signed
+        }, { str: full }));
+      }
+    } });
+  view('System.Management.Automation.Signature', { table: { columns: [
+    { label: 'SignerCertificate', value: o => o.SignerCertificate ? o.SignerCertificate.Subject : '' },
+    { label: 'Status', value: 'Status' }, { label: 'Path', value: 'Path' }] } });
+  cmdlet({ name: 'Invoke-CimMethod', module: 'CimCmdlets', synopsis: 'Invokes a method of a CIM class.',
+    params: { InputObject: { type: 'object', pipe: 'value' }, ClassName: { type: 'string' },
+      MethodName: { type: 'string', mandatory: true }, Arguments: { type: 'object' } },
+    process(ctx, p) {
+      const pid = p.InputObject && (p.InputObject.ProcessId ?? p.InputObject.Id);
+      const proc = pid != null ? WS.proc.get(pid) : null;
+      if (!proc) ctx.throw({ message: 'The requested object could not be found.', category: 'ObjectNotFound', exception: 'CimException', id: 'HRESULT 0x80041002,Microsoft.Management.Infrastructure.CimCmdlets.InvokeCimMethodCommand' });
+      const token = proc.token || {};
+      if (/^GetOwner$/i.test(p.MethodName)) {
+        const domain = /^(SYSTEM|LOCAL SERVICE|NETWORK SERVICE)$/i.test(proc.user) ? 'NT AUTHORITY' : WS.sys.name;
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Process#GetOwner',
+          { Domain: domain, User: proc.user, ReturnValue: 0 }));
+        return;
+      }
+      if (/^GetOwnerSid$/i.test(p.MethodName)) {
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Process#GetOwnerSid',
+          { Sid: token.principalSid || null, ReturnValue: token.principalSid ? 0 : 2 }));
+        return;
+      }
+      if (/^Terminate$/i.test(p.MethodName)) {
+        const r = WS.proc.kill(proc.pid, { callerIdentity: ctx.session.identity || null });
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Process#Terminate',
+          { ReturnValue: r.ok ? 0 : 2 }));
+        return;
+      }
+      ctx.throw({ message: `Method "${p.MethodName}" is not supported in the lab simulator.`, category: 'NotImplemented', exception: 'NotSupportedException', id: 'MethodNotSupported,Microsoft.Management.Infrastructure.CimCmdlets.InvokeCimMethodCommand' });
     } });
   /* CIM / WMI classes students commonly query */
   const CIM = {
