@@ -3253,7 +3253,7 @@ MOUNTVOL drive: /S
     const err = msg => { io.writeLine('ERROR: ' + msg); return 1; };
     const fmtTime = iso => {
       if (!iso) return 'N/A';
-      const d = new Date(iso);
+      const d = WS.sys.now(new Date(iso));
       let h = d.getHours(); const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
       return `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()} ${h}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')} ${ap}`;
     };

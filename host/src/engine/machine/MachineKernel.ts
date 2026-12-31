@@ -1,3 +1,4 @@
+import { MachineClock } from './MachineClock';
 import { MachineEventBus, type MachinePowerState } from './MachineEventBus';
 import {
   MachineNetworkStack,
@@ -99,6 +100,8 @@ export class MachineKernel {
   private readonly persistentExtensions = new Map<string, unknown>();
 
   // Volatile RAM state (wiped on shutdown)
+  readonly clock = new MachineClock();
+  private readonly pendingRequests = new Set<Promise<unknown>>();
   private bootCount = 0;
   private currentPowerState: MachinePowerState = 'stopped';
   private readonly volatileState = new Map<string, unknown>();
@@ -170,6 +173,17 @@ export class MachineKernel {
 
   // --- Power Lifecycle ---
 
+  // Stop accepting requests before draining this boot's in-flight operations.
+  async runGuestRequest<T>(bootId: number, action: () => Promise<T>): Promise<T> {
+    if (this.powerState !== 'running' || this.bootId !== bootId) {
+      throw Object.assign(new Error('Machine runtime is no longer active.'), { code: 'RuntimeNotReady' });
+    }
+    const pending = Promise.resolve().then(action);
+    this.pendingRequests.add(pending);
+    try { return await pending; }
+    finally { this.pendingRequests.delete(pending); }
+  }
+
   async boot(): Promise<void> {
     if (this.currentPowerState === 'running') return;
     if (this.currentPowerState === 'booting' || this.currentPowerState === 'stopping') {
@@ -199,6 +213,7 @@ export class MachineKernel {
 
   private async stopServices(): Promise<void> {
     try {
+      await Promise.allSettled(this.pendingRequests);
       await this.services.stopAllServices();
     } finally {
       this.ports.clear();

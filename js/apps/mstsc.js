@@ -10,7 +10,6 @@
   const ICON = WS.icons.monitor || WS.icons.gear;
 
   function launch() {
-    if (WS.sec.ensureLogonTypesLab) WS.sec.ensureLogonTypesLab();
     const win = WS.wm.create({ app: 'mstsc',
       title: 'Remote Desktop Connection', icon: ICON, width: 560, height: 520 });
     const computer = h('input', { value: 'WS01', style: { padding: '6px', width: '260px' } });

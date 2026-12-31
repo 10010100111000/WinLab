@@ -154,351 +154,16 @@ loopback                 127
   /** Folders that cannot be deleted or renamed (Access is denied). */
   const PROTECTED = ['c:\\windows', 'c:\\program files', 'c:\\program files (x86)', 'c:\\users', 'c:\\programdata', 'c:\\users\\administrator', 'c:\\recovery', 'c:\\system volume information', 'c:\\$recycle.bin'];
 
-  /** Lab 03 (windows-filesystem) seed: C:\WinLab\Filesystem plus the Task 10 review fixture (ordinary text,
-   *  a double-extension file, a hidden file, a file with a named stream, a hard-link pair). The host preset
-   *  cannot merge into os.fs at provision time — the default tree only exists here, created lazily by this
-   *  initializer — so seeding is gated on the lab id and runs exactly when a fresh machine's fs state is
-   *  first created; a lab reset re-provisions the machine, so the fixture is restored. The checker
-   *  (host/src/engine/validation/FilesystemLabCheck.ts) verifies this fixture; keep the two in sync.
-   *  File names are deliberately not disclosed in the lesson text. */
-  function seedFilesystemLab(root, files) {
-    const stamp = node => { node.created = '2026-01-15T09:00:00.000Z'; node.modified = '2026-01-15T09:00:00.000Z'; return node; };
-    const summary = stamp(F('summary.txt', 'quarterly summary\r\n'));
-    summary.streams = { origin: { name: 'origin', content: 'seeded training data\r\n' } };
-    const ledgerId = 'lab03-review-ledger';
-    files[ledgerId] = stamp({ type: 'file', content: 'ledger entry\r\n', attrs: 'A', links: 2 });
-    const review = D('review',
-      stamp(F('readme.txt', 'Review folder readme.\r\n')),
-      stamp(F('statement.pdf.txt', 'plain text statement\r\n')),
-      stamp(F('internal-notes.txt', 'internal review notes\r\n', 'H')),
-      summary,
-      { type: 'file', name: 'ledger.txt', fileId: ledgerId },
-      { type: 'file', name: 'ledger-copy.txt', fileId: ledgerId });
-    root.children.winlab = D('WinLab', D('Filesystem', review));
-  }
-
-  /** Lab 04 (windows-access) seed: C:\WinLab\Research (protected DACL,
-   *  owner Administrators, SYSTEM/Administrators Full control, Users
-   *  Read & execute inherited by note.txt) and the Task 9 review
-   *  fixture C:\WinLab\Review. Only well-known SIDs are known at fs
-   *  creation; Bob's ACEs on the review files are added by
-   *  ensureLabFixtures() once the SAM projection resolves his real
-   *  SID. The checker (host AccessLabCheck) verifies this fixture. */
-  const ace = (sid, rights, oi, ci, inherited) =>
-    ({ sid, type: 'allow', rights, oi: !!oi, ci: !!ci, inherited: !!inherited });
-  const ADMIN_SID = 'S-1-5-32-544', SYSTEM_SID = 'S-1-5-18', USERS_SID = 'S-1-5-32-545';
-  function seedAccessLab(root) {
-    const note = F('note.txt', 'Research draft\r\n');
-    note.security = { owner: ADMIN_SID, protected: false, aces: [
-      ace(ADMIN_SID, 'F', false, false, true), ace(SYSTEM_SID, 'F', false, false, true),
-      ace(USERS_SID, 'RX', false, false, true)] };
-    const research = D('Research', note);
-    research.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', true, true)] };
-    const reviewFile = (name, content) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')] };
-      return f;
-    };
-    const old = F('old.txt', 'archived review content\r\n');
-    old.security = { owner: ADMIN_SID, protected: false, aces: [
-      ace(ADMIN_SID, 'F', false, false, true), ace(SYSTEM_SID, 'F', false, false, true)] };
-    const archive = D('archive', old);
-    archive.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
-    const review = D('Review',
-      reviewFile('public.txt', 'public review content\r\n'),
-      reviewFile('draft.txt', 'draft review content\r\n'),
-      archive);
-    // Bob may list/traverse Review itself; his file ACEs are explicit
-    // on public.txt (Read) and draft.txt (Modify), added after SAM
-    // refresh. The Review ACE does not inherit to files (oi/ci false).
-    review.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
-    const winlab = D('WinLab', research, review);
-    winlab.security = { owner: ADMIN_SID, protected: false, aces: [
-      ace(ADMIN_SID, 'F', true, true, true), ace(SYSTEM_SID, 'F', true, true, true),
-      ace(USERS_SID, 'RX', true, true, true)] };
-    root.children.winlab = winlab;
-  }
-
-  /** Lab 06 (windows-uac) seed: C:\\WinLab\\Protected (SYSTEM and
-   *  Administrators Full control, Users Read & execute, protected DACL)
-   *  so a filtered admin token reads but cannot write, the elevated
-   *  token writes. C:\\WinLab itself lets Users traverse/modify so
-   *  Task 4 can create integrity.txt there. */
-  function seedUacLab(root) {
-    const prot = D('Protected');
-    prot.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', true, true)] };
-    const winlab = D('WinLab', prot);
-    winlab.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'M', false, false)] };
-    root.children.winlab = winlab;
-  }
-  /** Lab 07 (windows-services) seed: C:\\WinLab\\Service with the two
-   * teaching service binaries. Administrators/SYSTEM Full, Users
-   * Read & execute, protected DACL: Alice can read/execute the
-   * program file but cannot modify it or its directory. */
-  function seedServicesLab(root) {
-    const exe = name => {
-      const f = F(name, 'MZ WinLab teaching service binary\r\n');
-      f.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'RX')] };
-      return f;
-    };
-    const dir = D('Service', exe('WinLabDemo.exe'), exe('WinLabReport.exe'));
-    dir.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', true, true)] };
-    const winlab = D('WinLab', dir);
-    winlab.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', true, true)] };
-    root.children.winlab = winlab;
-  }
-  /** Lab 10 (windows-environment) seed: C:\\WinLab-Env teaching tree.
-   *  Tools/Audit scripts are real .cmd files read by the batch engine;
-   *  Users Modify on the teaching directories (alice can modify),
-   *  System32 keeps its protected default DACL. */
-  function seedEnvironmentLab(root) {
-    const script = (name, label) => {
-      const f = F(name, '@echo off\r\necho Report source: ' + label + '\r\n');
-      f.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'M')] };
-      return f;
-    };
-    const check = label => {
-      const f = F('winlab-check.cmd', '@echo off\r\necho Check source: ' + label + '\r\n');
-      f.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'M')] };
-      return f;
-    };
-    const dir = (name, ...children) => {
-      const d = D(name, ...children);
-      d.security = { owner: ADMIN_SID, protected: true, aces: [
-        ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-        ace(USERS_SID, 'M', true, true)] };
-      return d;
-    };
-    const envDir = dir('WinLab-Env',
-      dir('Work'), dir('ToolsA', script('winlab-report.cmd', 'ToolsA')),
-      dir('ToolsB', script('winlab-report.cmd', 'ToolsB')),
-      dir('Report Files'),
-      dir('AuditA', check('AuditA')), dir('AuditB', check('AuditB')));
-    root.children['winlab-env'] = envDir;
-  }
-
-  /** Lab 13 (windows-token) seed: C:\\WinLab-Token\\report.txt readable
-   *  only via SYSTEM/Administrators until the learner grants
-   *  WinLabReaders RX (Task 3); client-report.txt adds bob's ACE in
-   *  ensureLabFixtures (impersonation demo, Task 7). No Users ACE:
-   *  a filtered admin token (Administrators deny-only) cannot read. */
-  function seedTokenLab(root) {
-    const mk = (name, prot) => {
-      const f = F(name, 'Training report\r\n');
-      f.security = { owner: ADMIN_SID, protected: prot, aces: [
-        ace(ADMIN_SID, 'F', false, false, !prot), ace(SYSTEM_SID, 'F', false, false, !prot)] };
-      return f;
-    };
-    const dir = D('WinLab-Token', mk('report.txt', false), mk('client-report.txt', true));
-    dir.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)] };
-    root.children['winlab-token'] = dir;
-  }
-  /** Lab 14 (windows-privileges) seed: C:\WinLab-Privileges teaching
-   *  tree. readme.txt is Users-readable (DACL grant, no privilege
-   *  needed); Traverse grants Users nothing (no list, no traverse) but
-   *  Known\note.txt grants Users R, so a known path is reachable only
-   *  via the enabled SeChangeNotifyPrivilege traverse bypass;
-   *  BackupDemo/RestoreDemo are SYSTEM/Administrators-only, readable
-   *  or writable by bob only through backup/restore intent with the
-   *  privilege enabled. */
-  function seedPrivilegeLab(root) {
-    const file = (name, content, aces) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, protected: true, aces };
-      return f;
-    };
-    const adminOnly = [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')];
-    const known = D('Known', file('note.txt', 'Known-path note.\r\n',
-      [...adminOnly, ace(USERS_SID, 'R')]));
-    known.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
-    const traverse = D('Traverse', known);
-    traverse.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true)] };
-    const dir = D('WinLab-Privileges',
-      file('readme.txt', 'Privileges teaching directory.\r\n',
-        [...adminOnly, ace(USERS_SID, 'RX')]),
-      traverse,
-      file('BackupDemo.txt', 'Backup demo document.\r\n', adminOnly.slice()),
-      file('RestoreDemo.txt', 'Restore demo document.\r\n', adminOnly.slice()));
-    dir.security = { owner: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)] };
-    root.children['winlab-privileges'] = dir;
-  }
-
-  /** Lab 15 (windows-security-descriptor) seed: C:\WinLab-SD teaching
-   *  files. report/audit share one DACL (SYSTEM/Administrators F,
-   *  WinLabReaders R added in ensureLabFixtures once SAM resolves);
-   *  audit adds a success-read SACL ACE for WinLabReaders; private has
-   *  no ordinary-user grant; owner-test is owned by alice (ensure)
-   *  with no alice data grant; inherit-test inherits the parent DACL
-   *  unprotected so Task 8 can convert inherited ACEs to explicit. */
-  function seedSdLab(root) {
-    const file = (name, content, prot, extra) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: prot,
-        aces: [ace(ADMIN_SID, 'F', false, false, !prot), ace(SYSTEM_SID, 'F', false, false, !prot)],
-        saclProtected: false, sacl: [] };
-      if (extra) extra(f);
-      return f;
-    };
-    const dir = D('WinLab-SD',
-      file('report.txt', 'Security descriptor report.\r\n', true),
-      file('private.txt', 'Private document.\r\n', true),
-      file('audit.txt', 'Audited document.\r\n', true),
-      file('owner-test.txt', 'Owner test document.\r\n', true),
-      file('inherit-test.txt', 'Inheritance test document.\r\n', false));
-    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)], saclProtected: false, sacl: [] };
-    root.children['winlab-sd'] = dir;
-  }
-  /** Lab 16 (windows-dacl) seed: C:\\WinLab-DACL teaching files.
-   *  report grants WinLabReaders R (ensure, once SAM resolves);
-   *  narrow grants alice FILE_READ_DATA only (special RD, ensure);
-   *  edit starts SYSTEM/Administrators only; handle grants alice R
-   *  (ensure) for the open-handle experiment; review denies bob
-   *  write-data, allows WinLabReaders R and bob R (ensure, canonical
-   *  deny first). Parent lets Users traverse, not modify. */
-  function seedDaclLab(root) {
-    const file = (name, content) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true,
-        aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')], saclProtected: false, sacl: [] };
-      return f;
-    };
-    const dir = D('WinLab-DACL',
-      file('report.txt', 'Quarterly training report\r\n'),
-      file('narrow.txt', 'Narrow grant document.\r\n'),
-      file('edit.txt', 'Editable DACL document.\r\n'),
-      file('handle.txt', 'Handle document.\r\n'),
-      file('review.txt', 'Review document.\r\n'));
-    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)], saclProtected: false, sacl: [] };
-    root.children['winlab-dacl'] = dir;
-  }
-  /** Lab 17 (windows-sacl) seed: C:\WinLab-Audit teaching files.
-   *  report/quiet/practice share one DACL (alice read-only, bob read+
-   *  write, completed in ensureLabFixtures once SAM resolves);
-   *  practice carries preset audit ACEs, report starts with none (the
-   *  learner adds them), quiet never gets one. Parent lets Users
-   *  traverse/read attributes, not delete children. */
-  function seedSaclLab(root) {
-    const file = (name, content) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true,
-        aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')], saclProtected: true, sacl: [] };
-      return f;
-    };
-    const dir = D('WinLab-Audit',
-      file('report.txt', 'Quarterly report\r\n'),
-      file('quiet.txt', 'Quiet document.\r\n'),
-      file('practice.txt', 'Practice report.\r\n'));
-    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)], saclProtected: true, sacl: [] };
-    root.children['winlab-audit'] = dir;
-  }
-  /** Lab 18 (windows-inheritance) seed skeleton: C:\WinLab-Inherit
-   *  tree (Department/Flags/Source/Destination/DropBox/AuditDemo/
-   *  AuditParent/CaseStudy). Only well-known SIDs exist at fs
-   *  creation; ensureLabFixtures() writes the real descriptors once
-   *  SAM resolves WinLabReaders/WinLabEditors/alice/bob, then runs
-   *  the real propagation engine so inherited ACEs are computed,
-   *  never hand-written. D:\Destination is seeded there too. */
-  function seedInheritLab(root) {
-    const flagsCase = name => D(name, F('direct.txt', name + ' direct.\r\n'),
-      D('Sub', F('deep.txt', name + ' deep.\r\n'), D('Deep')));
-    const dir = D('WinLab-Inherit',
-      D('Department',
-        D('Reports', F('january.txt', 'January report.\r\n')),
-        D('Private', F('budget.txt', 'Budget.\r\n')),
-        D('PrivateConvert', F('test.txt', 'Convert test.\r\n')),
-        D('PrivateRemove', F('test.txt', 'Remove test.\r\n'))),
-      D('Flags', flagsCase('Both'), flagsCase('FolderOnly'), flagsCase('FileOnly'),
-        flagsCase('ChildrenOnly'), flagsCase('OneLevel')),
-      D('Source', F('sample-copy.txt', 'Sample content.\r\n'),
-        F('sample-move.txt', 'Sample content.\r\n'), F('sample-cross.txt', 'Sample content.\r\n')),
-      D('Destination'),
-      D('DropBox'),
-      D('AuditDemo'),
-      D('AuditParent', D('DaclChild', F('note.txt', 'Dacl child.\r\n')),
-        D('SaclChild', F('note.txt', 'Sacl child.\r\n'))),
-      D('CaseStudy',
-        D('Current', F('report.txt', 'Current report.\r\n')),
-        D('Legacy', F('report.txt', 'Legacy report.\r\n')),
-        D('Restricted', F('report.txt', 'Restricted report.\r\n')),
-        D('Drop', F('report.txt', 'Drop report.\r\n'))));
-    root.children['winlab-inherit'] = dir;
-  }
-  /** Lab 19 (windows-mic) seed: C:\WinLab-MIC teaching files. Every
-   *  file shares one DACL shape (SYSTEM/Administrators F, alice
-   *  Modify completed in ensureLabFixtures once SAM resolves;
-   *  denied-low/report-b give alice Read only) and differs only in
-   *  its mandatory label: low/medium/high NW, private High NW+NR,
-   *  unlabeled has no explicit label (effective Medium). report-a
-   *  is High (MIC blocks alice's append), report-b Low read-only
-   *  (DACL blocks), report-c Medium Modify (both allow). */
-  function seedMicLab(root) {
-    const file = (name, content, integrity, policy) => {
-      const f = F(name, content);
-      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true,
-        aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')],
-        saclProtected: true, sacl: [] };
-      if (integrity) { f.security.integrity = integrity; f.security.integrityPolicy = policy; }
-      return f;
-    };
-    const dir = D('WinLab-MIC',
-      file('low.txt', 'Low report\r\n', 'Low', 1),
-      file('medium.txt', 'Medium report\r\n', 'Medium', 1),
-      file('high.txt', 'High report\r\n', 'High', 1),
-      file('private.txt', 'Private report\r\n', 'High', 3),
-      file('unlabeled.txt', 'Default report\r\n', null, null),
-      file('denied-low.txt', 'Read-only low report\r\n', 'Low', 1),
-      file('report-a.txt', 'Report A\r\n', 'High', 1),
-      file('report-b.txt', 'Report B\r\n', 'Low', 1),
-      file('report-c.txt', 'Report C\r\n', 'Medium', 1));
-    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
-      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
-      ace(USERS_SID, 'RX', false, false)],
-      saclProtected: true, sacl: [], integrity: 'Medium', integrityPolicy: 1 };
-    root.children['winlab-mic'] = dir;
-  }
+  const ADMIN_SID = 'S-1-5-32-544', USERS_SID = 'S-1-5-32-545';
+  const changed = () => WS.store.changed('fs');
+  const fixtures = WS.createFilesystemFixtures({
+    D, F, changed, propagateInheritance,
+    publishSdLab, publishDaclLab, publishSaclLab, publishInheritLab, publishMicLab
+  });
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
-    if (WS.context && WS.context.labId === 'windows-filesystem') seedFilesystemLab(c, files);
-    if (WS.context && WS.context.labId === 'windows-access') seedAccessLab(c);
-    if (WS.context && WS.context.labId === 'windows-uac') seedUacLab(c);
-    if (WS.context && WS.context.labId === 'windows-services') seedServicesLab(c);
-    if (WS.context && WS.context.labId === 'windows-environment') seedEnvironmentLab(c);
-    if (WS.context && WS.context.labId === 'windows-token') seedTokenLab(c);
-    if (WS.context && WS.context.labId === 'windows-privileges') seedPrivilegeLab(c);
-    if (WS.context && WS.context.labId === 'windows-security-descriptor') seedSdLab(c);
-    if (WS.context && WS.context.labId === 'windows-dacl') seedDaclLab(c);
-    if (WS.context && WS.context.labId === 'windows-sacl') seedSaclLab(c);
-    if (WS.context && WS.context.labId === 'windows-inheritance') seedInheritLab(c);
-    if (WS.context && WS.context.labId === 'windows-mic') seedMicLab(c);
+    fixtures.seed(c, files);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -644,9 +309,8 @@ loopback                 127
     if (!name || INVALID.test(name) || RESERVED.test(name) || /^\.+$/.test(name)) throw new FsError('InvalidName', 'The filename, directory name, or volume label syntax is incorrect.', name);
   }
   const isProtected = (p) => PROTECTED.includes(fmt(p).toLowerCase());
-  const touch = node => { node.modified = new Date().toISOString(); };
+  const touch = node => { node.modified = WS.sys.instant().toISOString(); };
   const notFound = (p, file) => new FsError(file ? 'NotFound' : 'PathNotFound', `Cannot find path '${fmt(p)}' because it does not exist.`, fmt(p));
-  const changed = () => WS.store.changed('fs');
 
   const byteLen = text => new Blob([text == null ? '' : text]).size;
   /** Default-stream length only: alternate streams never count towards Length. A junction contributes 0 (its
@@ -984,7 +648,7 @@ loopback                 127
     if (!WS.context || WS.context.labId !== 'windows-security-descriptor') return;
     const id = currentIdentity() || {};
     const token = id.uac && id.uac.currentToken;
-    sdAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    sdAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       tokenSids: (token && token.tokenSids) || id.tokenSids || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
@@ -1289,7 +953,7 @@ loopback                 127
     if (!WS.context || WS.context.labId !== 'windows-dacl') return;
     const id = currentIdentity() || {};
     const token = id.uac && id.uac.currentToken;
-    daclAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    daclAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       tokenSids: (token && token.tokenSids) || id.tokenSids || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
@@ -1342,7 +1006,7 @@ loopback                 127
     if (!WS.context || WS.context.labId !== 'windows-sacl') return;
     const id = currentIdentity() || {};
     const token = id.uac && id.uac.currentToken;
-    saclAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    saclAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       isElevated: !!(token && token.isElevated),
       policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null,
@@ -1455,7 +1119,7 @@ loopback                 127
     if (!WS.context || WS.context.labId !== 'windows-inheritance') return;
     const id = currentIdentity() || {};
     const token = id.uac && id.uac.currentToken;
-    inheritAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    inheritAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       isElevated: !!(token && token.isElevated),
       policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null,
@@ -1529,7 +1193,7 @@ loopback                 127
     if (!WS.context || WS.context.labId !== 'windows-mic') return;
     const id = currentIdentity() || {};
     const token = id.uac && id.uac.currentToken;
-    micAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+    micAudit.push({ action, detail: detail || null, ok: !!ok, at: WS.sys.instant().toISOString(),
       principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
       tokenSids: (token && token.tokenSids) || id.tokenSids || [],
       denyOnlySids: (token && token.denyOnlySids) || [],
@@ -1786,7 +1450,7 @@ loopback                 127
       if (!next) {
         checkName(seg);
         requireAccess(node, 'write', { drive: p.drive, parts: p.parts.slice(0, i) });
-        next = node.children[seg.toLowerCase()] = { type: 'dir', name: seg, children: {}, created: new Date().toISOString(),
+        next = node.children[seg.toLowerCase()] = { type: 'dir', name: seg, children: {}, created: WS.sys.instant().toISOString(),
           security: inheritSecurity(node, true) };
         touch(node); created = true;
       } else if (next.type !== 'dir') throw new FsError('Exists', `An item with the specified name ${fmt({ drive: p.drive, parts: p.parts.slice(0, i + 1) })} already exists.`, fmt(p));
@@ -1916,7 +1580,7 @@ loopback                 127
       if (!s) throw new FsError('StreamNotFound', `Could not find stream '${sn.name}' of file '${fmt(w.p)}'.`, fmt(w.p));
       text = s.content;
     } else text = w.node.content != null ? w.node.content : '';
-    w.node.accessed = new Date().toISOString(); // last-access time; not a persisted change on its own
+    w.node.accessed = WS.sys.instant().toISOString(); // last-access time; not a persisted change on its own
     sdAccessHook(fmt(w.p), 'read', true);
     daclAccessHook(fmt(w.p), 'read', true);
     saclAccessHook(fmt(w.p), 'read', true, w.node);
@@ -1974,7 +1638,7 @@ loopback                 127
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
     if (!sn.named && w.node.content == null && w.node.size) {
       requireAccess(w.node, 'read', w.p);
-      w.node.accessed = new Date().toISOString();
+      w.node.accessed = WS.sys.instant().toISOString();
       return seededBytes(w.entry && w.entry.fileId ? { ...w.node, name: w.entry.name } : w.node);
     }
     return new TextEncoder().encode(readFile(path, cwd, opts));
@@ -2001,7 +1665,7 @@ loopback                 127
       const name = w.p.parts[w.p.parts.length - 1];
       checkName(name);
       requireAccess(w.parent, 'write', { drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
-      node = w.parent.children[name.toLowerCase()] = { type: 'file', name, content: '', attrs: 'A', created: new Date().toISOString(),
+      node = w.parent.children[name.toLowerCase()] = { type: 'file', name, content: '', attrs: 'A', created: WS.sys.instant().toISOString(),
         security: inheritSecurity(w.parent, false) };
       touch(w.parent);
     }
@@ -2066,7 +1730,7 @@ loopback                 127
     const entry = w.entry || w.node; // a junction/hard link recycles as its own name; the target/record stays
     if (!w.p.parts.length || isProtected(w.p) || /S/.test((entry.junction ? entry.attrs : w.node.attrs) || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     const origin = fmt({ drive: w.p.drive, parts: w.p.parts.slice(0, -1) });
-    const item = { id: U.guid(), name: entry.name, origin, type: entry.type, size: entry.junction ? 0 : sizeOf(w.node), deleted: new Date().toISOString(), node: entry };
+    const item = { id: U.guid(), name: entry.name, origin, type: entry.type, size: entry.junction ? 0 : sizeOf(w.node), deleted: WS.sys.instant().toISOString(), node: entry };
     bin().push(item);
     delete w.parent.children[w.p.parts[w.p.parts.length - 1].toLowerCase()];
     touch(w.parent);
@@ -2162,7 +1826,7 @@ loopback                 127
       placed.name = name;
       delete placed.mount;
       if (opts.shallow && placed.children) placed.children = {};
-      if (!move) placed.created = new Date().toISOString();
+      if (!move) placed.created = WS.sys.instant().toISOString();
       // A copy (and a cross-volume move, which is copy+delete) is a
       // new object: it inherits the destination parent's inheritable
       // ACEs and is owned by the creator, it does not clone the
@@ -2241,7 +1905,7 @@ loopback                 127
     if (t.node.type !== 'dir') throw new FsError('NotADirectory', `The target '${fmt(t.p)}' is not a directory.`, fmt(t.p));
     const { parent, name } = linkParent(linkPath, cwd);
     parent.children[name.toLowerCase()] = { type: 'dir', name, junction: full(targetPath, cwd),
-      created: new Date().toISOString(), modified: new Date().toISOString(), security: inheritSecurity(parent, true) };
+      created: WS.sys.instant().toISOString(), modified: WS.sys.instant().toISOString(), security: inheritSecurity(parent, true) };
     touch(parent);
     changed();
     return stat(linkPath, cwd);
@@ -2270,251 +1934,8 @@ loopback                 127
     return 'C:\\Users\\' + users.children[key].name;
   }
 
-  /** Lab fixtures that need real SAM SIDs, completed after the SAM
-   *  projection loads (js/main.js). Idempotent: Bob's review ACEs are
-   *  seeded once, marked on the Review node; later DACL edits by the
-   *  learner are never overwritten. A save from before the fixture
-   *  existed gets the whole tree seeded here. */
-  function ensureLabFixtures() {
-    if (WS.context && WS.context.labId === 'windows-privileges') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (rootNode && !rootNode.children['winlab-privileges']) {
-        seedPrivilegeLab(rootNode); changed();
-      }
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-token') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-token']) { seedTokenLab(rootNode); changed(); }
-      const client = rootNode.children['winlab-token'].children['client-report.txt'];
-      if (!client || client.labSeeded) return;
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      if (!bob) return;
-      client.security.aces.push(ace(bob.sid, 'R'));
-      client.labSeeded = true;
-      changed();
-      return;
-    }
-
-    if (WS.context && WS.context.labId === 'windows-security-descriptor') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-sd']) { seedSdLab(rootNode); changed(); }
-      const dir = rootNode.children['winlab-sd'];
-      // Lab 15 fixture policy: File System success auditing on.
-      try {
-        if (WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 1);
-      } catch (e) {}
-      if (dir.labSeeded) { publishSdLab(); return; }
-      const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
-      if (!readers || !alice || !labadmin) return;
-      for (const name of ['report.txt', 'audit.txt']) {
-        const f = dir.children[name];
-        f.security.owner = labadmin.sid;
-        f.security.aces.push(ace(readers.sid, 'R'));
-      }
-      dir.children['audit.txt'].security.sacl = [
-        { sid: readers.sid, type: 'success', rights: 'R', oi: false, ci: false, inherited: false }];
-      dir.children['owner-test.txt'].security.owner = alice.sid;
-      // inherit-test inherits parent ACEs; add readers inherit-only on
-      // the parent so the child carries an inherited readers R ACE.
-      dir.security.aces.push({ sid: readers.sid, type: 'allow', rights: 'R',
-        oi: true, ci: false, io: true, inherited: false });
-      const inherit = dir.children['inherit-test.txt'];
-      inherit.security.owner = labadmin.sid;
-      inherit.security.aces = [
-        ace(ADMIN_SID, 'F', false, false, true), ace(SYSTEM_SID, 'F', false, false, true),
-        ace(readers.sid, 'R', false, false, true)];
-      try {
-        const ev = WS.store.machineDomain('events');
-        ev.auditPolicy = { ...(ev.auditPolicy || {}), AuditObjectAccess: 1 };
-      } catch (e) {}
-      dir.labSeeded = true;
-      changed(); publishSdLab();
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-dacl') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-dacl']) { seedDaclLab(rootNode); changed(); }
-      const dir = rootNode.children['winlab-dacl'];
-      if (dir.labSeeded) { publishDaclLab(); return; }
-      const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      if (!readers || !alice || !bob) return;
-      dir.children['report.txt'].security.aces.push(ace(readers.sid, 'R'));
-      dir.children['narrow.txt'].security.aces.push(ace(alice.sid, 'RD'));
-      dir.children['handle.txt'].security.aces.push(ace(alice.sid, 'R'));
-      const review = dir.children['review.txt'];
-      review.security.aces = [
-        { sid: bob.sid, type: 'deny', rights: 'WD', oi: false, ci: false, inherited: false },
-        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'),
-        ace(readers.sid, 'R'), ace(bob.sid, 'R')];
-      dir.labSeeded = true;
-      changed(); publishDaclLab();
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-sacl') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-audit']) { seedSaclLab(rootNode); changed(); }
-      const dir = rootNode.children['winlab-audit'];
-      if (dir.labSeeded) { publishSaclLab(); return; }
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
-      if (!alice || !bob || !labadmin) return;
-      for (const name of ['report.txt', 'quiet.txt', 'practice.txt']) {
-        const f = dir.children[name];
-        f.security.owner = labadmin.sid;
-        // alice: ReadData only (no ReadAttributes ACE yet — Task 8 adds
-        // it); bob: read + write/append data.
-        f.security.aces.push({ sid: alice.sid, type: 'allow', rights: 'RD,RC',
-          oi: false, ci: false, inherited: false });
-        f.security.aces.push({ sid: bob.sid, type: 'allow', rights: 'RD,WD,AD,RC',
-          oi: false, ci: false, inherited: false });
-      }
-      // practice.txt preset audit rules for the Task 9 investigation.
-      dir.children['practice.txt'].security.sacl = [
-        { sid: alice.sid, type: 'success', rights: 'RD', oi: false, ci: false, inherited: false },
-        { sid: alice.sid, type: 'failure', rights: 'WD,AD', oi: false, ci: false, inherited: false },
-        { sid: bob.sid, type: 'success', rights: 'WD,AD', oi: false, ci: false, inherited: false }];
-      // Initial effective policy: File System success+failure OFF.
-      try {
-        if (WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 0);
-      } catch (e) {}
-      dir.labSeeded = true;
-      changed(); publishSaclLab();
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-inheritance') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-inherit']) { seedInheritLab(rootNode); changed(); }
-      const base = rootNode.children['winlab-inherit'];
-      if (base.labSeeded) { publishInheritLab(); return; }
-      const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
-      const editors = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabeditors');
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
-      if (!readers || !editors || !alice || !bob || !labadmin) return;
-      const A = (sid, rights, oi, ci, io, np) => ({ sid, type: 'allow', rights,
-        oi: !!oi, ci: !!ci, io: !!io, np: !!np, inherited: false });
-      const mgmt = () => [A(ADMIN_SID, 'F', true, true), A(SYSTEM_SID, 'F', true, true)];
-      const sec = (aces, prot, sacl, saclProt) => ({ owner: labadmin.sid, group: ADMIN_SID,
-        protected: !!prot, aces, saclProtected: !!saclProt, sacl: sacl || [] });
-      const auditAce = (sid, rights, oi, ci) => ({ sid, type: 'success', rights,
-        oi: !!oi, ci: !!ci, io: false, np: false, inherited: false });
-      // Root: traverse for ordinary users, no data grant below root.
-      base.security = sec([...mgmt(), A(USERS_SID, 'RX')], true);
-      const dept = base.children.department;
-      dept.security = sec([...mgmt(), A(readers.sid, 'RX', true, true)], true);
-      // Flags cases: protected, management only; learner adds the
-      // teaching rule per case and propagation computes the rest.
-      const flags = base.children.flags;
-      flags.security = sec([...mgmt(), A(USERS_SID, 'RX')], true);
-      for (const name of ['both', 'folderonly', 'fileonly', 'childrenonly', 'onelevel'])
-        flags.children[name].security = sec(mgmt(), true);
-      const source = base.children.source;
-      source.security = sec([...mgmt(), A(USERS_SID, 'RX')], true);
-      for (const name of ['sample-copy.txt', 'sample-move.txt', 'sample-cross.txt'])
-        source.children[name].security = sec([...mgmt(), A(readers.sid, 'R')], true);
-      base.children.destination.security = sec(
-        [...mgmt(), A(editors.sid, 'RX', true, true), A(USERS_SID, 'RX')], true);
-      // DropBox: alice/bob may create (write, no read/list grant);
-      // CREATOR OWNER (OI)(IO) Modify resolves to each file's owner.
-      base.children.dropbox.security = sec([...mgmt(),
-        A(alice.sid, 'W'), A(bob.sid, 'W'), A('S-1-3-0', 'M', true, false, true)], true);
-      base.children.auditdemo.security = sec(
-        [...mgmt(), A(readers.sid, 'RX', true, true), A(USERS_SID, 'RX')], true,
-        [auditAce(readers.sid, 'RD', true, true)], true);
-      const auditParent = base.children.auditparent;
-      auditParent.security = sec([...mgmt(), A(readers.sid, 'RX', true, true), A(USERS_SID, 'RX', true, true)], true,
-        [auditAce(readers.sid, 'RD', true, true)], true);
-      const caseStudy = base.children.casestudy;
-      caseStudy.security = sec([...mgmt(), A(readers.sid, 'RX', true, true)], true);
-      caseStudy.children.legacy.security = sec([...mgmt(), A(editors.sid, 'RX', true, true)], true);
-      caseStudy.children.restricted.security = sec(mgmt(), true);
-      caseStudy.children.drop.security = sec([...mgmt(), A(readers.sid, 'RX', true, true)], true);
-      // D: volume with its own Destination (editors rule) for the
-      // cross-volume move: copy+delete, new object inherits there.
-      const drives = WS.store.machineDomain('fs').drives;
-      if (!drives.D) {
-        const dRoot = D('');
-        const dest = D('Destination');
-        dest.security = sec([...mgmt(), A(editors.sid, 'RX', true, true), A(USERS_SID, 'RX')], true);
-        dRoot.children.destination = dest;
-        drives.D = dRoot;
-      }
-      // Every node carries a descriptor; inherited ACEs below the
-      // explicitly configured ones are computed by the engine.
-      const fill = node => {
-        if (!node.security) node.security = sec([], false);
-        if (node.type === 'dir' && node.children)
-          for (const child of Object.values(node.children)) fill(child);
-      };
-      fill(base);
-      propagateInheritance(base);
-      // Initial File System audit policy: success only (Task 8).
-      try {
-        if (WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 1);
-      } catch (e) {}
-      base.labSeeded = true;
-      changed(); publishInheritLab();
-      return;
-    }
-    if (WS.context && WS.context.labId === 'windows-mic') {
-      let rootNode;
-      try { rootNode = walk('C:\\').node; } catch (e) { return; }
-      if (!rootNode) return;
-      if (!rootNode.children['winlab-mic']) { seedMicLab(rootNode); changed(); }
-      const dir = rootNode.children['winlab-mic'];
-      if (dir.labSeeded) { publishMicLab(); return; }
-      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
-      if (!alice || !bob || !labadmin) return;
-      dir.security.owner = labadmin.sid;
-      for (const [name, rights] of [['low.txt', 'M'], ['medium.txt', 'M'], ['high.txt', 'M'],
-          ['private.txt', 'M'], ['unlabeled.txt', 'M'], ['denied-low.txt', 'R'],
-          ['report-a.txt', 'M'], ['report-b.txt', 'R'], ['report-c.txt', 'M']]) {
-        const f = dir.children[name];
-        f.security.owner = labadmin.sid;
-        f.security.aces.push(ace(alice.sid, rights));
-      }
-      dir.labSeeded = true;
-      changed(); publishMicLab();
-      return;
-    }
-    if (!WS.context || WS.context.labId !== 'windows-access') return;
-    let rootNode;
-    try { rootNode = walk('C:\\').node; } catch (e) { return; }
-    if (!rootNode) return;
-    if (!rootNode.children.winlab) { seedAccessLab(rootNode); changed(); }
-    const review = rootNode.children.winlab.children.review;
-    if (!review || review.labSeeded) return;
-    const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-    if (!bob) return;
-    review.security.aces.push(ace(bob.sid, 'RX', false, false));
-    review.children['public.txt'].security.aces.push(ace(bob.sid, 'R', false, false));
-    review.children['draft.txt'].security.aces.push(ace(bob.sid, 'M', false, false));
-    review.labSeeded = true;
-    changed();
-  }
-
   WS.fs = {
-    ensureProfile, ensureLabFixtures,
+    ensureProfile, ensureLabFixtures: fixtures.complete,
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
     setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction, openHandle, closeHandle, readHandleByte,
@@ -2810,7 +2231,7 @@ loopback                 127
     for (const [key, right] of [['fullAccess', 'Full'], ['changeAccess', 'Change'], ['readAccess', 'Read']]) for (const a of [].concat(o[key] || [])) access.push({ account: a, right, type: 'Allow' });
     for (const a of [].concat(o.noAccess || [])) access.push({ account: a, right: 'Full', type: 'Deny' });
     if (!access.length) access.push({ account: 'Everyone', right: 'Read', type: 'Allow' });
-    const share = { name, path: st.path, description: o.description || '', special: false, access, folderEnumerationMode: o.folderEnumerationMode || 'Unrestricted', cachingMode: o.cachingMode || 'Manual', concurrentUserLimit: +o.concurrentUserLimit || 0, encryptData: !!o.encryptData, created: new Date().toISOString() };
+    const share = { name, path: st.path, description: o.description || '', special: false, access, folderEnumerationMode: o.folderEnumerationMode || 'Unrestricted', cachingMode: o.cachingMode || 'Manual', concurrentUserLimit: +o.concurrentUserLimit || 0, encryptData: !!o.encryptData, created: WS.sys.instant().toISOString() };
     SH().push(share);
     if (!WS.features.isInstalled('FS-FileServer')) WS.features.install(['FS-FileServer']);
     WS.store.changed('smb');
@@ -2935,7 +2356,7 @@ loopback                 127
     const remoteText = `\\\\${u.server}\\${r.share.name}${u.rest.length ? '\\' + u.rest.join('\\') : ''}`;
     if (!l) return { ok: true, letter: null, remote: remoteText };   // a deviceless connection (net use \\server\share) checks the path only
     const d = { letter: l, remote: remoteText, label: o.label || '', persistent: o.persistent != null ? !!o.persistent : NU().remember, hidden: !!o.hidden,
-      source: o.source || 'user', gpo: o.gpo || null, uid: o.uid || null, psOnly: !!o.psOnly, created: new Date().toISOString() };
+      source: o.source || 'user', gpo: o.gpo || null, uid: o.uid || null, psOnly: !!o.psOnly, created: WS.sys.instant().toISOString() };
     NU().drives.push(d);
     NU().drives.sort((a, b) => a.letter.localeCompare(b.letter));
     WS.store.changed('netuse');

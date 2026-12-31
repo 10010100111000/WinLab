@@ -34,6 +34,9 @@
       }
       if (WS.sam.available()) await WS.sam.refresh();
       if (WS.fs && typeof WS.fs.ensureLabFixtures === 'function') WS.fs.ensureLabFixtures();
+      WS.sec?.initializeFixtures?.();
+      WS.svc?.initialize?.();
+      WS.tasks?.initialize?.();
       if (WS.sys && typeof WS.sys.onBoot === 'function') {
         WS.sys.onBoot();
       }

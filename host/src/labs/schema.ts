@@ -26,6 +26,7 @@ export const LabMachineSpecSchema = z.object({
   initialPower: z.enum(['running', 'stopped']).default('stopped'),
   autoLogon: z.boolean().default(true),
   initialRoles: z.array(z.string().min(1)).default([]),
+  serviceAccounts: z.record(z.string(), z.string().min(1)).optional(),
   initialServices: z.record(z.string(), z.enum(['running', 'stopped'])).default({})
 });
 

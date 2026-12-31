@@ -44,6 +44,14 @@ describe('LabServices machine-bound clients', () => {
     });
     expect(badResp.ok).toBe(false);
 
+    const machine = world.requireMachine('ws-01');
+    expect(services.lsassSessionEngine.listSessions(world.id, machine.id).length).toBeGreaterThan(0);
+    await machine.reboot();
+    expect(services.lsassSessionEngine.listSessions(world.id, machine.id)).toHaveLength(0);
+    const login = { operation: 'interactive.logon', arguments: { username: 'labadmin', password: 'Password123!' } };
+    expect(await client.auth(login)).toMatchObject({ ok: false, error: { code: 'RuntimeNotReady' } });
+    expect((await services.clientFor(machine).auth(login)).ok).toBe(true);
+
     await repository.close();
   });
 

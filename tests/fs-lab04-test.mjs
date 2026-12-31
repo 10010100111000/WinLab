@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const source = fs.readFileSync(path.join(here, '../js/model/fs.js'), 'utf8');
+const source = fs.readFileSync(path.join(here, '../js/plugins/filesystem-fixtures.js'), 'utf8') + '\n' + fs.readFileSync(path.join(here, '../js/model/fs.js'), 'utf8');
 
 const MACHINE_SID = 'S-1-5-21-111-222-333';
 const LABADMIN = `${MACHINE_SID}-1002`;
@@ -52,7 +52,7 @@ function loadFs(labId = 'windows-access') {
       machineDomain: key => domains[key],
       changed() {}
     },
-    sys: { name: 'WS01', view: () => ({ installDate: '2026-01-01T00:00:00.000Z', domain: null }),
+    sys: { name: 'WS01', instant: () => new Date(), now: () => new Date(), view: () => ({ installDate: '2026-01-01T00:00:00.000Z', domain: null }),
       isDC: () => false, on() {} },
     context: { labId, machine: { id: 'ws-01', identity: { computerName: 'WS01' } },
       credentials: users.map(u => ({ machine: 'WS01', username: u.name })) },
@@ -182,4 +182,16 @@ test('Lab 04 review fixture: list without file inheritance, draft writable, arch
   // Fixture is lab-gated.
   const other = loadFs('windows-filesystem');
   assert.equal(other.WS.fs.exists('C:\\WinLab\\Research'), false);
+});
+
+test('Lab 04 does not restore a removed fixture on subsequent SAM initialization', () => {
+  const { WS } = loadFs();
+  const fs = WS.store.machineDomain('fs');
+  delete fs.drives.C.children.winlab;
+  WS.fs.ensureLabFixtures();
+  assert.equal(fs.drives.C.children.winlab, undefined);
+  // Older saves only recorded completion inside the removed review folder.
+  delete fs.fixtureCompleted;
+  WS.fs.ensureLabFixtures();
+  assert.equal(fs.drives.C.children.winlab, undefined);
 });

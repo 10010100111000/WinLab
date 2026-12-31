@@ -63,7 +63,7 @@
   /* ---- a fresh lab server's history (minutes before the state was created) ---- */
   function seed(s) {
     const sys = s.system || {}, name = sys.computerName || 'WIN-SERVER', build = sys.build || '26100.1742';
-    const now = Date.now(), at = m => new Date(now - Math.round(m * 60000)).toISOString();
+    const now = WS.sys.instant().getTime(), at = m => new Date(now - Math.round(m * 60000)).toISOString();
     const kb = 'KB5043080', update = `2024-09 Cumulative Update for Microsoft server operating system version 24H2 for x64-based Systems (${kb})`;
     const g = () => WS.util.guid().toLowerCase();
     const host = g(), runspace = g();
@@ -157,7 +157,7 @@
   const ELF = 'ElfFile';
   const plain = ({ record, id, level, source, time, message, task, user, computer }) => ({ record, id, level, source, time, message, task, user, computer });
   function serialize(log, entries) {
-    return ELF + '\r\n' + JSON.stringify({ log, computer: WS.sys.fqdn(), saved: new Date().toISOString(), events: entries.map(plain) });
+    return ELF + '\r\n' + JSON.stringify({ log, computer: WS.sys.fqdn(), saved: WS.sys.instant().toISOString(), events: entries.map(plain) });
   }
   function parseFile(text) {
     if (!String(text || '').startsWith(ELF)) return null;
@@ -166,7 +166,7 @@
   /** "Archive the log when full": the full log goes to Archive-<log>-<time>.evtx and logging starts over. */
   function archive(log, entries) {
     try {
-      const dir = 'C:\\Windows\\System32\\winevt\\Logs', t = new Date().toISOString().replace(/[T:.]/g, '-').replace(/Z$/, '');
+      const dir = 'C:\\Windows\\System32\\winevt\\Logs', t = WS.sys.instant().toISOString().replace(/[T:.]/g, '-').replace(/Z$/, '');
       WS.fs.ensureDir(dir);
       WS.fs.writeFile(`${dir}\\Archive-${log.replace(/\//g, '%4')}-${t}.evtx`, serialize(log, entries));
     } catch (e) { /* the archive is best effort */ }
@@ -186,7 +186,7 @@
       id: e.id,
       level: e.level || (log === 'Security' ? 'Audit Success' : 'Information'),
       source: e.source,
-      time: e.time || new Date().toISOString(),
+      time: e.time || WS.sys.instant().toISOString(),
       message: e.message || '',
       task: e.task || 'None',
       user: e.user || (log === 'Security' || !SYSTEM_USER.has(e.source) ? 'N/A' : 'SYSTEM'),
@@ -334,7 +334,7 @@
     return out;
   }
   const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
-  function match(e, f = {}, now = Date.now()) {
+  function match(e, f = {}, now = WS.sys.instant().getTime()) {
     if (WINDOW[f.time] && now - new Date(e.time).getTime() > WINDOW[f.time]) return false;
     const levels = items(f.levels);
     if (levels.length) {
@@ -364,7 +364,7 @@
     }
     let logs = items(f.logs).filter(l => LOGS[l] || WS.store.machineDomain('events').logs[l]);
     if (!logs.length && items(f.sources).length) logs = WS.evt.logNames();
-    const now = Date.now(), out = [];
+    const now = WS.sys.instant().getTime(), out = [];
     for (const log of logs) for (const e of WS.evt.list(log)) if (match(e, f, now)) out.push({ ...e, log });
     return out.sort(byTime);
   }
@@ -404,7 +404,7 @@
     clear(log) {
       const ev = WS.store.machineDomain('events');
       ev.logs[log] = [];
-      (ev.props = ev.props || {})[log] = { ...(ev.props[log] || {}), cleared: new Date().toISOString() };
+      (ev.props = ev.props || {})[log] = { ...(ev.props[log] || {}), cleared: WS.sys.instant().toISOString() };
       const user = (WS.session && WS.session.user) || 'Administrator';
       if (log === 'Security') write('Security', { id: 1102, source: 'Microsoft-Windows-Eventlog', level: 'Audit Success', task: 'Log clear', message: 'The audit log was cleared.\n' + subjectBlock() });
       else write('System', { id: 104, source: 'Microsoft-Windows-Eventlog', task: 'Log clear', user: `${accountDomain()}\\${user}`, message: `The ${log} log file was cleared.` });
@@ -416,8 +416,8 @@
       const name = String(v.name || '').trim();
       if (!name) return { ok: false, code: 'InvalidName', error: 'Type a name for the custom view.' };
       const ev = WS.store.machineDomain('events'), list = ev.customViews = ev.customViews || [];
-      const view = { id: v.id || 'cv-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, description: v.description || '',
-        filter: JSON.parse(JSON.stringify(v.filter || {})), created: v.created || new Date().toISOString() };
+      const view = { id: v.id || 'cv-' + WS.sys.instant().getTime().toString(36) + Math.random().toString(36).slice(2, 6), name, description: v.description || '',
+        filter: JSON.parse(JSON.stringify(v.filter || {})), created: v.created || WS.sys.instant().toISOString() };
       const i = list.findIndex(x => x.id === view.id);
       if (i >= 0) list[i] = view; else list.push(view);
       WS.store.changed('events');
@@ -447,7 +447,7 @@
     write('System', { id: 6006, source: 'EventLog', message: 'The Event log service was stopped.' });
   });
   WS.sys.on('boot', () => {
-    const now = new Date(), build = String(WS.sys.view().build || '26100');
+    const now = WS.sys.instant(), build = String(WS.sys.view().build || '26100');
     // VMConnect's Turn Off / Reset: the machine lost power, so this boot reports an unexpected shutdown
     const lost = WS.sys.view().powerLoss;
     if (lost) {

@@ -11,7 +11,7 @@
   const T = () => WS.tasks;
   const fmt = iso => {
     if (!iso) return '';
-    const d = new Date(iso);
+    const d = WS.sys.now(new Date(iso));
     return d.toLocaleDateString('en-US') + ' ' + d.toLocaleTimeString('en-US');
   };
 

@@ -1,0 +1,68 @@
+import type { HostPluginRegistry, RegisteredServicePlugin } from './PluginRegistry';
+import type { MachineKernel } from '../machine/MachineKernel';
+import type { LabMachineSpec } from '../../labs/schema';
+
+const windows: RegisteredServicePlugin[] = [
+    { name: 'EventLog', displayName: 'Windows Event Log', defaultStartupType: 'auto',
+      logonAccount: 'Local Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k LocalServiceNetworkRestricted -p',
+      serviceType: 'share',
+      description: 'This service manages events and event logs. It supports logging events, querying events, subscribing to events, archiving event logs, and managing event metadata.' },
+    { name: 'seclogon', displayName: 'Secondary Logon', defaultStartupType: 'manual',
+      logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
+      serviceType: 'share',
+      description: 'Enables starting processes under alternate credentials.' },
+    { name: 'Winmgmt', displayName: 'Windows Management Instrumentation', defaultStartupType: 'auto',
+      logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
+      serviceType: 'share',
+      description: 'Provides a common interface and object model to access management information about operating system, devices, applications and services.' },
+    { name: 'Schedule', displayName: 'Task Scheduler', defaultStartupType: 'auto',
+      logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
+      serviceType: 'share',
+      description: 'Enables a user to configure and schedule automated tasks on this computer.' }
+];
+
+const optional: RegisteredServicePlugin[] = [
+    { name: 'WinLabDemo', displayName: 'WinLab 教学服务', defaultStartupType: 'manual',
+      logonAccount: 'Local Service', binaryPath: 'C:\\WinLab\\Service\\WinLabDemo.exe',
+      serviceType: 'own',
+      description: 'WinLab teaching service used to observe the service lifecycle.' },
+    { name: 'WinLabReport', displayName: 'WinLab 报告服务', defaultStartupType: 'manual',
+      logonAccount: 'Network Service', binaryPath: 'C:\\WinLab\\Service\\WinLabReport.exe',
+      serviceType: 'own', dependsOn: ['EventLog'],
+      description: 'WinLab reporting service used for the independent investigation.' },
+    { name: 'WinLabHostA', displayName: 'WinLab 共享宿主服务 A', defaultStartupType: 'manual',
+      logonAccount: 'Local Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k WinLabShared -p',
+      serviceType: 'share',
+      description: 'Teaching service sharing a svchost process with WinLabHostB.' },
+    { name: 'WinLabHostB', displayName: 'WinLab 共享宿主服务 B', defaultStartupType: 'manual',
+      logonAccount: 'Local Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k WinLabShared -p',
+      serviceType: 'share',
+      description: 'Teaching service sharing a svchost process with WinLabHostA.' },
+    { name: 'WinLabDocService', displayName: 'WinLab Document Service', defaultStartupType: 'manual',
+      logonAccount: 'WS01\\DocService', binaryPath: 'C:\\WinLab-Impersonation\\WinLabDocService.exe',
+      serviceType: 'own',
+      description: 'WinLab Lab 24 teaching document service (fixed report requests only).' }
+];
+
+export function registerWindowsServices(registry: HostPluginRegistry) {
+  for (const plugin of [...windows, ...optional]) {
+    if (!registry.getServicePlugin(plugin.name)) registry.registerServicePlugin(plugin);
+  }
+}
+
+// Restore definitions before boot so SCM can apply saved startup overrides.
+export function installWindowsServices(machine: MachineKernel, registry: HostPluginRegistry,
+  spec: LabMachineSpec) {
+  if (!spec.kind.startsWith('windows-')) return;
+  const requested = Object.keys(spec.initialServices ?? {});
+  for (const name of new Set([...windows.map(service => service.name), ...requested])) {
+    if (machine.services.has(name)) continue;
+    const plugin = registry.getServicePlugin(name);
+    if (!plugin || plugin.roleId) {
+      if (requested.includes(name)) throw new Error(`Missing installed service: ${name}`);
+      continue;
+    }
+    const logonAccount = spec.serviceAccounts?.[name];
+    machine.services.register(logonAccount ? { ...plugin, logonAccount } : plugin);
+  }
+}

@@ -50,14 +50,14 @@
   /* ---------------- runtime (per boot) ---------------- */
   const definitions = () => WS.store.machineDomain('processes');
   const runtime = () => (WS.store.machineRuntime('processes', fresh));
-  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: Date.now(), last: null, children: [], enabledStartup: new Set(), history: [], audit: [], fixtureSeeded: false, spawnSeq: 0, lastSeen: {} }; }
+  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: WS.sys.instant().getTime(), last: null, children: [], enabledStartup: new Set(), history: [], audit: [], fixtureSeeded: false, spawnSeq: 0, lastSeen: {} }; }
   function pidFor(key, fixed) {
     if (runtime().pids[key] != null) return runtime().pids[key];
     let pid = fixed;
     if (pid == null) do { pid = 4 * (130 + Math.floor(Math.random() * 2300)); } while (runtime().used.has(pid));
     runtime().used.add(pid);
     runtime().pids[key] = pid;
-    runtime().info[key] = { started: Date.now(), priority: null, affinity: (1 << NCPU) - 1, efficiency: false, cpuNow: null, memNow: null, diskNow: 0, netNow: 0 };
+    runtime().info[key] = { started: WS.sys.instant().getTime(), priority: null, affinity: (1 << NCPU) - 1, efficiency: false, cpuNow: null, memNow: null, diskNow: 0, netNow: 0 };
     return pid;
   }
   function release(key) {
@@ -320,13 +320,13 @@
     runtime().history.push({
       pid: p.pid, ppid: p.ppid, image: p.image, path: p.path, cmdLine: p.cmdLine || null,
       title: p.title || null, user: p.user, session: p.session, fixture: !!p.fixture,
-      started: p.started ? p.started.toISOString() : null, exited: new Date().toISOString(), reason,
+      started: p.started ? p.started.toISOString() : null, exited: WS.sys.instant().toISOString(), reason,
       token: p.token ? { principalSid: p.token.principalSid, principalName: p.token.principalName,
         integrityLevel: p.token.integrityLevel, isElevated: p.token.isElevated,
         denyOnlySids: p.token.denyOnlySids } : null
     });
   }
-  function recordEvent(event) { runtime().audit.push({ time: new Date().toISOString(), ...event }); }
+  function recordEvent(event) { runtime().audit.push({ time: WS.sys.instant().toISOString(), ...event }); }
 
   /**
    * spawn(def): create a real child process record (nested shell, runas
@@ -365,27 +365,6 @@
     list();
     return true;
   }
-  /** Lab 05 Task 9 fixture: three pre-started test processes (two shells
-   * with different command lines, one under bob), seeded once per boot
-   * on first logon. Their tokens are built from the real SAM SIDs. */
-  function seedProcessLabFixture() {
-    if (runtime().fixtureSeeded) return;
-    if (!WS.context || WS.context.labId !== 'windows-processes') return;
-    runtime().fixtureSeeded = true;
-    const mk = (name, title) => {
-      const sid = WS.sam && WS.sam.principalSid ? WS.sam.principalSid(name) : null;
-      const identity = { loggedIn: true, user: name, principalName: name, principalSid: sid,
-        accountAuthority: 'local',
-        tokenSids: ['S-1-1-0', 'S-1-5-32-545', sid, 'S-1-5-4', 'S-1-2-1', 'S-1-5-11', 'S-1-5-113', 'S-1-2-0'].filter(Boolean) };
-      identity.uac = WS.sec && WS.sec.createUacTokenPair ? WS.sec.createUacTokenPair(identity) : null;
-      spawn({ image: 'cmd.exe', cmdLine: `cmd.exe /d /k title ${title}`, title,
-        identity, user: name, fixture: true, parentPid: null });
-    };
-    mk('alice', 'WinLab-Review-1');
-    mk('alice', 'WinLab-Review-2');
-    mk('bob', 'WinLab-Review-3');
-  }
-
   /** Every running process, in no particular order. */
   const sources = [];
   function list() {
@@ -576,7 +555,7 @@
   /** Take a sample: updates each process's CPU/memory/disk/network now and returns the totals. */
   function sample() {
     const procs = list();
-    const now = Date.now();
+    const now = WS.sys.instant().getTime();
     let cpu = 0, mem = 0, disk = 0, net = 0;
     for (const p of procs) {
       const info = runtime().info[p.key];
@@ -609,7 +588,7 @@
     const threads = procs.reduce((a, p) => a + p.threads, 0), handles = procs.reduce((a, p) => a + p.handles, 0);
     return {
       cpu: l.cpu, speedGHz: 2.30 + (l.cpu > 20 ? 0.6 : l.cpu > 3 ? 0.25 : 0), processes: procs.filter(p => p.key !== 'idle').length, threads, handles,
-      uptimeMs: Date.now() - runtime().bootTime,
+      uptimeMs: WS.sys.instant().getTime() - runtime().bootTime,
       memory: { totalKB: TOTAL_KB, usedKB, availableKB: TOTAL_KB - usedKB, committedKB, commitLimitKB: TOTAL_KB + 1310720, cachedKB: Math.round((TOTAL_KB - usedKB) * 0.62),
         pagedKB: 241000 + (isDC() ? 38000 : 0), nonpagedKB: 118000, percent: usedKB / TOTAL_KB * 100 },
       disk: { active: Math.min(100, l.disk * 9 + (Math.random() < 0.15 ? Math.random() * 3 : 0)), readKBs: Math.round(l.disk * 380), writeKBs: Math.round(l.disk * 640 + Math.random() * 30) },
@@ -618,9 +597,9 @@
   }
   /** Per-process live values (sampling first if nothing has been sampled in the last two seconds). */
   function live(p) {
-    if (!runtime().last || Date.now() - runtime().last.time > 2000) sample();
+    if (!runtime().last || WS.sys.instant().getTime() - runtime().last.time > 2000) sample();
     const info = runtime().info[p.key] || {};
-    const ageS = (Date.now() - (info.started || Date.now())) / 1000;
+    const ageS = (WS.sys.instant().getTime() - (info.started || WS.sys.instant().getTime())) / 1000;
     return {
       cpu: p.key === 'idle' ? Math.max(0, 100 - runtime().last.cpu) : info.cpuNow || 0,
       memKB: p.key === 'idle' ? 8 : info.memNow || p.memBase,
@@ -749,7 +728,7 @@
 
   /* ---------------- bug checks ---------------- */
   function bugcheck(p) {
-    WS.sys.update({ crash: { code: 0xEF, name: 'CRITICAL_PROCESS_DIED', process: p.image, time: new Date().toISOString() } });
+    WS.sys.update({ crash: { code: 0xEF, name: 'CRITICAL_PROCESS_DIED', process: p.image, time: WS.sys.instant().toISOString() } });
     WS.store.save();
     if (WS.shell && WS.shell.bugcheck) setTimeout(() => WS.shell.bugcheck('CRITICAL_PROCESS_DIED'), 50);
   }
@@ -921,7 +900,7 @@
     runtime().active = true;
     runtime().logon++;
     runtime().enabledStartup = new Set(startupList().filter(e => e.enabled).map(e => e.id));
-    seedProcessLabFixture();
+    WS.labFixtures.onLogon(runtime(), spawn);
     WS.store.changed('processes');
   }
   function onLogoff() {

@@ -1,3 +1,4 @@
+import { registerWindowsServices } from './windowsServices';
 import { AGDLP_CHECK, checkAgdlp } from '../validation/AgdlpCheck';
 import { LOCAL_SAM_CHECK, checkLocalSam } from '../validation/LocalSamCheck';
 import { SID_LAB_CHECK, checkSidLab } from '../validation/SidLabCheck';
@@ -463,6 +464,7 @@ function handleUiOpenApps(step: UnifiedProvisionStep, ctx: UnifiedProvisionConte
  * into the given HostPluginRegistry.
  */
 export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
+  registerWindowsServices(registry);
   if (!registry.getNetworkPlugin(BUILTIN_WINDOWS_FIREWALL_PLUGIN.id)) {
     registry.registerNetworkPlugin(BUILTIN_WINDOWS_FIREWALL_PLUGIN);
   }

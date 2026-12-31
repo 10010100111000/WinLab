@@ -163,6 +163,17 @@ export class LabServices {
     );
     this.dhcpServiceEngine = new DhcpServiceEngine(world);
 
+    const bindings = new Map<string, () => void>();
+    const bind = (machine: MachineKernel) => {
+      bindings.set(machine.id, machine.events.on('volatile:cleared', () => this.clearRuntime(machine.id)));
+    };
+    world.listMachines().forEach(bind);
+    world.on('machine:added', ({ machineId }) => bind(world.requireMachine(machineId)));
+    world.on('machine:removed', ({ machineId }) => {
+      bindings.get(machineId)?.();
+      bindings.delete(machineId);
+      this.clearRuntime(machineId);
+    });
     this.readyPromise = this.bootstrapLabRecordAndSam(spec);
   }
 
@@ -243,9 +254,25 @@ export class LabServices {
     return state;
   }
 
+  private clearRuntime(machineId: string): void {
+    const runtimeId = `kvm-${machineId}`;
+    this.sessions.delete(machineId);
+    this.authenticationEngine.revokeRuntime(this.world.id, machineId, runtimeId);
+    this.kerberosTicketCacheService.purge(this.world.id, machineId, runtimeId, {});
+    this.lsassSessionEngine.clearMachine(this.world.id, machineId);
+  }
+
   clientFor(machine: MachineKernel): GuestMachineClient {
+    const bootId = machine.bootId;
     const channel = (engine: RuntimeEngineRequest['engine'], handler: GuestHandler) =>
-      (request: DomainRequest) => this.runLocalRequest(machine, handler, { ...request, engine });
+      async (request: DomainRequest) => {
+        try {
+          return await machine.runGuestRequest(bootId, () => this.runLocalRequest(machine, handler, { ...request, engine }));
+        } catch (error) {
+          if (!(error instanceof Error) || !('code' in error) || error.code !== 'RuntimeNotReady') throw error;
+          return { ok: false, error: { code: error.code, message: error.message } };
+        }
+      };
     return Object.freeze({
       auth: channel('auth', handleAuthEngineRequest),
       directory: channel('directory', handleDirectoryEngineRequest),

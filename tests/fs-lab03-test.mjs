@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
  * real PowerShell and CMD engines, the way the lab does. */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SCRIPTS = ['js/core/util.js', 'js/model/fs.js', 'js/model/storage.js', 'js/term/console.js',
+const SCRIPTS = ['js/core/util.js', 'js/plugins/filesystem-fixtures.js',
+  'js/model/fs.js', 'js/model/storage.js', 'js/term/console.js',
   'js/term/ps-parser.js', 'js/term/ps-runtime.js', 'js/term/ps-format.js', 'js/term/natives.js',
   'js/term/cmd.js', 'js/term/ps-cmdlets-core.js', 'js/term/ps-cmdlets-net.js'];
 
@@ -24,7 +25,7 @@ function loadWorld(savedFs, labId) {
       machineDomain: key => domains[key],
       changed() {}, on() {}, off() {}
     },
-    sys: { name: 'WS01', view: () => ({ installDate: '2026-01-01T00:00:00.000Z', domain: null, build: '26100' }),
+    sys: { name: 'WS01', instant: () => new Date(), now: () => new Date(), view: () => ({ installDate: '2026-01-01T00:00:00.000Z', domain: null, build: '26100' }),
       isDC: () => false, on() {}, netbiosDomain: () => 'WS01' },
     session: { loggedIn: true, user: 'Administrator', principalSid: 'S-1-5-21-1-2-3-500',
       tokenSids: ['S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-4', 'S-1-2-1', 'S-1-5-21-1-2-3-500'] },

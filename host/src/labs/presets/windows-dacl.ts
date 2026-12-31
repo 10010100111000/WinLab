@@ -41,6 +41,7 @@ export const WINDOWS_DACL_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       id: machineId, displayName: 'WS01', kind: 'windows-workstation',
       osProfileId: 'windows-11-workstation', osProfileVersion: 'winlab-1', roleBadge: 'Workstation',
       nics: [{ name: 'Ethernet', segmentId: 'seg-lan-01', ip: '192.168.10.10', prefixLength: 24, dns: [] }],
+      initialServices: { WinLabDemo: 'stopped', WinLabReport: 'running', WinLabHostA: 'running', WinLabHostB: 'running' },
       initialPower: 'running'
     }]
   },

@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const source = fs.readFileSync(path.join(here, '../js/model/fs.js'), 'utf8');
+const source = fs.readFileSync(path.join(here, '../js/plugins/filesystem-fixtures.js'), 'utf8') + '\n' + fs.readFileSync(path.join(here, '../js/model/fs.js'), 'utf8');
 
 const MACHINE_SID = 'S-1-5-21-111-222-333';
 const LABADMIN = `${MACHINE_SID}-1002`;
@@ -38,7 +38,7 @@ function loadFs() {
       machineDomain: key => domains[key],
       changed() {}
     },
-    sys: { name: 'WS01', view: () => ({ installDate: '2026-01-01T00:00:00.000Z', domain: null }),
+    sys: { name: 'WS01', instant: () => new Date(), now: () => new Date(), view: () => ({ installDate: '2026-01-01T00:00:00.000Z', domain: null }),
       isDC: () => false, on() {} },
     session: identity('labadmin', LABADMIN, ['S-1-5-32-544', 'S-1-5-32-545']),
     sam: { users: () => users, groups: () => [

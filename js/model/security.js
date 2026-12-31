@@ -9,15 +9,6 @@
     s.security.policy = s.security.policy || { minLength: 0, complexity: true, maxAgeDays: 42, minAgeDays: 0, history: 0, lockoutThreshold: 0, lockoutMinutes: 10, cachedLogonsCount: 10 };
     if (!Number.isSafeInteger(s.security.policy.cachedLogonsCount)) s.security.policy.cachedLogonsCount = 10;
     if (!Array.isArray(s.domainLogonCache)) s.domainLogonCache = [];
-    // Lab 14 snapshot adjustment (lesson Task 3): the real default for
-    // SeTimeZonePrivilege includes Users; the teaching snapshot removes
-    // Users so alice starts without it and the assignment change is
-    // observable. Administrators / Local Service keep the right.
-    if (WS.context && WS.context.labId === 'windows-privileges'
-      && !(s.security.userRights && s.security.userRights.SeTimeZonePrivilege)) {
-      s.security.userRights = { ...(s.security.userRights || {}),
-        SeTimeZonePrivilege: ['*S-1-5-32-544', '*S-1-5-19'] };
-    }
   });
 
   const ieq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -1411,71 +1402,6 @@
     if (logonTypeAudit.length > 800) logonTypeAudit.splice(0, logonTypeAudit.length - 800);
     publishLogonTypesLab();
   }
-  function ensureLogonTypesLab() {
-    if (!isLogonTypesLab()) return false;
-    try {
-      if (WS.evt && WS.evt.auditSubcategoryMode && WS.evt.auditSubcategoryMode('Logon') === 0)
-        WS.evt.setAuditSubcategory('Logon', 3);
-      const users = WS.sam && WS.sam.users ? WS.sam.users() : [];
-      const byName = n => users.find(u => u.name.toLowerCase() === n);
-      const batch = byName('batchstudent'), svc = byName('svcreport'), alice = byName('alice');
-      if (!batch || !svc || !alice) return false;
-      const sec = WS.store.machineDomain('security');
-      if (!sec.logonTypesSeeded) {
-        sec.userRights = { ...(sec.userRights || {}) };
-        const seedRight = (name, sid) => {
-          const cur = Array.isArray(sec.userRights[name]) ? sec.userRights[name].slice()
-            : (DEFAULT_LOGON_RIGHT_ASSIGNMENTS[name] || []).slice();
-          if (!cur.some(x => String(x).replace(/^\*/, '').toLowerCase() === sid.toLowerCase()))
-            cur.push('*' + sid);
-          sec.userRights[name] = cur;
-        };
-        seedRight('SeBatchLogonRight', batch.sid);
-        seedRight('SeServiceLogonRight', svc.sid);
-        sec.logonTypesSeeded = true;
-        WS.store.changed('security');
-      }
-      if (!credentialVault.has('task:BatchReport'))
-        credentialVault.set('task:BatchReport', { username: 'batchstudent', password: 'WinLab2026!' });
-      if (!credentialVault.has('service:WinLabReport'))
-        credentialVault.set('service:WinLabReport', { username: 'svcreport', password: 'WinLab2026!' });
-      // Fixture share + report. Share ACL and NTFS DACL both grant
-      // alice Read; Administrators keep Full for management.
-      const system = { loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM',
-        principalSid: 'S-1-5-18', accountAuthority: 'wellknown',
-        tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-        uac: { currentToken: { tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-          denyOnlySids: [], integrityLevel: 'System', isElevated: true } } };
-      const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
-      WS.fs.withIdentity(system, () => {
-        WS.fs.mkdir('C:\\WinLab-Logon', null, { existOk: true });
-        WS.fs.mkdir('C:\\WinLab-Logon\\Reports', null, { existOk: true });
-        if (!WS.fs.exists('C:\\WinLab-Logon\\Reports\\report.txt'))
-          WS.fs.writeFile('C:\\WinLab-Logon\\Reports\\report.txt',
-            'WinLab Lab 22 report\r\nRead through the Reports share to observe a Network (type 3) logon.\r\n');
-        if (!WS.fs.exists('C:\\WinLab-Logon\\batch.log'))
-          WS.fs.writeFile('C:\\WinLab-Logon\\batch.log', '');
-        const aces = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F'), ace(alice.sid, 'R')];
-        WS.fs.setSecurity('C:\\WinLab-Logon\\Reports', null,
-          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces });
-        WS.fs.setSecurity('C:\\WinLab-Logon\\Reports\\report.txt', null,
-          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces });
-        const batchAces = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F'),
-          ace(batch.sid, 'M'), ace(svc.sid, 'RX'), ace('S-1-5-32-545', 'R')];
-        WS.fs.setSecurity('C:\\WinLab-Logon', null,
-          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces: batchAces });
-        WS.fs.setSecurity('C:\\WinLab-Logon\\batch.log', null,
-          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces: batchAces });
-      });
-      if (WS.smb && !WS.smb.get('Reports')) {
-        WS.smb.newShare({ name: 'Reports', path: 'C:\\WinLab-Logon\\Reports',
-          description: 'WinLab Lab 22 read-only reports',
-          access: [{ account: 'WS01\\alice', right: 'Read', type: 'Allow' },
-            { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }] });
-      }
-      return true;
-    } catch (e) { return false; }
-  }
   function logonEventData(opts) {
     const caller = tokenFacts(opts.caller || WS.session);
     const typeName = opts.typeName;
@@ -1554,7 +1480,6 @@
     identity.tokenSids = identity.uac.currentToken.tokenSids.slice();
   }
   async function logonTypeLogon(opts = {}) {
-    ensureLogonTypesLab();
     const typeName = logonTypeName(opts.typeName || opts.logonType || 'Interactive');
     const username = String(opts.username || '').replace(/^.*\\/, '').trim();
     const caller = opts.caller || WS.session;
@@ -1675,7 +1600,6 @@
     return allowed;
   }
   async function connectSmbShare(opts = {}) {
-    ensureLogonTypesLab();
     const caller = opts.caller || WS.session;
     const shareName = opts.share || 'Reports';
     const username = String(opts.username || '').replace(/^.*\\/, '');
@@ -1775,7 +1699,6 @@
       : { ok: false, code: 'NotConnected', error: 'The network connection could not be found.' };
   }
   async function connectRdp(opts = {}) {
-    ensureLogonTypesLab();
     const caller = opts.caller || WS.session;
     const username = String(opts.username || '').replace(/^.*\\/, '');
     const disconnected = rdpSessions.find(s => s.state === 'Disconnected'
@@ -1857,7 +1780,6 @@
     return { ok: true, session: s };
   }
   function newCredentialsLogon(opts = {}) {
-    ensureLogonTypesLab();
     const caller = opts.caller || WS.session;
     const outboundUser = String(opts.username || '').replace(/^.*\\/, '');
     // Clone the caller's local token; the outbound credential is NOT
@@ -1903,7 +1825,6 @@
     return { ok: true, identity, context, facts };
   }
   async function batchLogon(task) {
-    ensureLogonTypesLab();
     const ref = task && task.principal && task.principal.credentialRef;
     const cred = ref ? credentialVault.get(ref) : null;
     if (!cred) return { ok: false, code: 'CredentialNotFound',
@@ -1921,7 +1842,6 @@
     return logon;
   }
   async function serviceLogonStart(service) {
-    ensureLogonTypesLab();
     const cred = credentialVault.get('service:' + service.name);
     if (!cred) return { ok: true, skipped: true };
     const logon = await logonTypeLogon({ username: cred.username, password: cred.password,
@@ -1940,6 +1860,7 @@
     return { ok: true, context: logon.context, identity: logon.identity };
   }
   function serviceLogonStop(service) {
+    if (!credentialVault.has('service:' + service.name)) return { ok: true, skipped: true };
     const ctx = logonContexts.find(x => x.state === 'Active'
       && x.related && x.related.service === service.name);
     if (ctx) endLogonContext(ctx);
@@ -1948,7 +1869,6 @@
     return { ok: true };
   }
   function logonTypesState() {
-    ensureLogonTypesLab();
     const events = WS.evt && WS.evt.list ? WS.evt.list('Security')
       .filter(e => e.id === 4624 || e.id === 4625)
       .map(e => ({ record: e.record, id: e.id, time: e.time, level: e.level, data: e.data || {} })) : [];
@@ -2024,55 +1944,12 @@
    * real DACL while UserScope.txt (alice user SID) opens for both. */
   const logonSessionAudit = [];
   let originalAliceAuth = null;
-  let logonSessionSeeded = false;
   const isLogonSessionLab = () => !!(WS.context && WS.context.labId === 'windows-logon-session');
   const authKey = id => id ? (id.highPart >>> 0) + ':' + (id.lowPart >>> 0) : '';
-  function ensureLogonSessionLab() {
-    if (!isLogonSessionLab()) return false;
-    try {
-      if (WS.evt && WS.evt.auditSubcategoryMode) {
-        if (WS.evt.auditSubcategoryMode('Logon') === 0) WS.evt.setAuditSubcategory('Logon', 3);
-        if (WS.evt.auditSubcategoryMode('Logoff') === 0 && !logonSessionAudit.some(a => a.action === 'auditpol-set'))
-          WS.evt.setAuditSubcategory('Logoff', 1);
-      }
-      const alice = WS.sam && WS.sam.users ? WS.sam.users().find(u => u.name.toLowerCase() === 'alice') : null;
-      if (!alice) return false;
-      const system = { loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM',
-        principalSid: 'S-1-5-18', accountAuthority: 'wellknown',
-        tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-        uac: { currentToken: { tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-          denyOnlySids: [], integrityLevel: 'System', isElevated: true } } };
-      const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: false, ci: false, inherited: false });
-      const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
-      // Seed once: after Task 10 removes the directory, ensure must
-      // not recreate it (the checker reads its absence as restored).
-      if (logonSessionSeeded && !WS.fs.exists('C:\\WinLab-Session')) return true;
-      WS.fs.withIdentitySync(system, () => {
-        WS.fs.mkdir('C:\\WinLab-Session', null, { existOk: true });
-        if (!WS.fs.exists('C:\\WinLab-Session\\UserScope.txt'))
-          WS.fs.writeFile('C:\\WinLab-Session\\UserScope.txt',
-            'UserScope: granted to the alice user SID; every alice logon can read this.\r\n');
-        if (!WS.fs.exists('C:\\WinLab-Session\\LogonScope.txt'))
-          WS.fs.writeFile('C:\\WinLab-Session\\LogonScope.txt',
-            'LogonScope: granted only to the original alice logon SID.\r\n');
-        WS.fs.setSecurity('C:\\WinLab-Session', null, { owner: BUILTIN_ADMINISTRATORS_SID,
-          protected: true, aces: [...mgmt, { sid: 'S-1-5-32-545', type: 'allow', rights: 'RX', oi: true, ci: true, inherited: false }] });
-        WS.fs.setSecurity('C:\\WinLab-Session\\UserScope.txt', null,
-          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces: [...mgmt, ace(alice.sid, 'R')] });
-        const logonSid = originalAliceAuth
-          ? 'S-1-5-5-' + (originalAliceAuth.highPart >>> 0) + '-' + (originalAliceAuth.lowPart >>> 0) : null;
-        WS.fs.setSecurity('C:\\WinLab-Session\\LogonScope.txt', null,
-          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true,
-            aces: logonSid ? [...mgmt, ace(logonSid, 'R')] : mgmt });
-      });
-      logonSessionSeeded = true;
-      return true;
-    } catch (e) { return false; }
-  }
   function bindOriginalAliceLogon(identity) {
     if (originalAliceAuth || !identity.authenticationId) return;
     originalAliceAuth = { ...identity.authenticationId };
-    ensureLogonSessionLab();
+    WS.labFixtures.bindLogonScope(originalAliceAuth);
   }
   function writeLogoffEvents(context, userInitiated) {
     if (!WS.evt || !WS.evt.audit) return [];
@@ -2125,7 +2002,6 @@
     }
   }
   function logonSessionState() {
-    ensureLogonSessionLab();
     const processes = (WS.proc && WS.proc.list ? WS.proc.list() : []).map(p => ({
       pid: p.pid, ppid: p.ppid, image: p.image, title: p.title || null,
       cmdLine: p.cmdLine || null, user: p.user, session: p.session,
@@ -2228,7 +2104,6 @@
     { id: 'A', tid: 2401, token: null },
     { id: 'B', tid: 2402, token: null }
   ];
-  let impersonationSeeded = false;
   let impersonationLevels = [];
   let impersonationDuplicate = null;
   let impersonationPrivileges = null;
@@ -2254,46 +2129,6 @@
     impersonationIdentities[key] = id;
     return id;
   }
-  function ensureImpersonationLab() {
-    if (!isImpersonationLab() || impersonationSeeded) return impersonationSeeded;
-    try {
-      const alice = WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
-      const bob = WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
-      const doc = WS.sam.users().find(u => u.name.toLowerCase() === 'docservice');
-      const admin = WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
-      if (!alice || !bob || !doc || !admin) return false;
-      const system = { loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM',
-        principalSid: 'S-1-5-18', accountAuthority: 'wellknown',
-        tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-        uac: { currentToken: { tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
-          denyOnlySids: [], integrityLevel: 'System', isElevated: true, privileges: [] } } };
-      const ace = (sid, rights, oi, ci) => ({ sid, type: 'allow', rights,
-        oi: !!oi, ci: !!ci, inherited: false });
-      const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
-      WS.fs.withIdentitySync(system, () => {
-        WS.fs.mkdir('C:\\WinLab-Impersonation', null, { existOk: true });
-        if (!WS.fs.exists(IMP_REPORT))
-          WS.fs.writeFile(IMP_REPORT, 'WinLab impersonation report: alice and DocService may read; bob may not.\r\n');
-        if (!WS.fs.exists(IMP_EXE))
-          WS.fs.writeFile(IMP_EXE, 'WinLab teaching document service.\r\n');
-        WS.fs.setSecurity('C:\\WinLab-Impersonation', null, { owner: admin.sid, protected: true,
-          aces: [...mgmt, ace('S-1-5-32-545', 'RX', true, true)] });
-        WS.fs.setSecurity(IMP_REPORT, null, { owner: admin.sid, protected: true,
-          aces: [...mgmt, ace(alice.sid, 'R'), ace(doc.sid, 'R')],
-          saclProtected: true,
-          sacl: [
-            { sid: alice.sid, type: 'success', rights: 'RD', oi: false, ci: false, inherited: false },
-            { sid: bob.sid, type: 'failure', rights: 'RD', oi: false, ci: false, inherited: false },
-            { sid: doc.sid, type: 'success', rights: 'RD', oi: false, ci: false, inherited: false }
-          ] });
-        WS.fs.setSecurity(IMP_EXE, null, { owner: admin.sid, protected: true,
-          aces: [...mgmt, ace('S-1-5-32-545', 'RX')] });
-      });
-      if (WS.evt && WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 3);
-      impersonationSeeded = true;
-      return true;
-    } catch (e) { return false; }
-  }
   function impersonationTokenFor(client, level) {
     const id = impersonationIdentity(client);
     if (!id) return null;
@@ -2307,7 +2142,6 @@
       integrityLevel: cur.integrityLevel, logonSid: cur.logonSid };
   }
   async function runImpersonationRequest(opts = {}) {
-    ensureImpersonationLab();
     impersonationClosed = false;
     const client = String(opts.client || 'alice').toLowerCase();
     const mode = opts.mode === 'service' ? 'service' : 'client';
@@ -2369,7 +2203,6 @@
       `Request #${req.id} client=${client} mode=${mode} effective=${req.effectiveName} SID=${req.effectiveSid} result=${req.ok ? 'ALLOWED' : 'DENIED'} process=DocService reverted=true handleClosed=true`] };
   }
   async function runImpersonationLevels() {
-    ensureImpersonationLab();
     impersonationLevels = [];
     for (const level of ['Anonymous', 'Identification', 'Impersonation', 'Delegation']) {
       if (level === 'Anonymous') {
@@ -2390,7 +2223,6 @@
       `${l.level}: identify=${l.identifyOk ? l.identifyName : 'no'} localRead=${l.localReadOk} remote=${l.remoteOk}${l.code ? ' code=' + l.code : ''}`) };
   }
   function runImpersonationPrivileges() {
-    ensureImpersonationLab();
     const doc = impersonationIdentity('docservice');
     const state = name => {
       const p = doc.uac.currentToken.privileges.find(x => x.name === name);
@@ -2411,7 +2243,6 @@
       'SeImpersonatePrivilege assignment=' + (impersonationPrivileges.assignment.SeImpersonatePrivilege || []).join(',')] };
   }
   function runImpersonationDuplicate() {
-    ensureImpersonationLab();
     const source = impersonationTokenFor('alice', 'Impersonation');
     const copy = { ...source, tokenSids: source.tokenSids.slice(),
       tokenIdLuid: { lowPart: 0xB000 + (++tokenSeq), highPart: 0 } };
@@ -2427,7 +2258,6 @@
       'Ordinary CreateProcess from impersonating thread: child primary token=DocService'] };
   }
   async function runImpersonationInvestigate() {
-    ensureImpersonationLab();
     const a = await runImpersonationRequest({ client: 'alice', mode: 'client' });
     const b = await runImpersonationRequest({ client: 'bob', mode: 'client' });
     const thread = impersonationThreads[0];
@@ -2468,7 +2298,6 @@
     return { ok: true, lines: ['Requests closed; thread tokens=(none); open handles=0'] };
   }
   function impersonationState() {
-    ensureImpersonationLab();
     const doc = impersonationIdentity('docservice');
     const svc = WS.svc && WS.svc.get ? WS.svc.get('WinLabDocService') : null;
     const pid = svc && WS.proc && WS.proc.pidOfService ? WS.proc.pidOfService('WinLabDocService') : 0;
@@ -2532,10 +2361,13 @@
     runBackupDemo, servicePrivilegeContexts, samLogonIdentity,
     PRIVILEGE_LUIDS, PRIVILEGE_DESCRIPTIONS,
     authorizeServicePrimaryToken, recordLsa, publishLsaLab, lsaState, lsaLogon, lsaLaunch, recordLsaLogonEvent, recordTokenQuery, publishTokenLab, runImpersonationDemo, adjustOwnPrivilege, tokenFacts,
-    recordLogonType, ensureLogonTypesLab, logonTypesState, publishLogonTypesLab, logonTypeLogon,
+    initializeFixtures() {
+      WS.labFixtures.initialize({ credentialVault, DEFAULT_LOGON_RIGHT_ASSIGNMENTS, IMP_REPORT, IMP_EXE });
+    },
+    recordLogonType, logonTypesState, publishLogonTypesLab, logonTypeLogon,
     connectSmbShare, closeSmbShare, accessSmbFromIdentity, connectRdp, disconnectRdp, logoffRdp,
-    recordLogonSession, ensureLogonSessionLab, logonSessionState, publishLogonSessionLab,
-    recordImpersonation, ensureImpersonationLab, impersonationState, publishImpersonationLab,
+    recordLogonSession, logonSessionState, publishLogonSessionLab,
+    recordImpersonation, impersonationState, publishImpersonationLab,
     runImpersonationRequest, runImpersonationLevels, runImpersonationPrivileges,
     runImpersonationDuplicate, runImpersonationInvestigate, closeImpersonationRequests,
     logoffCurrentSession, cimLogonSessions,
