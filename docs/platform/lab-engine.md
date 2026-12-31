@@ -119,3 +119,10 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - 关机先拒绝新请求，等待本次启动已接收的请求结束，再清空易失状态。客户端绑定创建时的 `bootId`。LabServices 在清理事件中释放该机器的登录会话和票据，持久化 SAM 保留。
 - `machine.clock.advance(ms)` 向前推进本机时间。任务引擎按系统时区计算每日边界，跨越多个边界时每项任务只触发一次。Schedule 停止期间跳过触发，重新启动时从当前时间计算。
 - 文件树的初始内容由 `filesystem-fixtures.js` 提供。桌面加载 SAM 后完成依赖 SID 的授权，`lab-fixtures.js` 与 `task-fixtures.js` 分别建立实验安全资源和任务定义。持久化标志与对象同属机器，删除后的资源不会因打开工具而重建。
+
+### 本地 SAM 与账户策略
+
+- 新建 SAM 时生成并持久化本机 SID。读档沿用已有 SID。用户与自定义组共享递增 RID，改名保留 SID，删除后重新创建分配新 RID。
+- `MachineSamEngine` 从目标机器的 `os.security.policy` 读取策略，以机器时钟判断密码期限和锁定窗口。失败记录与密码历史引用随本机账户持久化。管理工具只能获取投影，不能读取凭据引用或历史引用。
+- 用户改密通过 `machine.sam.user.change-password` 校验原密码、改密权、最短期限及历史。强制首次改密不受最短期限限制。管理员重置走 `machine.sam.user.set-password`，仍检查长度和复杂度。重置密码与解除锁定是独立操作。
+- 模拟器使用 SecretVault 的 PBKDF2 验证器。它不复现 Windows SAM 的磁盘格式或 NT 哈希存储，不应作为底层凭据格式的教学依据。

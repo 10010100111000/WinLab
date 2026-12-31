@@ -40,6 +40,82 @@ class MemoryLabRepository {
 describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
   const labId = 'ad-lab-default';
 
+  it('keeps a machine SID across reload and never recycles a deleted user RID', async () => {
+    const repo = new MemoryLabRepository();
+    const store = new MemorySecretVaultStorage();
+    const create = (db: MemoryLabRepository) =>
+      new MachineSamEngine(db as any, new SecretVault(store), new LsassSessionEngine());
+    const machine = 'server-01';
+    const sam = create(repo);
+    const first = await sam.ensureDefaultSam(labId, machine);
+    expect((await create(repo).getProjection(labId, machine)).machineSid).toEqual(first.machineSid);
+    expect((await create(new MemoryLabRepository()).ensureDefaultSam(labId, machine)).machineSid)
+      .not.toEqual(first.machineSid);
+    const user = { name: 'student', password: 'Example!2026' };
+    const initial = (await sam.createUser(labId, machine, user)).users.find(u => u.name === user.name)!;
+    const renamed = await sam.renameUser(labId, machine, initial.sid, 'learner');
+    expect(renamed.users.find(u => u.name === 'learner')?.sid).toEqual(initial.sid);
+    await sam.deleteUser(labId, machine, initial.sid);
+    expect(store.records.size).toBe(0);
+    const next = await sam.createUser(labId, machine, user);
+    expect(next.users.find(u => u.name === user.name)?.sid).not.toEqual(initial.sid);
+  });
+
+  it('persists failures, observes the reset window and blocks session creation during lockout', async () => {
+    const repo = new MemoryLabRepository();
+    const vault = new SecretVault(new MemorySecretVaultStorage());
+    const sessions = new LsassSessionEngine();
+    const machine = 'server-01';
+    let now = Date.UTC(2026, 0, 1);
+    const env = { now: () => now, policy: () => ({
+      lockoutThreshold: 2, lockoutWindowMinutes: 1, lockoutMinutes: 5
+    }) };
+    const open = () => new MachineSamEngine(repo as any, vault, sessions, env);
+    const sam = open();
+    await sam.ensureDefaultSam(labId, machine);
+    await sam.createUser(labId, machine, { name: 'student', password: 'Example!2026' });
+    const attempt = (password: string) => open().authenticateLocal(labId, machine, 'student', password);
+    expect(await attempt('wrong')).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+    now += 61_000;
+    expect(await attempt('wrong')).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+    expect(await attempt('wrong')).toMatchObject({ code: 'ACCOUNT_LOCKED' });
+    expect(await attempt('Example!2026')).toMatchObject({ code: 'ACCOUNT_LOCKED' });
+    expect(sessions.listSessions(labId, machine)).toHaveLength(0);
+    now += 300_000;
+    expect(await attempt('Example!2026')).toMatchObject({ ok: true });
+  });
+
+  it('enforces password policy before issuing sessions and keeps history out of projections', async () => {
+    const repo = new MemoryLabRepository();
+    const vault = new SecretVault(new MemorySecretVaultStorage());
+    const sessions = new LsassSessionEngine();
+    const machine = 'server-01';
+    let now = Date.UTC(2026, 0, 1);
+    const sam = new MachineSamEngine(repo as any, vault, sessions, {
+      now: () => now, policy: () => ({ minLength: 8, history: 2, minAgeDays: 1, maxAgeDays: 2 })
+    });
+    await sam.ensureDefaultSam(labId, machine);
+    await expect(sam.createUser(labId, machine, { name: 'student', password: 'Student!2026' }))
+      .rejects.toMatchObject({ code: 'InvalidPassword' });
+    await sam.createUser(labId, machine, { name: 'student', password: 'Example!2026', mustChange: true });
+    expect(await sam.authenticateLocal(labId, machine, 'student', 'Example!2026'))
+      .toMatchObject({ code: 'PASSWORD_MUST_CHANGE' });
+    const view = await sam.changePassword(labId, machine, 'student', 'Example!2026', 'Another!2026');
+    expect(JSON.stringify(view)).not.toMatch(/passwordHistory|credentialRef/);
+    expect(view.users.find(user => user.name === 'student')).toMatchObject({
+      passwordExpires: '2026-01-03T00:00:00.000Z',
+      passwordChangeableDate: '2026-01-02T00:00:00.000Z'
+    });
+    await expect(sam.changePassword(labId, machine, 'student', 'Another!2026', 'Example!2026'))
+      .rejects.toMatchObject({ code: 'AccessDenied' });
+    now += 2 * 86400000;
+    expect(await sam.authenticateLocal(labId, machine, 'student', 'Another!2026'))
+      .toMatchObject({ code: 'PASSWORD_EXPIRED' });
+    await expect(sam.changePassword(labId, machine, 'student', 'Another!2026', 'Example!2026'))
+      .rejects.toMatchObject({ code: 'InvalidPassword' });
+    expect(sessions.listSessions(labId, machine)).toHaveLength(0);
+  });
+
   it('provisions default SAM, stores PBKDF2 verifiers in SecretVault, and registers LSASS logon sessions', async () => {
     const repo = new MemoryLabRepository();
     const vaultStorage = new MemorySecretVaultStorage();
@@ -60,12 +136,12 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     // Create a local user with a password; verify no plaintext appears in LabRecord
     const afterCreate = await samEngine.createUser(labId, 'server-01', {
       name: 'ops',
-      password: 'OpsUser!2026',
+      password: 'Example!2026',
       description: 'Local operator'
     });
     const opsUser = afterCreate.users.find(u => u.name === 'ops')!;
     expect(opsUser).toMatchObject({ name: 'ops', enabled: true, hasPassword: true });
-    expect(JSON.stringify(repo.lab)).not.toContain('OpsUser!2026');
+    expect(JSON.stringify(repo.lab)).not.toContain('Example!2026');
     expect(vaultStorage.records.size).toBe(1);
 
     // Wrong password fails
@@ -73,7 +149,7 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
     expect(badPw).toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
 
     // Correct password succeeds as standard user (non-admin) and registers LSASS session
-    const userLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'OpsUser!2026');
+    const userLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'Example!2026');
     expect(userLogon.ok).toBe(true);
     if (!userLogon.ok) throw new Error('Expected ops logon to succeed');
     expect(userLogon.principal.isAdmin).toBe(false);
@@ -83,23 +159,23 @@ describe('MachineSamEngine — Host-authoritative Local SAM & Logon', () => {
 
     // Adding ops to Administrators elevates tokenSids and isAdmin
     await samEngine.addGroupMember(labId, 'server-01', 'Administrators', 'ops');
-    const adminLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'OpsUser!2026');
+    const adminLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'Example!2026');
     expect(adminLogon.ok).toBe(true);
     if (!adminLogon.ok) throw new Error('Expected elevated ops logon to succeed');
     expect(adminLogon.principal.isAdmin).toBe(true);
     expect(adminLogon.principal.tokenSids).toContain('S-1-5-32-544');
 
     // Reopening a lab cannot restore the preset password over a saved SAM account.
-    await samEngine.setUserPassword(labId, 'server-01', 'ops', 'ChangedOps!2026');
-    await samEngine.ensureDefaultSam(labId, 'server-01', { username: 'ops', password: 'OpsUser!2026' });
-    expect(await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'OpsUser!2026'))
+    await samEngine.setUserPassword(labId, 'server-01', 'ops', 'Changed!2026');
+    await samEngine.ensureDefaultSam(labId, 'server-01', { username: 'ops', password: 'Example!2026' });
+    expect(await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'Example!2026'))
       .toMatchObject({ ok: false, code: 'INVALID_CREDENTIALS' });
-    expect(await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'ChangedOps!2026'))
+    expect(await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'Changed!2026'))
       .toMatchObject({ ok: true });
 
     // Disabling account blocks logon
     await samEngine.setUserEnabled(labId, 'server-01', 'ops', false);
-    const disabledLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'ChangedOps!2026');
+    const disabledLogon = await samEngine.authenticateLocal(labId, 'server-01', 'ops', 'Changed!2026');
     expect(disabledLogon).toMatchObject({ ok: false, code: 'ACCOUNT_DISABLED' });
 
     // Built-in accounts cannot be deleted; custom accounts can be deleted cleanly

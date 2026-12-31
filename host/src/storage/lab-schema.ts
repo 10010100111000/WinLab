@@ -69,6 +69,12 @@ const MachineRuntimeBaseSchema = z.object({
       logonScript: z.string().optional(),
       homeDirectory: z.string().optional(),
       passwordLastSet: z.string().optional(),
+      passwordHistory: z.array(z.object({
+        id, purpose: z.literal('local-user-password'), format: z.literal('pbkdf2-sha256')
+      })).optional(),
+      badPasswordCount: z.number().int().nonnegative().optional(),
+      lastBadPasswordAt: z.number().finite().optional(),
+      lockedAt: z.number().finite().optional(),
       credentialRef: z.object({
         id,
         purpose: z.literal('local-user-password'),

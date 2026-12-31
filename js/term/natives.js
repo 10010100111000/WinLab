@@ -1798,8 +1798,9 @@
     const set = u.passwordLastSet;
     const lines = [
       ['User name', sam], ['Full Name', u.displayName || u.fullName || ''], ['Comment', u.description || ''], ["User's comment", ''], ['Country/region code', '000 (System Default)'],
-      ['Account active', u.enabled ? 'Yes' : 'No'], ['Account expires', 'Never'], null,
-      ['Password last set', set ? PSDate(set) : 'Never'], ['Password expires', !set || u.neverExpires ? 'Never' : PSDate(new Date(new Date(set).getTime() + 42 * 864e5))], ['Password changeable', set ? PSDate(set) : 'Never'],
+      ['Account active', !u.enabled ? 'No' : u.locked ? 'Locked' : 'Yes'], ['Account expires', 'Never'], null,
+      ['Password last set', set ? PSDate(set) : 'Never'], ['Password expires', u.passwordExpires ? PSDate(new Date(u.passwordExpires)) : 'Never'],
+      ['Password changeable', u.passwordChangeableDate ? PSDate(new Date(u.passwordChangeableDate)) : 'Never'],
       ['Password required', u.hasPassword ? 'Yes' : 'No'], ['User may change password', u.cannotChange ? 'No' : 'Yes'], null,
       ['Workstations allowed', 'All'], ['Logon script', u.scriptPath || ''], ['User profile', u.profilePath || ''], ['Home directory', u.homeDirectory || ''], ['Last logon', u.lastLogon ? PSDate(u.lastLogon) : 'Never'], null,
       ['Logon hours allowed', 'All'], null,
@@ -1976,8 +1977,8 @@
     row('Minimum password length', p.minLength);
     row('Length of password history maintained', p.history || 'None');
     row('Lockout threshold', p.lockoutThreshold || 'Never');
-    row('Lockout duration (minutes)', p.lockoutMinutes || 10);
-    row('Lockout observation window (minutes)', p.lockoutWindowMinutes || p.lockoutMinutes || 10);
+    row('Lockout duration (minutes)', p.lockoutMinutes ?? 10);
+    row('Lockout observation window (minutes)', p.lockoutWindowMinutes ?? 10);
     row('Computer role', role);
     return netOk(io);
   }

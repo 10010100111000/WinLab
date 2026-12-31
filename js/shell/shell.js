@@ -137,6 +137,38 @@
   }
 
   let chooseUserNext = false;
+  function changeLocalPassword(username, current, reason) {
+    const field = placeholder => h('input', { type: 'password', placeholder, autocomplete: 'new-password' });
+    const next = field('New password'), confirm = field('Confirm password');
+    const message = h('div.msg', reason);
+    let pending = false;
+    const submit = async () => {
+      if (pending) return;
+      if (next.value !== confirm.value) {
+        message.textContent = 'The passwords do not match.';
+        confirm.focus();
+        return;
+      }
+      pending = true;
+      const result = await WS.sam.changePassword(username, current, next.value);
+      pending = false;
+      if (!result.ok) {
+        message.textContent = result.error;
+        next.value = confirm.value = '';
+        next.focus();
+        return;
+      }
+      next.value = confirm.value = '';
+      login();
+    };
+    confirm.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+    showOverlay('login', h('div.bg', { style: { background: wallpaperStyle(), zIndex: -1 } }),
+      h('div.name', username), h('div.pw', next),
+      h('div.pw', confirm, h('button', { onClick: submit, title: 'Change password' }, '→')),
+      message, h('div.other-user', { onClick: () => { if (!pending) login(); } }, 'Cancel'));
+    next.focus();
+  }
+
   function login() {
     // This is the simulated Windows sign-in UI. Keep browser password managers
     // from injecting web credentials into local or domain logon prompts.
@@ -317,6 +349,7 @@
       const resumeLogonId = resuming && WS.session.logonId;
       const prefix = attemptedName.split('\\')[0].toLowerCase();
       const explicitLocal = attemptedName.includes('\\') && (prefix === '.' || prefix === WS.sys.name.toLowerCase());
+      let localTarget;
       let identity = null, accountName = attemptedName, accountDomain = system.domain || WS.sys.name;
       try {
         if (WS.sys.isDC()) {
@@ -398,6 +431,7 @@
             accountName = identity.principalName;
             accountDomain = system.domain;
           } else {
+            localTarget = localUser;
             identity = await signInLocal(localUser, pw.value, resumeLogonId);
             accountName = identity.principalName;
             accountDomain = WS.sys.name;
@@ -405,12 +439,19 @@
         } else {
           if (attemptedName.includes('\\') && !explicitLocal) { genericFailure(); return; }
           const localName = attemptedName.includes('\\') ? attemptedName.slice(attemptedName.indexOf('\\') + 1) : attemptedName;
+          localTarget = localName;
           identity = await signInLocal(localName, pw.value, resumeLogonId);
           accountName = identity.principalName;
           accountDomain = WS.sys.name;
         }
       } catch (cause) {
-        recordLogon(4625, attemptedName, system.domain || WS.sys.name, null, cause && cause.code || 'Authentication failed.');
+        recordLogon(4625, attemptedName, localTarget ? WS.sys.name : system.domain || WS.sys.name, null, cause && cause.code || 'Authentication failed.');
+        if (localTarget && ['PASSWORD_MUST_CHANGE', 'PASSWORD_EXPIRED'].includes(cause?.code)) {
+          const current = pw.value;
+          pw.value = '';
+          changeLocalPassword(localTarget, current, cause.message);
+          return;
+        }
         revealLogin();
         msg.textContent = cause && cause.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'
           ? 'The Domain Controller is unavailable. Check the network connection and try again.'

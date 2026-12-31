@@ -1,3 +1,4 @@
+import type { LocalAccountPolicy } from '../machine/LocalAccountPolicy';
 import type { LabPackageSpec } from '../../labs/schema';
 import type { LabRepository } from '../../storage/LabRepository';
 import { SecretVault } from '../../storage/SecretVault';
@@ -91,7 +92,10 @@ export class LabServices {
     this.machineTrustVault = new MachineTrustVault();
     this.lsassSessionEngine = new LsassSessionEngine();
     this.machineStateEngine = new MachineStateEngine(repository);
-    this.machineSamEngine = new MachineSamEngine(repository, this.secretVault, this.lsassSessionEngine);
+    this.machineSamEngine = new MachineSamEngine(repository, this.secretVault, this.lsassSessionEngine, {
+      now: id => world.requireMachine(id).clock.now().getTime(),
+      policy: id => world.requireMachine(id).getExtensionState<{ policy?: Partial<LocalAccountPolicy> }>('os.security')?.policy ?? {}
+    });
     this.networkEngine = new NetworkEngine(repository, undefined, world.network);
     this.directoryEngine = new DirectoryEngine(repository, this.secretVault);
     this.authenticationEngine = new DirectoryAuthenticationEngine(

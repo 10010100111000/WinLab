@@ -1,9 +1,17 @@
+import { clearFailures, defaultPolicy, expired, locked, meetsPasswordPolicy, passwordDates, recordFailure, tooYoung,
+  type LocalAccountPolicy, type SamEnvironment } from './LocalAccountPolicy';
 import type { LabRecord, LocalSamGroupRecord, LocalSamState, LocalSamUserRecord, MachineId } from '../../types';
 import type { LabRepository } from '../../storage/LabRepository';
 import type { SecretVault } from '../../storage/SecretVault';
 import type { LsassLogonSession, LsassSessionEngine } from '../security/LsassSessionEngine';
 
-export type LocalSamUserView = Omit<LocalSamUserRecord, 'credentialRef'> & { hasPassword: boolean };
+export type LocalSamUserView = Omit<LocalSamUserRecord, 'credentialRef' | 'passwordHistory'> & {
+  hasPassword: boolean;
+  locked: boolean;
+  passwordExpired: boolean;
+  passwordExpires: string | null;
+  passwordChangeableDate: string | null;
+};
 
 export interface LocalSamProjection {
   machineId: string;
@@ -43,24 +51,17 @@ export type LocalLogonResult =
         | 'LOCAL_SAM_UNAVAILABLE_ON_DC'
         | 'INVALID_CREDENTIALS'
         | 'ACCOUNT_DISABLED'
+        | 'ACCOUNT_LOCKED'
+        | 'PASSWORD_EXPIRED'
+        | 'PASSWORD_MUST_CHANGE'
         | 'MACHINE_NOT_FOUND';
       message: string;
     };
 
-const VALID_USERNAME_RE = /^[^\\/:*?"<>|+=;,[\]]{1,64}$/;
+type VerificationResult = Extract<LocalLogonResult, { ok: false }> |
+  { ok: true; user: LocalSamUserRecord; sam: LocalSamState; computerName: string };
 
-function deterministicMachineSid(machineId: string): string {
-  let h1 = 2166136261;
-  let h2 = 16777619;
-  let h3 = 3735928559;
-  for (let i = 0; i < machineId.length; i += 1) {
-    const c = machineId.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
-    h2 = Math.imul(h2 ^ (c + i), 2246822519) >>> 0;
-    h3 = Math.imul(h3 ^ (c * 31), 3266489917) >>> 0;
-  }
-  return `S-1-5-21-${(h1 % 3_000_000_000) + 100_000}-${(h2 % 3_000_000_000) + 100_000}-${(h3 % 3_000_000_000) + 100_000}`;
-}
+const VALID_USERNAME_RE = /^[^\\/:*?"<>|+=;,[\]]{1,64}$/;
 
 // Built-in local groups by OS profile. Windows 11 Pro ships 21; Windows
 // Server 2025 ships the same set plus Storage Replica Administrators.
@@ -104,7 +105,8 @@ function isWorkstation(lab: LabRecord, machineId: MachineId): boolean {
 }
 
 function buildDefaultSam(machineId: string, workstation = false): LocalSamState {
-  const machineSid = deterministicMachineSid(machineId);
+  // Generated once for this installation, persisted with the SAM.
+  const machineSid = 'S-1-5-21-' + crypto.getRandomValues(new Uint32Array(3)).join('-');
   const adminSid = `${machineSid}-500`;
   const guestSid = `${machineSid}-501`;
   return {
@@ -164,22 +166,27 @@ const ZH_BUILTIN_DESCRIPTIONS: Record<string, string> = {
 const canonicalDescription = (description?: string) =>
   description && ZH_BUILTIN_DESCRIPTIONS[description] ? ZH_BUILTIN_DESCRIPTIONS[description] : description;
 
-function projectUser(user: LocalSamUserRecord): LocalSamUserView {
-  const { credentialRef, ...properties } = user;
+function projectUser(user: LocalSamUserRecord, policy: LocalAccountPolicy, now: number): LocalSamUserView {
+  const { credentialRef, passwordHistory: _history, ...properties } = user;
+  const dates = passwordDates(user, policy);
   const builtIn = /-(500|501|503|504)$/.test(user.sid);
   return {
     ...properties,
     ...(builtIn ? { description: canonicalDescription(properties.description) } : {}),
     ...(user.sid.endsWith('-501') && properties.fullName === '来宾' ? { fullName: '' } : {}),
+    locked: locked(user, policy, now),
+    passwordExpired: expired(user, policy, now),
+    passwordExpires: dates.expires === null ? null : new Date(dates.expires).toISOString(),
+    passwordChangeableDate: dates.changeable === null ? null : new Date(dates.changeable).toISOString(),
     hasPassword: Boolean(credentialRef)
   };
 }
 
-function projectSam(machineId: string, sam: LocalSamState): LocalSamProjection {
+function projectSam(machineId: string, sam: LocalSamState, policy: LocalAccountPolicy, now: number): LocalSamProjection {
   return {
     machineId,
     machineSid: sam.machineSid,
-    users: Object.values(sam.users).map(projectUser).sort((a, b) => a.name.localeCompare(b.name)),
+    users: Object.values(sam.users).map(user => projectUser(user, policy, now)).sort((a, b) => a.name.localeCompare(b.name)),
     groups: Object.values(sam.groups)
       .map(g => ({
         ...g,
@@ -320,8 +327,29 @@ export class MachineSamEngine {
   constructor(
     private readonly repository: LabRepository,
     private readonly secretVault: SecretVault,
-    private readonly lsassSessionEngine: LsassSessionEngine
+    private readonly lsassSessionEngine: LsassSessionEngine,
+    private readonly env: SamEnvironment = { now: Date.now, policy: () => ({}) }
   ) {}
+
+  private policy(machineId: string): LocalAccountPolicy {
+    return { ...defaultPolicy, ...this.env.policy(machineId) };
+  }
+
+  private project(machineId: string, sam: LocalSamState): LocalSamProjection {
+    return projectSam(machineId, sam, this.policy(machineId), this.env.now(machineId));
+  }
+
+  private validateFlags(user: LocalUserProperties) {
+    if (user.mustChange && (user.cannotChange || user.passwordNeverExpires)) {
+      throw new LocalSamError('InvalidArgument', 'A required password change conflicts with these account settings.');
+    }
+  }
+
+  private validatePassword(machineId: string, password: string, name: string, fullName?: string) {
+    if (!meetsPasswordPolicy(password, name, fullName, this.policy(machineId))) {
+      throw new LocalSamError('InvalidPassword', 'The password does not meet the password policy requirements.');
+    }
+  }
 
   async ensureDefaultSam(
     labId: string,
@@ -345,13 +373,13 @@ export class MachineSamEngine {
       const repairs: Array<{ name: string; ref: NonNullable<Awaited<ReturnType<MachineSamEngine['storePassword']>>> }> = [];
       for (const preset of presetUsers) {
         const user = findUserEntry(existing, preset.username)?.[1];
-        if (!user) continue;
+        if (!user || (!user.credentialRef && user.passwordLastSet)) continue;
         if (user.credentialRef && await this.secretVault.has(labId, user.credentialRef, machineId)) continue;
         const ref = await this.storePassword(labId, machineId, preset.password);
         if (ref) repairs.push({ name: preset.username, ref });
       }
       const missingGroups = presetGroups.some(g => !findGroupEntry(existing, g.name));
-      if (!repairs.length && !missingGroups) return projectSam(machineId, existing);
+      if (!repairs.length && !missingGroups) return this.project(machineId, existing);
       const projection = await this.repository.mutateLab(labId, lab => {
         const sam = lab.runtimeState.machines[machineId]?.localSam;
         if (!sam) throw new Error(`Machine not found in Lab: ${machineId}`);
@@ -360,12 +388,12 @@ export class MachineSamEngine {
           const user = findUserEntry(sam, repair.name)?.[1];
           if (user) {
             user.credentialRef = repair.ref;
-            user.passwordLastSet = new Date().toISOString();
+            user.passwordLastSet = new Date(this.env.now(machineId)).toISOString();
           }
         }
         lab.runtimeState.machines[machineId].revision += 1;
         lab.metadata.runtimeRevision += 1;
-        return { value: projectSam(machineId, sam), changed: true };
+        return { value: this.project(machineId, sam), changed: true };
       });
       return projection;
     }
@@ -381,7 +409,7 @@ export class MachineSamEngine {
         const runtime = lab.runtimeState.machines[machineId];
         if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
         if (runtime.localSam && !unseeded) {
-          return { value: { projection: projectSam(machineId, runtime.localSam), seeded: false }, changed: false };
+          return { value: { projection: this.project(machineId, runtime.localSam), seeded: false }, changed: false };
         }
         const sam = runtime.localSam ?? buildDefaultSam(machineId, isWorkstation(lab, machineId));
         if (name) {
@@ -393,7 +421,7 @@ export class MachineSamEngine {
           if (admins && !admins.members.includes(user.sid)) admins.members.push(user.sid);
           if (credentialRef) {
             user.credentialRef = credentialRef;
-            user.passwordLastSet = new Date().toISOString();
+            user.passwordLastSet = new Date(this.env.now(machineId)).toISOString();
           }
         }
         // Preset users (Lab 02 alice/bob ordinary; Lab 20 fixtures may
@@ -422,14 +450,14 @@ export class MachineSamEngine {
           }
           if (extra.ref) {
             user.credentialRef = extra.ref;
-            user.passwordLastSet = new Date().toISOString();
+            user.passwordLastSet = new Date(this.env.now(machineId)).toISOString();
           }
         }
         seedPresetGroups(sam, machineId, presetGroups);
         runtime.localSam = sam;
         runtime.revision += 1;
         lab.metadata.runtimeRevision += 1;
-        return { value: { projection: projectSam(machineId, sam), seeded: true }, changed: true };
+        return { value: { projection: this.project(machineId, sam), seeded: true }, changed: true };
       });
       if (!seeded) {
         if (credentialRef) await this.secretVault.delete(labId, credentialRef, machineId);
@@ -446,7 +474,11 @@ export class MachineSamEngine {
   async verifyPromotionAdministrator(labId: string, machineId: MachineId, principalSid: string, password: string): Promise<boolean> {
     const lab = await this.repository.getLab(labId);
     if (isActiveDomainController(lab, machineId)) return false;
-    const user = findUserEntry(lab.runtimeState.machines[machineId]?.localSam ?? buildDefaultSam(machineId, isWorkstation(lab, machineId)), principalSid)?.[1];
+    const sam = lab.runtimeState.machines[machineId]?.localSam;
+    if (!sam) return false;
+    const user = findUserEntry(sam, principalSid)?.[1];
+    if (!user || user.mustChange || expired(user, this.policy(machineId), this.env.now(machineId)) ||
+        locked(user, this.policy(machineId), this.env.now(machineId))) return false;
     return !!user?.enabled && /-500$/.test(user.sid) && !!user.credentialRef
       && await this.secretVault.verify(labId, user.credentialRef, password, machineId);
   }
@@ -455,7 +487,8 @@ export class MachineSamEngine {
     const lab = await this.repository.getLab(labId);
     const runtime = lab.runtimeState.machines[machineId];
     if (!runtime) throw new Error(`Machine not found in Lab: ${machineId}`);
-    return projectSam(machineId, runtime.localSam ?? buildDefaultSam(machineId, isWorkstation(lab, machineId)));
+    if (!runtime.localSam) throw new LocalSamError('SamNotInitialized', 'Local SAM is not initialized.');
+    return this.project(machineId, runtime.localSam);
   }
 
   private mutate(labId: string, machineId: MachineId, change: (sam: LocalSamState) => void): Promise<LocalSamProjection> {
@@ -469,7 +502,7 @@ export class MachineSamEngine {
       change(sam);
       runtime.revision += 1;
       lab.metadata.runtimeRevision += 1;
-      return { value: projectSam(machineId, sam), changed: true };
+      return { value: this.project(machineId, sam), changed: true };
     });
   }
 
@@ -480,14 +513,18 @@ export class MachineSamEngine {
   async createUser(labId: string, machineId: MachineId, input: CreateLocalUserInput): Promise<LocalSamProjection> {
     const name = validateName(input.name);
     const { name: _name, password, ...properties } = input;
+    this.validateFlags(properties);
+    if (password !== undefined || this.policy(machineId).minLength > 0) {
+      this.validatePassword(machineId, password ?? '', name, properties.fullName);
+    }
     const credentialRef = await this.storePassword(labId, machineId, password);
     try {
       return await this.mutate(labId, machineId, sam => {
         checkNameAvailable(sam, name);
-        const user = insertUser(sam, machineId, name, properties);
+        const user = insertUser(sam, machineId, name, { ...properties, passwordNeverExpires: properties.passwordNeverExpires ?? false });
         if (credentialRef) {
           user.credentialRef = credentialRef;
-          user.passwordLastSet = new Date().toISOString();
+          user.passwordLastSet = new Date(this.env.now(machineId)).toISOString();
         }
       });
     } catch (error) {
@@ -496,25 +533,67 @@ export class MachineSamEngine {
     }
   }
 
-  async setUserPassword(labId: string, machineId: MachineId, username: string, password: string): Promise<LocalSamProjection> {
+  async setUserPassword(labId: string, machineId: MachineId, username: string, password: string) {
+    return this.replacePassword(labId, machineId, username, password);
+  }
+
+  async changePassword(labId: string, machineId: MachineId, username: string, current: string, password: string) {
+    const result = await this.verifyLocal(labId, machineId, username, current);
+    if (!result.ok) throw new LocalSamError(result.code, result.message);
+    const { user } = result;
+    if (user.cannotChange || tooYoung(user, this.policy(machineId), this.env.now(machineId))) {
+      throw new LocalSamError('AccessDenied', 'You cannot change your password at this time.');
+    }
+    return this.replacePassword(labId, machineId, user.sid, password, user);
+  }
+
+  private async replacePassword(labId: string, machineId: MachineId, username: string, password: string,
+    verified?: LocalSamUserRecord): Promise<LocalSamProjection> {
+    const snapshot = (await this.repository.getLab(labId)).runtimeState.machines[machineId]?.localSam;
+    if (!snapshot) throw new LocalSamError('UserNotFound', 'Local account not found.');
+    const previous = verified ?? requireUser(snapshot, username)[1];
+    this.validatePassword(machineId, password, previous.name, previous.fullName);
+    const depth = this.policy(machineId).history;
+    const prior = [...(previous.credentialRef ? [previous.credentialRef] : []), ...(previous.passwordHistory ?? [])];
+    if (verified) {
+      for (const ref of prior.slice(0, depth)) {
+        if (await this.secretVault.verify(labId, ref, password, machineId)) {
+          throw new LocalSamError('InvalidPassword', 'Choose a password not used recently.');
+        }
+      }
+    }
     const credentialRef = await this.storePassword(labId, machineId, password);
+    const retained = prior.slice(0, Math.max(0, depth - 1));
+    let projection: LocalSamProjection;
     try {
-      return await this.mutate(labId, machineId, sam => {
-        const [, user] = requireUser(sam, username);
+      projection = await this.mutate(labId, machineId, sam => {
+        const [, user] = requireUser(sam, previous.sid);
+        if (user.credentialRef?.id !== previous.credentialRef?.id || user.name !== previous.name ||
+            (verified && (!user.enabled || user.cannotChange || locked(user, this.policy(machineId), this.env.now(machineId))))) {
+          throw new LocalSamError('AccountChanged', 'The account changed. Try again.');
+        }
         if (credentialRef) user.credentialRef = credentialRef;
         else delete user.credentialRef;
-        user.passwordLastSet = new Date().toISOString();
+        user.passwordHistory = retained;
+        user.passwordLastSet = new Date(this.env.now(machineId)).toISOString();
         user.mustChange = false;
       });
     } catch (error) {
       if (credentialRef) await this.secretVault.delete(labId, credentialRef, machineId);
       throw error;
     }
+    for (const ref of prior.slice(retained.length)) await this.secretVault.delete(labId, ref, machineId);
+    return projection;
   }
 
-  updateUser(labId: string, machineId: MachineId, username: string, properties: LocalUserProperties) {
+  updateUser(labId: string, machineId: MachineId, username: string, properties: LocalUserProperties, unlock = false) {
     const patch = Object.fromEntries(Object.entries(properties).filter(([, value]) => value !== undefined));
-    return this.mutate(labId, machineId, sam => { Object.assign(requireUser(sam, username)[1], patch); });
+    return this.mutate(labId, machineId, sam => {
+      const [, user] = requireUser(sam, username);
+      Object.assign(user, patch);
+      this.validateFlags(user);
+      if (unlock) clearFailures(user);
+    });
   }
 
   setUserEnabled(labId: string, machineId: MachineId, username: string, enabled: boolean) {
@@ -532,15 +611,20 @@ export class MachineSamEngine {
     });
   }
 
-  deleteUser(labId: string, machineId: MachineId, username: string) {
-    return this.mutate(labId, machineId, sam => {
+  async deleteUser(labId: string, machineId: MachineId, username: string) {
+    const discarded: NonNullable<LocalSamUserRecord['credentialRef']>[] = [];
+    const projection = await this.mutate(labId, machineId, sam => {
       const [key, user] = requireUser(sam, username);
       if (user.sid.endsWith('-500') || user.sid.endsWith('-501')) {
         throw new LocalSamError('AccessDenied', `Built-in account "${user.name}" cannot be deleted.`);
       }
+      if (user.credentialRef) discarded.push(user.credentialRef);
+      discarded.push(...(user.passwordHistory ?? []));
       delete sam.users[key];
       removePrincipalFromGroups(sam, user.sid);
     });
+    for (const ref of discarded) await this.secretVault.delete(labId, ref, machineId);
+    return projection;
   }
 
   createGroup(labId: string, machineId: MachineId, groupName: string, description: string, members: string[] = []) {
@@ -603,19 +687,7 @@ export class MachineSamEngine {
     });
   }
 
-  /**
-   * Authoritative local SAM interactive authentication.
-   * Rejects on active Domain Controllers (which have no local SAM logon authority),
-   * verifies PBKDF2 password verifier in SecretVault, computes local group token SIDs,
-   * and registers an interactive session in LsassSessionEngine.
-   */
-  async authenticateLocal(
-    labId: string,
-    machineId: MachineId,
-    username: string,
-    password: string,
-    resumeLogonId?: string
-  ): Promise<LocalLogonResult> {
+  private async verifyLocal(labId: string, machineId: MachineId, username: string, password: string): Promise<VerificationResult> {
     const lab = await this.repository.getLab(labId);
     const def = lab.blueprint.machines[machineId];
     const runtime = lab.runtimeState.machines[machineId];
@@ -630,49 +702,76 @@ export class MachineSamEngine {
       };
     }
 
-    let sam = runtime.localSam ?? buildDefaultSam(machineId, isWorkstation(lab, machineId));
+    const sam = runtime.localSam;
+    if (!sam) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'Local SAM is not initialized.' };
     const entry = findUserEntry(sam, username);
     if (!entry) {
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
     }
-    let [, user] = entry;
+    const [, user] = entry;
     if (!user.enabled) {
       return { ok: false, code: 'ACCOUNT_DISABLED', message: 'Your account has been disabled. Please see your system administrator.' };
     }
 
-    if (user.credentialRef) {
-      const valid = await this.secretVault.verify(labId, user.credentialRef, password, machineId);
-      if (!valid) {
-        return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+
+    const policy = this.policy(machineId);
+    const denied = { ok: false, code: 'ACCOUNT_LOCKED', message: 'The account is locked.' } as const;
+    if (locked(user, policy, this.env.now(machineId))) return denied;
+    const valid = user.credentialRef
+      ? await this.secretVault.verify(labId, user.credentialRef, password, machineId)
+      : password.length === 0;
+    return this.repository.mutateLab<VerificationResult>(labId, current => {
+      const machine = current.runtimeState.machines[machineId];
+      const state = machine?.localSam;
+      const account = state && findUserEntry(state, user.sid)?.[1];
+      const invalid = { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' } as const;
+      if (!state || !account || !account.enabled || account.name !== user.name ||
+          account.credentialRef?.id !== user.credentialRef?.id || isActiveDomainController(current, machineId)) {
+        return { value: invalid, changed: false };
       }
-    } else if (password.length > 0) {
-      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
-    }
+      const now = this.env.now(machineId);
+      if (locked(account, policy, now)) return { value: denied, changed: false };
+      const changed = !valid || account.badPasswordCount !== undefined || account.lockedAt !== undefined;
+      if (valid) clearFailures(account);
+      else recordFailure(account, policy, now);
+      if (changed) {
+        machine.revision += 1;
+        current.metadata.runtimeRevision += 1;
+      }
+      if (!valid) return { value: locked(account, policy, now) ? denied : invalid, changed };
+      const computerName = (machine.domainMembership?.computerName || def.displayName || machineId)
+        .trim().split('.')[0].toUpperCase();
+      return { value: { ok: true, user: account, sam: state, computerName }, changed };
+    });
+  }
 
-    const latest = await this.repository.getLab(labId);
-    if (isActiveDomainController(latest, machineId)) {
-      return { ok: false, code: 'LOCAL_SAM_UNAVAILABLE_ON_DC', message: 'Local SAM is not available on a domain controller.' };
+  /**
+   * Authoritative local SAM interactive authentication.
+   * Rejects on active Domain Controllers (which have no local SAM logon authority),
+   * verifies PBKDF2 password verifier in SecretVault, computes local group token SIDs,
+   * and registers an interactive session in LsassSessionEngine.
+   */
+  async authenticateLocal(
+    labId: string,
+    machineId: MachineId,
+    username: string,
+    password: string,
+    resumeLogonId?: string
+  ): Promise<LocalLogonResult> {
+    const checked = await this.verifyLocal(labId, machineId, username, password);
+    if (!checked.ok) return checked;
+    const { user, sam, computerName } = checked;
+    if (user.mustChange) {
+      return { ok: false, code: 'PASSWORD_MUST_CHANGE', message: 'Your password must be changed before signing in.' };
     }
-    sam = latest.runtimeState.machines[machineId]?.localSam ?? buildDefaultSam(machineId, isWorkstation(latest, machineId));
-    const current = findUserEntry(sam, user.sid)?.[1];
-    if (!current || current.credentialRef?.id !== user.credentialRef?.id) {
-      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+    if (expired(user, this.policy(machineId), this.env.now(machineId))) {
+      return { ok: false, code: 'PASSWORD_EXPIRED', message: 'Your password has expired.' };
     }
-    if (!current.enabled) {
-      return { ok: false, code: 'ACCOUNT_DISABLED', message: 'Your account has been disabled.' };
-    }
-    user = current;
-
     const groupSids = Object.values(sam.groups)
       .filter(g => g.members.some(m => m.toLowerCase() === user.sid.toLowerCase()))
       .map(g => g.sid);
     const tokenSids = [...new Set([user.sid, 'S-1-5-11', ...groupSids])];
-    const isAdmin = tokenSids.includes('S-1-5-32-544') || user.sid.endsWith('-500');
-    const computerName = (runtime.domainMembership?.computerName || def.displayName || machineId)
-      .trim()
-      .split('.')[0]
-      .toUpperCase();
-
+    const isAdmin = tokenSids.includes('S-1-5-32-544');
     const locked = resumeLogonId ? this.lsassSessionEngine.getCurrentInteractiveSession(labId, machineId) : null;
     if (resumeLogonId && (!locked || locked.logonId !== resumeLogonId
       || locked.authPackage !== 'NTLM' || locked.principalSid !== user.sid)) {

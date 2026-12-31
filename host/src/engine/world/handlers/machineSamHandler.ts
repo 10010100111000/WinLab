@@ -32,7 +32,14 @@ export async function handleMachineSamRequest(
   const operations: Record<string, () => Promise<LocalSamProjection>> = {
     'machine.sam.list': () => sam.getProjection(labId, machineId),
     'machine.sam.user.create': () => sam.createUser(labId, machineId, newUser.parse(args)),
-    'machine.sam.user.update': () => sam.updateUser(labId, machineId, account.parse(args).username, userProperties.parse(args)),
+    'machine.sam.user.update': () => {
+      const { username, unlock } = account.extend({ unlock: z.boolean().optional() }).parse(args);
+      return sam.updateUser(labId, machineId, username, userProperties.parse(args), unlock);
+    },
+    'machine.sam.user.change-password': () => {
+      const { username, current, password } = account.extend({ current: z.string(), password: z.string() }).parse(args);
+      return sam.changePassword(labId, machineId, username, current, password);
+    },
     'machine.sam.user.set-password': () => {
       const { username, password } = account.extend({ password: z.string() }).parse(args);
       return sam.setUserPassword(labId, machineId, username, password);

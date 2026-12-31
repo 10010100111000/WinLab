@@ -89,6 +89,10 @@ export interface LocalSamUserRecord {
   logonScript?: string;
   homeDirectory?: string;
   passwordLastSet?: string;
+  passwordHistory?: SecretRef[];
+  badPasswordCount?: number;
+  lastBadPasswordAt?: number;
+  lockedAt?: number;
   credentialRef?: SecretRef;
 }
 
