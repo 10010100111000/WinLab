@@ -393,6 +393,16 @@ export class RegistryEngine {
       set(ev,'ImagePath','REG_EXPAND_SZ','C:\\Windows\\system32\\svchost.exe -k LocalServiceNetworkRestricted -p');
       set(ev,'ObjectName','REG_SZ','NT AUTHORITY\\LocalService');
       set(ev,'DisplayName','REG_SZ','Windows Event Log');
+      // UAC policy defaults at their real Windows location; the host
+      // AppInfo/UacPolicyAuthority reads this key, Group Policy writes it.
+      const uac='HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
+      set(uac,'EnableLUA','REG_DWORD',1);
+      set(uac,'FilterAdministratorToken','REG_DWORD',0);
+      set(uac,'ConsentPromptBehaviorAdmin','REG_DWORD',5);
+      set(uac,'ConsentPromptBehaviorUser','REG_DWORD',3);
+      set(uac,'PromptOnSecureDesktop','REG_DWORD',1);
+      set(uac,'LocalAccountTokenFilterPolicy','REG_DWORD',0);
+      set(uac,'EnableVirtualization','REG_DWORD',1);
       this.state.seeded=true;this.machine.markPluginStateDirty();
     }
     if (labId==='windows-registry' && !this.state.labSeeded && users?.aliceSid && users?.bobSid) {

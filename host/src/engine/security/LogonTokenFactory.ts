@@ -19,6 +19,9 @@ export type LogonTokenPolicy = {
   rights?: UserRights;
   enableLUA?: boolean;
   filterAdministratorToken?: boolean;
+  /** Remote UAC: 1 lets local admin accounts keep a full token over the network. */
+  localAccountTokenFilterPolicy?: boolean;
+  enableVirtualization?: boolean;
 };
 export type ReadLogonTokenPolicy = (scope: TokenScope) => LogonTokenPolicy;
 
@@ -39,7 +42,15 @@ export function makeLogonToken(input: {
   fixtureIntegrity?: IntegrityLevel;
 }, policy: LogonTokenPolicy) {
   const userSid = input.principalSid.toUpperCase();
-  const desktop = logonGroups[input.logonType] === 'S-1-5-4' || logonGroups[input.logonType] === 'S-1-5-14';
+  // Interactive desktop logons (console or remote) are the only ones
+  // Admin Approval Mode splits. Service/Batch/Network logons never get
+  // an interactive UAC prompt; network logons have their own remote-UAC
+  // filtering below. Unlock/NewCredentials reuse or clone an existing
+  // token and are not split here.
+  const consoleLogon = ['Interactive', 'CachedInteractive'].includes(input.logonType);
+  const interactiveSession = consoleLogon
+    || ['RemoteInteractive', 'CachedRemoteInteractive'].includes(input.logonType);
+  const networkLogon = ['Network', 'NetworkCleartext'].includes(input.logonType);
   const { highPart, lowPart } = logonLuid(input.logonId);
   const logonSid = 'S-1-5-5-' + (highPart >>> 0) + '-' + lowPart;
   const supplied = (input.tokenSids ?? []).map(sid => sid.toUpperCase());
@@ -49,7 +60,7 @@ export function makeLogonToken(input: {
     : supplied.includes(administrators));
   const sids = new Set([
     'S-1-1-0', ...(input.local && isAdmin ? ['S-1-5-114'] : []),
-    ...supplied, ...provided.keys(), logonGroups[input.logonType], ...(desktop ? ['S-1-2-1'] : []),
+    ...supplied, ...provided.keys(), logonGroups[input.logonType], ...(consoleLogon ? ['S-1-2-1'] : []),
     'S-1-5-11', 'S-1-5-15', ...(input.local ? ['S-1-5-113'] : []),
     'S-1-2-0', ...(input.local ? ['S-1-5-64-10'] : []),
     ...(userSid === system ? [administrators] : [])
@@ -69,13 +80,25 @@ export function makeLogonToken(input: {
     });
   groups.push({ sid: logonSid, attributes: (enabled | Group.SE_GROUP_MANDATORY | Group.SE_GROUP_LOGON_ID) >>> 0 });
 
-  const split = desktop && isAdmin && userSid !== system && policy.enableLUA !== false
-    && (!/-500$/.test(userSid) || policy.filterAdministratorToken === true);
+  const builtInAdministrator = /-500$/.test(userSid);
+  const split = interactiveSession && isAdmin && userSid !== system && policy.enableLUA !== false
+    && (!builtInAdministrator || policy.filterAdministratorToken === true);
+  // Remote UAC restrictions: a local admin account (not the built-in
+  // Administrator, not a domain admin) authenticating over the network
+  // receives a filtered token with no linked full token, unless
+  // LocalAccountTokenFilterPolicy=1.
+  const remoteFiltered = networkLogon && isAdmin && userSid !== system && input.local
+    && !builtInAdministrator && policy.enableLUA !== false
+    && policy.localAccountTokenFilterPolicy !== true;
   const integrityLevel: IntegrityLevel = input.fixtureIntegrity ?? (['S-1-5-18', 'S-1-5-19', 'S-1-5-20'].includes(userSid)
-    ? 'System' : isAdmin && desktop ? 'High' : 'Medium');
-  const kind: TokenKind = ['Network', 'NetworkCleartext'].includes(input.logonType)
+    ? 'System' : isAdmin && !remoteFiltered ? 'High' : 'Medium');
+  const kind: TokenKind = networkLogon
     ? { tokenType: 'TokenImpersonation', impersonationLevel: 'SecurityImpersonation' }
     : { tokenType: 'TokenPrimary', impersonationLevel: null };
+  // Virtualization is token metadata only: allowed/enabled for a
+  // Medium interactive token (standard user or filtered admin).
+  const virtualization = policy.enableVirtualization !== false && interactiveSession
+    && userSid !== system && integrityLevel === 'Medium';
   const domainUsers = userSid.slice(0, userSid.lastIndexOf('-')) + '-513';
   const primaryGroupSid = input.primaryGroupSid && sids.has(input.primaryGroupSid)
     ? input.primaryGroupSid : !input.local && sids.has(domainUsers) ? domainUsers : users;
@@ -87,16 +110,24 @@ export function makeLogonToken(input: {
     defaultDacl: [...new Set([system, userSid, ...(isAdmin ? [administrators] : [])])]
       .map(sid => ({ sid, type: 'allow', rights: 'F' })),
     integrityLevel, elevationType: split ? 'TokenElevationTypeFull' : 'TokenElevationTypeDefault',
-    isElevated: isAdmin && (desktop || userSid === system), restrictedSids: [], sessionId: input.sessionId
+    isElevated: isAdmin && !remoteFiltered, restrictedSids: [], sessionId: input.sessionId,
+    virtualizationAllowed: virtualization, virtualizationEnabled: virtualization
   };
-  if (!split) return { current: common };
-  const filtered = groups.map(group => [administrators, 'S-1-5-114'].includes(group.sid)
+  // Filtering marks the admin SIDs deny-only; it never deletes them and
+  // never mutates the full token, which stays intact as the linked
+  // partner (interactive) or is simply not issued (remote).
+  const filteredGroups = groups.map(group => [administrators, 'S-1-5-114'].includes(group.sid)
     ? { sid: group.sid, attributes: Group.SE_GROUP_USE_FOR_DENY_ONLY } : group);
-  return { current: {
-    ...common, groups: filtered,
-    privileges: tokenPrivileges(userSid, filtered.filter(isEnabledGroup).map(group => group.sid), policy.rights ?? {}),
+  const filteredSeed = (withVirtualization: boolean): TokenSeed => ({
+    ...common, groups: filteredGroups,
+    privileges: tokenPrivileges(userSid, filteredGroups.filter(isEnabledGroup).map(group => group.sid), policy.rights ?? {}),
     ownerSid: userSid,
     defaultDacl: common.defaultDacl.filter(ace => ace.sid !== administrators),
-    integrityLevel: 'Medium', elevationType: 'TokenElevationTypeLimited', isElevated: false
-  } satisfies TokenSeed, linked: common };
+    integrityLevel: 'Medium', elevationType: 'TokenElevationTypeLimited', isElevated: false,
+    virtualizationAllowed: withVirtualization, virtualizationEnabled: withVirtualization
+  });
+  if (remoteFiltered) return { current: filteredSeed(false) };
+  if (!split) return { current: common };
+  const filteredVirtualization = policy.enableVirtualization !== false;
+  return { current: filteredSeed(filteredVirtualization), linked: common };
 }

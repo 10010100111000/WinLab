@@ -85,8 +85,8 @@
             if (a !== 'Continue') return;
             const session = WS.session;
             if (!session || !session.principalSid) { err(`${p} is not accessible.\n\nAccess is denied.`); return; }
-            const linked = session.uac && session.uac.linkedToken;
-            const identity = linked ? { ...session, uac: { ...session.uac, currentToken: linked } } : session;
+            const identity = await WS.sec.requestElevation('File Explorer');
+            if (!identity) { err(`${p} is not accessible.\n\nAccess is denied.`); return; }
             try {
               await WS.fs.withIdentity(identity, () =>
                 WS.fs.grantAccess(p, null, session.principalSid, 'F', true, true, false));

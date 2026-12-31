@@ -233,7 +233,7 @@
         try { integLabel = integ && WS.fs.getSecurity('C:\\WinLab\\integrity.txt').integrity; } catch (e) {}
         WS.kvm.machine().setVolatile('lab.uac', {
           policy: WS.sec && WS.sec.uacPolicy ? WS.sec.uacPolicy() : null,
-          elevationAudit: (WS.sec && WS.sec.elevationAudit || []).slice(-50),
+          elevationAudit: (WS.sec && WS.sec.elevationAudit ? WS.sec.elevationAudit() : []).slice(-50),
           protectedDir: !!prot, elevatedFile: !!elev, normalFile: !!norm,
           integrityFile: !!integ, integrityLabel: integLabel || null
         });

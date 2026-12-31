@@ -211,14 +211,13 @@
     const auth = caller();
     const active = [auth, WS.session].find(identity => identity?.uac?.currentToken?.principalSid === sid);
     const identity = active ? { ...active } : { principalSid: sid, principalName: name };
-    // RunLevel Highest selects the linked full token for an admin; for a
+    // RunLevel Highest/Limited selects the full/filtered token through
+    // the host; the desktop never holds the linked token itself. For a
     // standard user there is no linked token and nothing is gained.
-    if (identity.uac?.linkedToken) {
-      const limited = identity.uac.currentToken.elevationType === 'Limited'
-        ? identity.uac.currentToken : identity.uac.linkedToken;
-      const full = identity.uac.currentToken.elevationType === 'Full'
-        ? identity.uac.currentToken : identity.uac.linkedToken;
-      identity.uac = { ...identity.uac, currentToken: p.runLevel === 'Highest' ? full : limited };
+    if (identity.uac?.currentToken && WS.context.accessTokens.tokenForRunLevel) {
+      const selected = WS.context.accessTokens.tokenForRunLevel(
+        identity.uac.currentToken, p.runLevel === 'Highest' ? 'Highest' : 'Limited');
+      if (selected) identity.uac = selected;
     }
     return identity;
   }

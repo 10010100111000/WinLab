@@ -8,6 +8,8 @@ import { GroupAttributes, PrivilegeAttributes, TokenAccess, isEnabledGroup,
   type AccessToken, type TokenHandle, type TokenKind, type TokenPrivilege, type IntegrityLevel } from './TokenManager';
 import type { LsassSessionEngine } from './LsassSessionEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
+import { AppInfoService } from './AppInfoService';
+import { UacPolicyAuthority } from './UacPolicy';
 
 const query = TokenAccess.TOKEN_QUERY;
 const desktopAccess = query | TokenAccess.TOKEN_ADJUST_PRIVILEGES | TokenAccess.TOKEN_DUPLICATE;
@@ -55,7 +57,12 @@ type Projection = ReturnType<typeof project>;
  * Machine-bound adapter. It exposes immutable views and accepts only views
  * it issued as operation capabilities. Token IDs are informational.
  */
-export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, machine: MachineKernel) {
+export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, machine: MachineKernel,
+  appInfo: AppInfoService = new AppInfoService({
+    lsass, policyAuthority: new UacPolicyAuthority(),
+    machine: id => id === machine.id ? machine : undefined,
+    verifyCredentials: async () => null
+  })) {
   const scope = { labId, machineId: machine.id };
   const { tokens } = lsass;
   const handles = new Map<object, TokenHandle>();
@@ -95,11 +102,13 @@ export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, mac
 
   function pair(handle: TokenHandle) {
     const currentToken = view(handle);
-    const partner = tokens.openLinked(scope, handle, desktopAccess);
-    const linkedToken = partner ? view(partner) : null;
+    // The linked full token is never handed to the desktop: only
+    // AppInfo may issue it, after a completed elevation request.
+    const hasLinkedToken = currentToken.linkedTokenId !== null;
     return Object.freeze({
-      currentToken, linkedToken, elevationType: currentToken.elevationType,
-      adminApprovalMode: linkedToken !== null,
+      currentToken, linkedToken: null, hasLinkedToken,
+      elevationType: currentToken.elevationType,
+      adminApprovalMode: hasLinkedToken,
       isAdministrator: currentToken.tokenSids.includes('S-1-5-32-544'),
       isBuiltInAdministrator: currentToken.userSid.endsWith('-500')
     });
@@ -207,6 +216,46 @@ export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, mac
         ? { ok: true as const, uac: pair(tokens.openTrusted(scope, session.tokenId, desktopAccess)) }
         : { ok: false as const, code: 'InvalidToken' };
     }),
+    /** Host UAC policy snapshot: configured registry values, the
+     *  boot-effective values, and whether EnableLUA needs a restart. */
+    uacPolicy() {
+      const snapshot = appInfo.policySnapshot(machine.id);
+      if (!snapshot) return null;
+      return Object.freeze({ ...snapshot.configured,
+        configured: snapshot.configured, effective: snapshot.effective,
+        rebootRequired: snapshot.rebootRequired,
+        secureDesktopSimulated: snapshot.secureDesktopSimulated });
+    },
+    elevationAudit: () => appInfo.audit(scope),
+    /** Begin an AppInfo elevation request for an issued token view.
+     *  A forged projection (or an asserted approval flag) is rejected. */
+    beginElevation(projection: object, input: unknown) {
+      const handle = handles.get(projection);
+      if (!handle || !live())
+        return { ok: false as const, status: 'denied' as const, requestId: null,
+          code: 'InvalidToken', message: 'Invalid token reference.' };
+      const result = appInfo.begin(scope, handle, input);
+      if (!result.ok || result.status === 'prompt-required') return result;
+      return { ok: true as const, status: result.status, requestId: result.requestId,
+        prompt: result.prompt, uac: pair(result.handle), principal: null };
+    },
+    async completeElevation(requestId: unknown, input: unknown) {
+      if (!live())
+        return { ok: false as const, status: 'denied' as const, requestId: null,
+          code: 'InvalidToken', message: 'The desktop session is no longer active.' };
+      const result = await appInfo.complete(scope, requestId, input);
+      if (!result.ok || result.status === 'cancelled') return result;
+      if (result.principal) names.set(
+        tokens.query(scope, result.handle).authenticationId, result.principal.name);
+      return { ok: true as const, status: result.status, requestId: result.requestId,
+        uac: pair(result.handle), principal: result.principal };
+    },
+    tokenForRunLevel(projection: object, runLevel: unknown) {
+      const handle = handles.get(projection);
+      if (!handle || !live()) return null;
+      const issued = appInfo.tokenForRunLevel(scope, handle, runLevel);
+      return issued ? pair(issued) : null;
+    },
     close,
     dispose() {
       for (const projection of handles.keys()) close(projection);

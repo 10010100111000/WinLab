@@ -80,26 +80,17 @@
     const normalized = String(value || '').replace(/[-_\s]/g, '').toLowerCase();
     return Object.keys(LOGON_TYPES).find(name => name.toLowerCase() === normalized) || null;
   }
-  const UAC_REG_KEY = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
-  const UAC_DEFAULTS = { EnableLUA: 1, ConsentPromptBehaviorAdmin: 5,
-    ConsentPromptBehaviorUser: 3, PromptOnSecureDesktop: 1, FilterAdministratorToken: 0 };
-  /** Real UAC policy from the registry (Group Policy writes here too).
-   *  Defaults per Microsoft: EnableLUA=1, ConsentPromptBehaviorAdmin=5
-   *  (consent for non-Windows binaries), ConsentPromptBehaviorUser=3
-   *  (prompt for credentials), PromptOnSecureDesktop=1,
-   *  FilterAdministratorToken=0 (built-in Administrator exempt). */
+  /** UAC policy and elevation decisions are host authority (AppInfo):
+   *  the host reads HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\
+   *  Policies\\System, distinguishes configured vs boot-effective
+   *  EnableLUA, and owns the elevation audit. The desktop only draws
+   *  the consent/credential dialog (a simulated secure desktop). */
   function uacPolicy() {
-    const out = { ...UAC_DEFAULTS };
-    try {
-      for (const key of Object.keys(UAC_DEFAULTS)) {
-        const v = WS.registry && WS.registry.getValue(UAC_REG_KEY, key, { system: true });
-        if (v && typeof v.data === 'number') out[key] = v.data;
-        else if (WS.registry) WS.registry.setValue(UAC_REG_KEY, key, 'REG_DWORD', UAC_DEFAULTS[key], { system: true });
-      }
-    } catch (e) { /* registry not ready: defaults */ }
-    return out;
+    return WS.context.accessTokens.uacPolicy();
   }
-  const elevationAudit = [];
+  function elevationAudit() {
+    return WS.context.accessTokens.elevationAudit();
+  }
   const tokenAudit = [];
   let impersonationDemo = null;
   function createUacTokenPair(identity = {}) {
@@ -254,78 +245,55 @@
     return frame.promise;
   }
 
-  async function requestElevation(appName) {
+  async function requestElevation(appName, options = {}) {
     const session = WS.session;
     if (!session || !session.principalSid) return null;
     const current = session.uac && session.uac.currentToken;
-    if (current && current.isElevated) return session;
-    const policy = uacPolicy();
-    const linked = session.uac && session.uac.linkedToken;
-    if (linked) {
-      // ConsentPromptBehaviorAdmin: 0 elevate silently, 1/3 credentials,
-      // 2/4/5 consent (5 = non-Windows binaries; our apps prompt).
-      const behavior = policy.ConsentPromptBehaviorAdmin;
-      if (behavior === 1 || behavior === 3) {
-        let verified = false;
-        const ok = await uacPrompt(appName, true, async (username, password) => {
-          try {
-            const r = await WS.runtime.requestEngine({ engine: 'auth', operation: 'local.authenticate',
-              arguments: { username: username.split('\\').pop(), password } });
-            verified = !!(r && r.ok && r.result.principal.sid === session.principalSid);
-          } catch (e) { verified = false; }
-          return verified ? null : 'The user name or password is incorrect.';
-        });
-        elevationAudit.push({ type: 'elevation', user: session.user, behavior, result: ok && verified ? 'approved-credentials' : 'cancelled' });
-        if (!ok || !verified) return null;
-      } else if (behavior !== 0) {
-        if (!await uacPrompt(appName, false)) {
-          elevationAudit.push({ type: 'elevation', user: session.user, behavior, result: 'cancelled' });
-          return null;
-        }
-        elevationAudit.push({ type: 'elevation', user: session.user, behavior, result: 'approved-consent' });
-      } else {
-        elevationAudit.push({ type: 'elevation', user: session.user, behavior, result: 'silent' });
-      }
-      return { ...session, uac: { ...session.uac, currentToken: linked, elevationType: 'Full' } };
-    }
-    // ConsentPromptBehaviorUser: 0 automatically deny, 1/3 credentials.
-    if (policy.ConsentPromptBehaviorUser === 0) {
-      elevationAudit.push({ type: 'elevation', user: session.user, behavior: 0, result: 'auto-denied' });
-      await WS.ui.msgbox({ title: 'User Account Control', icon: 'error',
-        message: 'The requested operation requires elevation.' });
-      return null;
-    }
-    let response = null;
-    const ok = await uacPrompt(appName, true, async (username, password) => {
-      try {
-        response = await WS.runtime.requestEngine({
-          engine: 'auth', operation: 'local.logon',
-          arguments: { username: username.split('\\').pop(), password, logonType: 'Interactive' }
-        });
-      } catch (e) { response = { ok: false }; }
-      return response.ok ? null : 'The user name or password is incorrect.';
+    if (!current) return null;
+    const access = WS.context.accessTokens;
+    const begin = access.beginElevation(current, {
+      appName, executionLevel: options.executionLevel || 'requireAdministrator'
     });
-    elevationAudit.push({ type: 'elevation', user: session.user, behavior: policy.ConsentPromptBehaviorUser,
-      result: ok && response && response.ok ? 'approved-credentials' : 'cancelled' });
-    if (!ok || !response || !response.ok) return null;
-    const { principal, tokenTicket } = response.result;
-    const identity = {
-      loggedIn: true, principalSid: principal.sid, tokenTicket,
-      principalName: principal.username || principal.name,
-      tokenSids: principal.tokenSids, accountAuthority: 'local',
-      user: principal.username || principal.name, domain: null
+    const identityFrom = result => {
+      if (result.principal) {
+        const p = result.principal;
+        return { loggedIn: true, user: p.name, principalName: p.name,
+          principalSid: p.sid, accountAuthority: 'local', domain: p.domain,
+          authenticationId: result.uac.currentToken.authenticationId,
+          tokenSids: result.uac.currentToken.tokenSids, uac: result.uac };
+      }
+      return { ...session, uac: result.uac,
+        authenticationId: result.uac.currentToken.authenticationId,
+        tokenSids: result.uac.currentToken.tokenSids };
     };
-    identity.uac = createUacTokenPair(identity);
-    if (!identity.uac?.isAdministrator) {
+    if (!begin.ok) {
       await WS.ui.msgbox({ title: 'User Account Control', icon: 'error',
         message: 'The requested operation requires elevation.' });
       return null;
     }
-    delete identity.tokenTicket;
-    identity.authenticationId = identity.uac.currentToken.authenticationId;
-    if (identity.uac.linkedToken)
-      identity.uac = { ...identity.uac, currentToken: identity.uac.linkedToken, elevationType: 'Full' };
-    return identity;
+    if (begin.status !== 'prompt-required') return identityFrom(begin);
+    if (begin.prompt === 'consent') {
+      const yes = await uacPrompt(appName, false);
+      const result = await access.completeElevation(begin.requestId,
+        { decision: yes ? 'approve' : 'cancel' });
+      return result.ok && result.status === 'approved' ? identityFrom(result) : null;
+    }
+    // Credential prompt: the host verifies through SAM and issues the
+    // administrator identity; a wrong password keeps the request
+    // pending so the dialog can retry, cancelling closes it.
+    let completed = null;
+    const ok = await uacPrompt(appName, true, async (username, password) => {
+      const result = await access.completeElevation(begin.requestId,
+        { decision: 'approve', username, password });
+      if (result.ok && result.status === 'approved') { completed = result; return null; }
+      return 'The user name or password is incorrect.';
+    });
+    if (!ok || !completed) {
+      if (!completed)
+        await access.completeElevation(begin.requestId, { decision: 'cancel' });
+      return null;
+    }
+    return identityFrom(completed);
   }
 
   /** Lab 13: record a real token query (whoami / WindowsIdentity /

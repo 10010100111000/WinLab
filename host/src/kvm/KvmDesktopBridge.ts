@@ -143,7 +143,8 @@ export function mountMachineDesktop(container: HTMLElement, options: DesktopOpti
   const shadow = container.shadowRoot ?? container.attachShadow({ mode: 'open' });
   const report = (error: unknown) => reportError(error instanceof Error ? error.message : String(error));
   const registryEngine = new RegistryEngine(machine);
-  const accessTokens = desktopTokenAccess(labServices.lsassSessionEngine, world.id, machine);
+  const accessTokens = desktopTokenAccess(labServices.lsassSessionEngine, world.id, machine,
+    labServices.appInfo);
   const lsaProvider = new LsaProvider(machine);
   const lsaAuthentication = new LsaAuthenticationEngine(lsaProvider);
   const app: DesktopApplication = {

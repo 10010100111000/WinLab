@@ -155,4 +155,10 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - LSASS 继续管理登录会话与凭据。登录通过后，`LogonTokenFactory` 根据已验证的账户、组和当时的有效用户权限策略生成令牌，由 `TokenManager` 保存。SAM、目录成员关系或权限策略的后续修改在下一次登录时生效。
 - `TokenManager` 在内存中保存按实验和机器隔离的令牌，每个对象拥有独立的 TokenId 和 ModifiedId。句柄包含授权掩码，复制保留 AuthenticationId，并创建独立的组和权限状态。完整令牌和受限令牌分别保存，通过链接关联。完整性标签独立于普通授权组。
 - LSASS 会话和已打开的句柄分别持有令牌引用。注销释放会话引用，关闭句柄释放该句柄的引用。机器重启由 `LabServices` 撤销该机器的所有令牌和句柄。KVM 桌面通过 `DesktopTokenAccess` 读取不可变视图，现有进程模型使用这些视图，进程和线程的内核引用管理留待 M6。
-- 现有 UAC 交互继续选择已建立的完整或受限令牌。UAC 策略和流程由 M5 负责，SRM 授权、完整性强制与权限使用记录由 M6 负责。
+- SRM 授权、完整性强制与权限使用记录由 M6 负责。
+
+### M5 UAC 与 AppInfo
+
+- UAC 策略的唯一权威是机器注册表 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`（`EnableLUA`、`FilterAdministratorToken`、`ConsentPromptBehaviorAdmin/User`、`PromptOnSecureDesktop`、`LocalAccountTokenFilterPolicy`、`EnableVirtualization`，初始化时种入默认值，组策略写同一键），与 M3 SECURITY 容器内的账户策略/用户权利是两回事，不另建 UAC 设置库。host `UacPolicyAuthority` 读取并区分配置值与本机启动时捕获的有效值：`EnableLUA` 变更需重启（`rebootRequired`），其余值即时生效（`FilterAdministratorToken` 在内置 Administrator 下次登录重建令牌对时生效）。
+- 管理员批准模式下交互式登录（控制台/远程）建立关联的完整/过滤令牌对：过滤只把 Administrators 与 S-1-5-114 标为 deny-only（不删 SID、不改完整令牌），Medium 完整性、特权按启用组重算；内置 Administrator 默认豁免，`FilterAdministratorToken=1` 时同样分拆。服务/批处理/网络登录不套交互 UAC；远程 UAC 下本地管理员账户（非内置 Administrator、非域管理员）的网络令牌被过滤且无链接完整令牌，`LocalAccountTokenFilterPolicy=1` 时恢复完整令牌。
+- 提升请求由 host `AppInfoService` 协调：唯一请求 ID、绑定机器/登录会话/操作、状态机（pending→approved/cancelled/denied/expired）、一次性消费不可重放、前端伪造批准标志或伪造令牌投影一律拒绝；链接完整令牌永不下发桌面，同意提升只为新进程复制完整令牌，原过滤令牌与桌面不变。标准用户凭据提升经本地 SAM 验证、结果身份是该管理员的新次要登录会话、原令牌不变、不存明文。执行级别 `asInvoker` 不提升、`highestAvailable` 仅管理员分拆时提示、`requireAdministrator` 必提示；`ConsentPromptBehaviorAdmin=0` 静默、标准用户行为 0 自动拒绝。安全桌面只模拟对话框，不宣称隔离；虚拟化只有令牌元数据（Allowed/Enabled），不做重定向。审计由 host 记录且不含凭据、不编造事件 ID。计划任务 RunLevel Highest/Limited 的令牌选择也经 host。

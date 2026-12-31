@@ -1,5 +1,3 @@
-import { RegistryEngine } from '../objects/registry/RegistryEngine';
-import { SYSTEM } from '../objects/registry/RegistryAccess';
 import { cachedInteractiveLogon } from '../security/CachedInteractiveLogon';
 import { InteractiveLogonPolicy } from '../security/InteractiveLogonPolicy';
 import { LsaProvider } from '../lsa/LsaProvider';
@@ -25,6 +23,8 @@ import { HttpServiceEngine } from '../protocol/HttpServiceEngine';
 import { SmbServiceEngine } from '../protocol/SmbServiceEngine';
 import { DhcpServiceEngine } from '../protocol/DhcpServiceEngine';
 import { LsassSessionEngine, type LsassAuthPackage } from '../security/LsassSessionEngine';
+import { AppInfoService } from '../security/AppInfoService';
+import { UacPolicyAuthority } from '../security/UacPolicy';
 import { MachineStateEngine } from '../machine/MachineStateEngine';
 import { MachineSamEngine } from '../machine/MachineSamEngine';
 import { InteractiveLogonEngine } from '../security/InteractiveLogonEngine';
@@ -79,6 +79,8 @@ export class LabServices {
   readonly httpServiceEngine: HttpServiceEngine;
   readonly smbServiceEngine: SmbServiceEngine;
   readonly dhcpServiceEngine: DhcpServiceEngine;
+  readonly uacPolicyAuthority: UacPolicyAuthority;
+  readonly appInfo: AppInfoService;
 
   private readonly sessions = new Map<string, PerMachineSessionState>();
   private readonly readyPromise: Promise<void>;
@@ -98,23 +100,37 @@ export class LabServices {
     // container; a fresh provider per read can never serve a stale hive.
     const lsa = (id: string) => new LsaProvider(world.requireMachine(id));
     const logonPolicy = new InteractiveLogonPolicy(id => lsa(id).userRights());
+    // UAC policy is read by the host from each machine's registry
+    // Policies\System key; capture the boot-effective EnableLUA now so
+    // a later registry change reports rebootRequired instead of
+    // applying silently.
+    this.uacPolicyAuthority = new UacPolicyAuthority();
+    for (const machine of world.listMachines()) this.uacPolicyAuthority.snapshot(machine);
+    world.on('machine:added', ({ machineId }) => {
+      const machine = world.getMachine(machineId);
+      if (machine) this.uacPolicyAuthority.snapshot(machine);
+    });
     this.lsassSessionEngine = new LsassSessionEngine(Date.now, logonPolicy, ({ machineId }) => {
       const machine = world.requireMachine(machineId);
-      const rights = new LsaProvider(machine).userRights();
-      const registry = new RegistryEngine(machine);
-      const path = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
-      const caller = { subject: SYSTEM, userSid: null };
-      try {
-        const enableLUA = registry.getValue(path, 'EnableLUA', caller)?.data !== 0;
-        const filterAdministratorToken = registry.getValue(path, 'FilterAdministratorToken', caller)?.data === 1;
-        return { rights, enableLUA, filterAdministratorToken };
-      } finally { registry.dispose(); }
+      return { rights: new LsaProvider(machine).userRights(),
+        ...this.uacPolicyAuthority.tokenPolicy(machine) };
     });
     this.machineStateEngine = new MachineStateEngine(repository);
     this.machineSamEngine = new MachineSamEngine(repository, this.secretVault, this.lsassSessionEngine, {
       now: id => world.requireMachine(id).clock.now().getTime(),
       policy: id => lsa(id).accountPolicy(),
       machine: id => world.getMachine(id)
+    });
+    // AppInfo coordinates elevation; credential prompts verify through
+    // the local SAM authority and never store the password.
+    this.appInfo = new AppInfoService({
+      lsass: this.lsassSessionEngine,
+      policyAuthority: this.uacPolicyAuthority,
+      machine: id => world.getMachine(id),
+      verifyCredentials: async (labId, machineId, username, password) => {
+        const result = await this.machineSamEngine.verifyPrincipal(labId, machineId, username, password);
+        return result.ok ? result.principal : null;
+      }
     });
     this.networkEngine = new NetworkEngine(repository, undefined, world.network);
     this.directoryEngine = new DirectoryEngine(repository, this.secretVault);
@@ -286,6 +302,8 @@ export class LabServices {
     this.authenticationEngine.revokeRuntime(this.world.id, machineId, runtimeId);
     this.kerberosTicketCacheService.purge(this.world.id, machineId, runtimeId, {});
     this.lsassSessionEngine.clearMachine(this.world.id, machineId);
+    this.appInfo.clearMachine(this.world.id, machineId);
+    this.uacPolicyAuthority.clear(machineId);
   }
 
   clientFor(machine: MachineKernel): GuestMachineClient {

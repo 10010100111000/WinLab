@@ -44,7 +44,7 @@ export type TokenScope = { labId: string; machineId: string };
 export type TokenGroup = { sid: string; attributes: number };
 export type TokenPrivilege = { name: string; description: string; luid: Luid; attributes: number };
 export type TokenDaclEntry = { sid: string; type: 'allow' | 'deny'; rights: string };
-export type TokenSeed = TokenKind & {
+type TokenSeedBody = {
   authenticationId: string;
   userSid: string;
   groups: TokenGroup[];
@@ -57,8 +57,15 @@ export type TokenSeed = TokenKind & {
   isElevated: boolean;
   restrictedSids: TokenGroup[];
   sessionId: number;
+  /** UAC file/registry virtualization metadata only (TokenVirtualization
+   *  Allowed/Enabled); no redirection is simulated. */
+  virtualizationAllowed?: boolean;
+  virtualizationEnabled?: boolean;
 };
-export type AccessToken = TokenSeed & {
+export type TokenSeed = TokenKind & TokenSeedBody;
+export type AccessToken = TokenKind & Omit<TokenSeedBody, 'virtualizationAllowed' | 'virtualizationEnabled'> & {
+  virtualizationAllowed: boolean;
+  virtualizationEnabled: boolean;
   tokenId: string;
   tokenIdLuid: Luid;
   modifiedId: Luid;
@@ -150,6 +157,8 @@ export class TokenManager {
         name, description, luid: { lowPart: luid.lowPart, highPart: luid.highPart }, attributes
       })),
       defaultDacl: seed.defaultDacl.map(({ sid, type, rights }) => ({ sid, type, rights })),
+      virtualizationAllowed: seed.virtualizationAllowed === true,
+      virtualizationEnabled: seed.virtualizationAllowed === true && seed.virtualizationEnabled === true,
       tokenId: 'token-' + tokenIdLuid.lowPart.toString(16),
       tokenIdLuid, modifiedId: this.nextLuid(),
       integrityRid, integritySid: 'S-1-16-' + integrityRid,

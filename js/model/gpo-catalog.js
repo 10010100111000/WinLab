@@ -233,6 +233,8 @@
     { value: 0, label: 'Automatically deny elevation requests' }, { value: 1, label: 'Prompt for credentials on the secure desktop' }, { value: 3, label: 'Prompt for credentials' }] });
   opt('PromptOnSecureDesktop', 'User Account Control: Switch to the secure desktop when prompting for elevation', 'bool', 'This policy setting controls whether the elevation prompt is displayed on the secure desktop.');
   opt('EnableLUA', 'User Account Control: Run all administrators in Admin Approval Mode', 'bool', 'This policy setting controls the behavior of all User Account Control (UAC) policy settings for the computer. If you change this policy setting, you must restart your computer.');
+  opt('LocalAccountTokenFilterPolicy', 'User Account Control: Allow local accounts to use full administrator token over the network', 'bool', 'This policy setting controls whether local administrator accounts receive a filtered token for network logons (remote UAC restrictions).');
+  opt('EnableVirtualization', 'User Account Control: Virtualize file and registry write failures to per-user locations', 'bool', 'This policy setting controls whether UAC virtualization is enabled for legacy applications.');
   // Event Log
   const LOGS = [['Application', 'application'], ['Security', 'security'], ['System', 'system']];
   for (const [log, l] of LOGS) sec('c.sec.evt', 'MaxSize_' + log, `Maximum ${l} log size`, 'num', { inf: [log + ' Log', 'MaximumLogSize'], min: 64, max: 4194240, unit: 'kilobytes', prompt: 'Maximum log size:', dflt: log === 'Security' ? 131072 : 20480, log,

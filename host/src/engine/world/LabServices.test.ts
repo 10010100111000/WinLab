@@ -76,10 +76,20 @@ describe('LabServices machine-bound clients', () => {
     expect(result.principal.sid).toMatch(/^S-1-5-21-/);
     expect(result.principal.sid).not.toBe('S-1-5-21-0-0-0-500');
     const machine = world.requireMachine('ws-01');
-    const access = desktopTokenAccess(services.lsassSessionEngine, world.id, machine);
+    const access = desktopTokenAccess(services.lsassSessionEngine, world.id, machine, services.appInfo);
     const admin = access.interactive(result.logonId)!;
     expect(admin.currentToken).toMatchObject({ principalSid: result.principal.sid, elevationType: 'Limited' });
-    expect(admin.linkedToken).toMatchObject({ elevationType: 'Full', integrityLevel: 'High' });
+    // The linked full token stays host-side; only AppInfo issues it.
+    expect(admin.hasLinkedToken).toBe(true);
+    expect(admin.linkedToken).toBeNull();
+    const begin = access.beginElevation(admin.currentToken, { appName: 'cmd.exe' });
+    expect(begin).toMatchObject({ ok: true, status: 'prompt-required', prompt: 'consent' });
+    const done = await access.completeElevation(
+      (begin as { requestId: string }).requestId, { decision: 'approve' });
+    expect(done).toMatchObject({ ok: true, status: 'approved' });
+    expect((done as { uac: { currentToken: object } }).uac.currentToken)
+      .toMatchObject({ elevationType: 'Full', integrityLevel: 'High', isElevated: true });
+    expect(admin.currentToken).toMatchObject({ elevationType: 'Limited', integrityLevel: 'Medium' });
 
     await services.machineSamEngine.createUser(world.id, machine.id, { name: 'student', password: 'Blue-Clover!2026' });
     const student = await client.auth({
