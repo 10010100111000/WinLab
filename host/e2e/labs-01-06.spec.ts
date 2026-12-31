@@ -589,11 +589,13 @@ test('Lab 06 UAC', async ({ page }) => {
   await expect(no).toBeVisible({ timeout: 30_000 });
   await no.click();
   await typeInWin(psWindow(page), 'Start-Process powershell -Verb RunAs');
-  const userIn = page.getByPlaceholder(/User name|用户名/);
+  const uacDlg = page.locator('.uac-dlg');
+  const userIn = uacDlg.getByPlaceholder(/User name|用户名/);
   await expect(userIn).toBeVisible({ timeout: 30_000 });
   await userIn.fill('labadmin');
-  await page.getByPlaceholder('Password', { exact: true }).last().fill(ADMIN_PW);
-  yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await uacDlg.getByPlaceholder('Password', { exact: true }).fill(ADMIN_PW);
+  yes = uacDlg.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(yes).toBeEnabled({ timeout: 30_000 });
   await yes.click();
   const bobElev = termWindow(page, /Administrator:.*PowerShell/);
   await expect(bobElev).toBeVisible({ timeout: 30_000 });
