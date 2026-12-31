@@ -801,7 +801,10 @@ export class MachineSamEngine {
       logonType: 'Interactive',
       authPackage: 'NTLM',
       logonServer: computerName,
-      isAdmin
+      isAdmin,
+      // Only the successfully verified interactive password is retained as a
+      // volatile NT hash by LSASS; never write it to the SAM projection.
+      localPassword: password
     });
 
     return {
