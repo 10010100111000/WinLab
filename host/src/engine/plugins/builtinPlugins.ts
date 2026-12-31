@@ -6,6 +6,7 @@ import { ACCESS_LAB_CHECK, checkAccessLab } from '../validation/AccessLabCheck';
 import { PROCESS_LAB_CHECK, checkProcessLab } from '../validation/ProcessLabCheck';
 import { UAC_LAB_CHECK, checkUacLab } from '../validation/UacLabCheck';
 import { SERVICE_LAB_CHECK, checkServiceLab } from '../validation/ServiceLabCheck';
+import { REGISTRY_LAB_CHECK, checkRegistryLab } from '../validation/RegistryLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -470,6 +471,7 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(PROCESS_LAB_CHECK)) registry.registerCheckHandler(PROCESS_LAB_CHECK, checkProcessLab, 'local-sam');
   if (!registry.getCheckHandler(UAC_LAB_CHECK)) registry.registerCheckHandler(UAC_LAB_CHECK, checkUacLab, 'local-sam');
   if (!registry.getCheckHandler(SERVICE_LAB_CHECK)) registry.registerCheckHandler(SERVICE_LAB_CHECK, checkServiceLab, 'local-sam');
+  if (!registry.getCheckHandler(REGISTRY_LAB_CHECK)) registry.registerCheckHandler(REGISTRY_LAB_CHECK, checkRegistryLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

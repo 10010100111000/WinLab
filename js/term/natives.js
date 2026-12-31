@@ -118,65 +118,98 @@
     const R = WS.registry;
     if (!R) { io.writeLine('ERROR: The virtual Registry service is unavailable.'); return 1; }
     const usage = () => {
-      io.writeLine('\nREG Operation [Parameters]\n\n  query  [KeyName] [/v ValueName | /ve] [/s]\n  add    KeyName [/v ValueName] [/t Type] [/d Data] [/f]\n  delete KeyName [/v ValueName | /ve | /va] [/f]\n');
+      io.writeLine('\nREG Operation [Parameters]\n\n  query  KeyName [/v ValueName | /ve] [/s] [/f Data [/e]] [/reg:32 | /reg:64]\n  add    KeyName [/v ValueName | /ve] [/t Type] [/d Data] [/f] [/reg:32 | /reg:64]\n  delete KeyName [/v ValueName | /ve | /va] [/f] [/reg:32 | /reg:64]\n  export KeyName FileName [/y] [/reg:32 | /reg:64]\n  import FileName [/reg:32 | /reg:64]\n');
       return 1;
     };
     const op = String(argv[0] || '').toLowerCase();
     const args = argv.slice(1);
     const normalizeFlag = item => String(item).toLowerCase().replace(/^-/, '/');
-    const valueOf = (flag, fallback = null) => {
+    const valueOf = flag => {
       const index = args.findIndex(item => normalizeFlag(item) === flag);
-      return index >= 0 && index + 1 < args.length ? args[index + 1] : fallback;
+      return index >= 0 && index + 1 < args.length ? args[index + 1] : null;
     };
     const has = flag => args.some(item => normalizeFlag(item) === flag);
-    const key = args.find(item => !item.startsWith('/') && !/^(query|add|delete)$/i.test(item));
-    if (!key || has('/?') || !op) return usage();
+    const view = has('/reg:32') ? 32 : 64;
+    const opts = { user: true, view };
+    const positional = args.filter(item => !item.startsWith('/') && !/^\/(reg:32|reg:64)$/i.test(item));
+    // valueOf-consumed arguments are not positional key names
+    const consumed = new Set();
+    args.forEach((item, i) => {
+      if (['/v', '/t', '/d', '/f', '/se'].includes(normalizeFlag(item)) && i + 1 < args.length) consumed.add(args[i + 1]);
+    });
+    const key = positional.find(item => !consumed.has(item));
+    if (has('/?') || !op) return usage();
     const typeNames = {
       reg_none: 'REG_NONE', reg_sz: 'REG_SZ', reg_expand_sz: 'REG_EXPAND_SZ',
       reg_binary: 'REG_BINARY', reg_dword: 'REG_DWORD',
       reg_dword_big_endian: 'REG_DWORD_BIG_ENDIAN', reg_multi_sz: 'REG_MULTI_SZ',
       reg_qword: 'REG_QWORD'
     };
+    const HIVE_LONG = { HKLM: 'HKEY_LOCAL_MACHINE', HKCU: 'HKEY_CURRENT_USER', HKU: 'HKEY_USERS', HKCR: 'HKEY_CLASSES_ROOT', HKCC: 'HKEY_CURRENT_CONFIG' };
+    const displayPath = path => {
+      const parts = String(path).split('\\');
+      const hive = parts.shift().toUpperCase();
+      const tail = view === 32 && hive === 'HKLM' && /^software$/i.test(parts[0] || '')
+        && !/^wow6432node$/i.test(parts[1] || '')
+        ? [parts[0], 'WOW6432Node', ...parts.slice(1)] : parts;
+      return (HIVE_LONG[hive] || hive) + (tail.length ? '\\' + tail.join('\\') : '');
+    };
     const format = value => {
       const type = value.type;
       let data = value.data;
-      if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') data = '0x' + Number(data).toString(16).padStart(8, '0') + ' (' + data + ')';
-      else if (type === 'REG_BINARY') data = (data || []).map(byte => Number(byte).toString(16).padStart(2, '0')).join(',');
+      if (type === 'REG_DWORD' || type === 'REG_DWORD_BIG_ENDIAN') data = '0x' + Number(data).toString(16);
+      else if (type === 'REG_QWORD') data = '0x' + BigInt(data).toString(16);
+      else if (type === 'REG_BINARY') data = (data || []).map(byte => Number(byte).toString(16).padStart(2, '0').toUpperCase()).join('');
       else if (type === 'REG_MULTI_SZ') data = (data || []).join('\\0');
       io.writeLine('    ' + (value.name || '(Default)') + '    ' + type + '    ' + data);
     };
     try {
       if (op === 'query') {
+        if (!key) return usage();
         const valueName = valueOf('/v');
         const defaultValue = has('/ve');
         const recursive = has('/s');
-        const visit = path => {
-          const values = R.listValues(path);
-          if (valueName != null || defaultValue) {
-            const wanted = defaultValue ? '' : valueName;
-            const value = values.find(item => item.name.toLowerCase() === wanted.toLowerCase());
-            if (!value) return false;
-            io.writeLine(path);
-            format(value);
-            return true;
-          }
-          io.writeLine(path);
-          if (!values.length) io.writeLine('    (Default)    REG_SZ    (value not set)');
-          else values.forEach(format);
-          if (recursive) for (const child of R.listSubKeys(path)) visit(path.replace(/\\+$/, '') + '\\' + child);
-          return true;
-        };
-        if (!R.keyExists(key)) {
+        const search = valueOf('/f');
+        const exact = has('/e');
+        if (!R.keyExists(key, opts)) {
           io.writeLine('ERROR: The system was unable to find the specified registry key or value.');
           return 1;
         }
-        if (!visit(key)) { io.writeLine('ERROR: The system was unable to find the specified registry value.'); return 1; }
+        let found = false;
+        const visit = path => {
+          const values = R.listValues(path, opts);
+          if (search != null) {
+            const match = text => exact ? String(text).toLowerCase() === search.toLowerCase()
+              : String(text).toLowerCase().includes(search.toLowerCase());
+            const hits = values.filter(v => match(v.name) || match(Array.isArray(v.data) ? v.data.join(' ') : v.data));
+            if (hits.length || match(path.split('\\').pop())) {
+              io.writeLine(displayPath(path));
+              hits.forEach(format);
+              found = true;
+            }
+          } else if (valueName != null || defaultValue) {
+            const wanted = defaultValue ? '' : valueName;
+            const value = values.find(item => item.name.toLowerCase() === wanted.toLowerCase());
+            if (value) { io.writeLine(displayPath(path)); format(value); found = true; }
+          } else {
+            io.writeLine(displayPath(path));
+            if (!values.some(v => v.name === '')) io.writeLine('    (Default)    REG_SZ    (value not set)');
+            values.forEach(format);
+            found = true;
+          }
+          if (recursive || search != null) {
+            for (const child of R.listSubKeys(path, opts)) visit(path.replace(/\\+$/, '') + '\\' + child);
+          }
+        };
+        visit(key);
+        if (!found) { io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1; }
         return 0;
       }
       if (op === 'add') {
-        const valueName = valueOf('/v', has('/ve') ? '' : null);
-        const type = typeNames[String(valueOf('/t', 'REG_SZ')).toLowerCase()];
-        const raw = valueOf('/d', '');
+        if (!key) return usage();
+        const valueName = valueOf('/v');
+        const type = typeNames[String(valueOf('/t') || 'REG_SZ').toLowerCase()];
+        const raw = valueOf('/d') ?? '';
         if (!type) { io.writeLine('ERROR: Invalid data type.'); return 1; }
         if (valueName !== null || has('/ve')) {
           let data = raw;
@@ -193,32 +226,59 @@
             if (compact.length % 2 || !/^[0-9a-f]*$/i.test(compact)) { io.writeLine('ERROR: Invalid binary data.'); return 1; }
             data = compact.match(/../g)?.map(byte => parseInt(byte, 16)) || [];
           } else if (type === 'REG_MULTI_SZ') data = raw ? raw.split('\\0') : [];
-          R.createKey(key);
-          R.setValue(key, valueName == null ? '' : valueName, type, data);
+          R.setValue(key, has('/ve') ? '' : valueName, type, data, opts);
         } else {
-          R.createKey(key);
+          R.createKey(key, opts);
         }
         io.writeLine('The operation completed successfully.');
         return 0;
       }
       if (op === 'delete') {
+        if (!key) return usage();
         const valueName = valueOf('/v');
         if (valueName != null || has('/ve')) {
-          const deleted = R.deleteValue(key, has('/ve') ? '' : valueName);
-          if (!deleted) { io.writeLine('ERROR: The system was unable to find the specified registry value.'); return 1; }
+          if (!R.deleteValue(key, has('/ve') ? '' : valueName, opts)) {
+            io.writeLine('ERROR: The system was unable to find the specified registry value.'); return 1;
+          }
         } else if (has('/va')) {
-          const values = R.listValues(key);
-          for (const item of values) R.deleteValue(key, item.name);
+          const values = R.listValues(key, opts);
           if (!values.length) { io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1; }
-        } else {
-          if (!R.deleteKey(key, has('/s'))) { io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1; }
+          for (const item of values) R.deleteValue(key, item.name, opts);
+        } else if (!R.deleteKey(key, true, opts)) {
+          io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1;
         }
+        io.writeLine('The operation completed successfully.');
+        return 0;
+      }
+      if (op === 'export') {
+        const file = positional.find(item => item !== key && !consumed.has(item));
+        if (!key || !file) return usage();
+        if (!R.keyExists(key, opts)) {
+          io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1;
+        }
+        const target = io.cwd ? WS.fs.full(file, io.cwd) : file;
+        if (WS.fs.exists(target) && !has('/y')) {
+          io.writeLine('ERROR: The file already exists. Use /y to overwrite.'); return 1;
+        }
+        WS.fs.writeFile(target, R.exportReg(key, opts));
+        io.writeLine('The operation completed successfully.');
+        return 0;
+      }
+      if (op === 'import') {
+        const file = key;
+        if (!file) return usage();
+        const target = io.cwd ? WS.fs.full(file, io.cwd) : file;
+        let text;
+        try { text = WS.fs.readFile(target); }
+        catch (e) { io.writeLine('ERROR: Error opening the file. There may be a disk or file system error.'); return 1; }
+        R.importReg(text, opts);
         io.writeLine('The operation completed successfully.');
         return 0;
       }
       return usage();
     } catch (error) {
-      io.writeLine('ERROR: ' + (error instanceof Error ? error.message : String(error)));
+      io.writeLine('ERROR: ' + (error && error.code === 'AccessDenied' ? 'Access is denied.'
+        : error instanceof Error ? error.message : String(error)));
       return 1;
     }
   });

@@ -23,7 +23,7 @@ test('creates hierarchical machine keys and performs case-insensitive typed valu
   assert.deepEqual(registry.getValue('hklm\\software\\policies\\example', 'enabled'), {
     name: 'Enabled', type: 'REG_DWORD', data: 1
   });
-  assert.deepEqual(Array.from(registry.listSubKeys('HKLM\\Software')), ['Policies']);
+  assert.ok(Array.from(registry.listSubKeys('HKLM\\Software')).includes('Policies'));
   assert.deepEqual(Array.from(registry.listSubKeys('HKLM\\Software\\Policies')), ['Example']);
 });
 
@@ -100,3 +100,45 @@ test('does not silently map an unknown interactive user to SYSTEM', () => {
   assert.throws(() => registry.currentUserSid(), /Cannot resolve the current interactive user SID/);
 });
 
+
+test('WOW64 view redirects HKLM\\SOFTWARE only for the 32-bit view', () => {
+  const { registry } = loadRegistry();
+  registry.setValue('HKLM\\SOFTWARE\\WinLab\\ViewDemo', 'Architecture', 'REG_SZ', 'Native64', { view: 64 });
+  registry.setValue('HKLM\\SOFTWARE\\WinLab\\ViewDemo', 'Architecture', 'REG_SZ', 'Compat32', { view: 32 });
+  assert.equal(registry.getValue('HKLM\\SOFTWARE\\WinLab\\ViewDemo', 'Architecture', { view: 64 }).data, 'Native64');
+  assert.equal(registry.getValue('HKLM\\SOFTWARE\\WinLab\\ViewDemo', 'Architecture', { view: 32 }).data, 'Compat32');
+  assert.equal(registry.getValue('HKLM\\SOFTWARE\\WOW6432Node\\WinLab\\ViewDemo', 'Architecture').data, 'Compat32');
+});
+
+test('key DACL: Users read HKLM but cannot set values; explicit SetValue grant works', () => {
+  const { WS, registry } = loadRegistry();
+  const aliceSid = 'S-1-5-21-100-200-300-1103';
+  WS.fs = { currentIdentity: () => ({ principalSid: aliceSid, tokenSids: [aliceSid, 'S-1-5-32-545', 'S-1-1-0', 'S-1-5-11'] }) };
+  registry.setValue('HKLM\\SOFTWARE\\WinLab\\Registry', 'Policy', 'REG_SZ', 'ReadOnly');
+  assert.equal(registry.getValue('HKLM\\SOFTWARE\\WinLab\\Registry', 'Policy', { user: true }).data, 'ReadOnly');
+  assert.throws(() => registry.setValue('HKLM\\SOFTWARE\\WinLab\\Registry', 'Policy', 'REG_SZ', 'Changed', { user: true }), /Access is denied/);
+  assert.equal(registry.getValue('HKLM\\SOFTWARE\\WinLab\\Registry', 'Policy').data, 'ReadOnly');
+  const sec = registry.getSecurity('HKLM\\SOFTWARE\\WinLab\\Registry');
+  registry.setSecurity('HKLM\\SOFTWARE\\WinLab\\Registry', {
+    aces: [...sec.aces.filter(a => !a.inherited), { sid: aliceSid, type: 'allow', rights: ['SetValue'] }]
+  });
+  registry.setValue('HKLM\\SOFTWARE\\WinLab\\Registry', 'Policy', 'REG_SZ', 'Changed', { user: true });
+  assert.equal(registry.getValue('HKLM\\SOFTWARE\\WinLab\\Registry', 'Policy').data, 'Changed');
+  assert.throws(() => registry.createKey('HKLM\\SOFTWARE\\WinLab\\Registry\\Sub', { user: true }), /Access is denied/);
+});
+
+test('export/import merges and preserves types without deleting extra values', () => {
+  const { registry } = loadRegistry();
+  registry.setValue('HKCU\\Software\\WinLab\\Registry', 'Theme', 'REG_SZ', 'Blue');
+  registry.setValue('HKCU\\Software\\WinLab\\Registry', 'RetryCount', 'REG_DWORD', 10);
+  registry.setValue('HKCU\\Software\\WinLab\\Registry', 'LogPath', 'REG_EXPAND_SZ', '%TEMP%\\WinLab.log');
+  const text = registry.exportReg('HKCU\\Software\\WinLab\\Registry');
+  assert.match(text, /Windows Registry Editor Version 5\.00/);
+  assert.match(text, /"RetryCount"=dword:0000000a/);
+  registry.setValue('HKCU\\Software\\WinLab\\Registry', 'Theme', 'REG_SZ', 'Orange');
+  registry.setValue('HKCU\\Software\\WinLab\\Registry', 'Extra', 'REG_SZ', 'keep');
+  registry.importReg(text);
+  assert.equal(registry.getValue('HKCU\\Software\\WinLab\\Registry', 'Theme').data, 'Blue');
+  assert.equal(registry.getValue('HKCU\\Software\\WinLab\\Registry', 'Extra').data, 'keep');
+  assert.equal(registry.getValue('HKCU\\Software\\WinLab\\Registry', 'LogPath').data, '%TEMP%\\WinLab.log');
+});
