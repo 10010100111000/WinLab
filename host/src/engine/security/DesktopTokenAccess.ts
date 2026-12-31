@@ -181,7 +181,8 @@ export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, mac
       let fixtureIntegrity: IntegrityLevel | undefined;
       if (labId === 'windows-mic') {
         if (name === 'alice' && variant === 'Low') fixtureIntegrity = 'Low';
-        if (name === 'bob' && variant === 'High') fixtureIntegrity = 'High';
+        // Execute demo contrasts alice Medium/Low/High on one DACL.
+        if ((name === 'alice' || name === 'bob') && variant === 'High') fixtureIntegrity = 'High';
       }
       const logonType = labId !== 'windows-impersonation' ? 'Interactive' : name === 'docservice' ? 'Service' : 'Network';
       const interactive = logonType === 'Interactive';

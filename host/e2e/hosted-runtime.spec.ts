@@ -65,10 +65,12 @@ test('Hosted computer GPO preserves unspecified local security settings across a
     // overwrites the RSOP record. Join (membership state) like the
     // Add-Computer lifecycle tests do, then apply the resultant policy.
     ws.sys.setDomainMembership('corp.example.test');
-    ws.store.machineDomain('security').userRights = {
+    // User Rights Assignment is owned by the host SECURITY container;
+    // seed and read it through the LSA entry, not the guest slice.
+    ws.sec.replaceUserRights({
       SeDebugPrivilege: ['S-1-5-32-544'],
       SeInteractiveLogonRight: ['S-1-5-11']
-    };
+    });
     ws.store.machineDomain('events').auditPolicy = { AuditLogonEvents: 3 };
     ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', 'REG_DWORD', 7, { system: true });
     ws.registry.setValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', 'REG_SZ', 'preserve', { system: true });
@@ -123,7 +125,7 @@ test('Hosted computer GPO preserves unspecified local security settings across a
     await ws.runtime.flush();
     return {
       result,
-      userRights: ws.store.machineDomain('security').userRights,
+      userRights: ws.sec.userRights(),
       auditPolicy: ws.store.machineDomain('events').auditPolicy,
       managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', { system: true }),
       localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', { system: true }),
@@ -156,7 +158,7 @@ test('Hosted computer GPO preserves unspecified local security settings across a
     const ws = (window as typeof window & { WS: any }).WS;
     return {
       applied: ws.store.machineDomain('gp').applied.computer?.applied,
-      userRights: ws.store.machineDomain('security').userRights,
+      userRights: ws.sec.userRights(),
       auditPolicy: ws.store.machineDomain('events').auditPolicy,
       managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', { system: true }),
       localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', { system: true }),
@@ -241,7 +243,7 @@ test('Hosted computer GPO preserves unspecified local security settings across a
     await ws.runtime.flush();
     return {
       result,
-      userRights: ws.store.machineDomain('security').userRights,
+      userRights: ws.sec.userRights(),
       auditPolicy: ws.store.machineDomain('events').auditPolicy,
       managed: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'Managed', { system: true }),
       localOnly: ws.registry.getValue('HKLM\\Software\\Policies\\TryToPwn\\GpoState', 'LocalOnly', { system: true }),

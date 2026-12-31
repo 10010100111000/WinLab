@@ -168,10 +168,16 @@ export const checkTokenLab: CustomCheckHandler = async (input, { world }) => {
       return done();
     }
     case 'default-dacl': {
-      item('Token DefaultDacl inspected (SYSTEM/Administrators/user Full)',
+      // Filtered (Limited) tokens carry SYSTEM + the user in their
+      // default DACL; Administrators appears only on the full token.
+      item('Token DefaultDacl inspected (SYSTEM/user Full; Administrators only when elevated)',
         audit.some(a => a.action === 'token-inspector'
-          && a.defaultDacl.some(x => x.sid === 'S-1-5-18')
-          && a.defaultDacl.some(x => x.sid === ADMIN)));
+          && a.defaultDacl.some(x => x.sid === 'S-1-5-18' && x.rights === 'F')
+          && !!a.principalSid
+          && a.defaultDacl.some(x => x.sid === a.principalSid && x.rights === 'F')
+          && (a.isElevated
+            ? a.defaultDacl.some(x => x.sid === ADMIN)
+            : !a.defaultDacl.some(x => x.sid === ADMIN))));
       item('Demo file created then removed; report DACL stays separate state',
         snap.demoFilePresent === false && !!snap.report?.aces?.length);
       return done();
