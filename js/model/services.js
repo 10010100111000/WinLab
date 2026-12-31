@@ -94,6 +94,12 @@
       serviceType: 'own', initialStatus: 'stopped',
       description: 'WinLab Lab 22 dedicated-account service (Service logon, type 5).' }
   ];
+  const IMPERSONATION_SERVICES = [
+    { name: 'WinLabDocService', displayName: 'WinLab Document Service', defaultStartupType: 'manual',
+      logonAccount: 'WS01\\DocService', binaryPath: 'C:\\WinLab-Impersonation\\WinLabDocService.exe',
+      serviceType: 'own', initialStatus: 'running',
+      description: 'WinLab Lab 24 teaching document service (fixed report requests only).' }
+  ];
   let labSeededFor = null;
   let coreSeededFor = null;
   function syncRegistry(view) {
@@ -149,6 +155,10 @@
     if (WS.context && WS.context.labId === 'windows-logon-types' && labSeededFor !== machine) {
       labSeededFor = machine; defs.push(...LOGON_TYPES_SERVICES);
       if (WS.sec && WS.sec.ensureLogonTypesLab) WS.sec.ensureLogonTypesLab();
+    }
+    if (WS.context && WS.context.labId === 'windows-impersonation' && labSeededFor !== machine) {
+      labSeededFor = machine; defs.push(...IMPERSONATION_SERVICES);
+      if (WS.sec && WS.sec.ensureImpersonationLab) WS.sec.ensureImpersonationLab();
     }
     if (!defs.length) return;
     for (const def of defs) {

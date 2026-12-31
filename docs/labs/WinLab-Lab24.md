@@ -10,10 +10,9 @@
 
 ## 实验环境
 
-- SERVER01：Windows Server 2025 Desktop Experience，工作组，Windows PowerShell 5.1。
-- LabAdmin：实验管理员；Alice、Bob：普通本地账户；DocService：专用普通服务账户。
-- `C:\WinLab-Impersonation\report.txt`：无敏感内容的教学文件。预置 DACL 允许 Alice 和 DocService 读取，不允许 Bob 读取；管理员及 SYSTEM 保留维护权限。
-- 教学服务、Token Inspector、请求观察器均为拟新增的模拟组件，不是 Windows 自带程序。只提供固定报告读取、身份观察和恢复操作，不提供任意命令执行、外部连接或凭据导出。
+- WS01：Windows 11 Pro，工作组，64 位 Windows PowerShell 5.1。桌面主体 labadmin 为本地管理员，alice、bob 为普通用户，DocService 为专用普通服务账户，凭据见实验凭据面板。
+- `C:\WinLab-Impersonation\report.txt`：无敏感内容的教学文件。预置 DACL 允许 alice 和 DocService 读取，不允许 bob 读取；管理员及 SYSTEM 保留维护权限。文件系统成功与失败审计及报告 SACL 已预置。
+- WinLabDocService、Impersonation Inspector（`impersonation-inspector`）是 WinLab 教学组件，不是 Windows 自带程序。只提供固定报告读取、身份观察和恢复操作，不提供任意命令执行、外部连接或凭据导出。
 - 所有输出均为教学预期示例，SID、PID、LUID 以实际环境为准。
 
 ## Task 1：服务为什么需要代表客户端访问文件
@@ -40,7 +39,7 @@ Get-Content -LiteralPath 'C:\WinLab-Impersonation\report.txt'
 
 `/user` 显示当前命令安全主体的 SID；`Get-Content` 尝试读取文件内容。预期 Alice 成功，Bob 被拒绝。不要为了让 Bob 通过而修改文件权限。
 
-打开教学服务观察器，分别提交 Alice 和 Bob 的固定报告请求。先选择“使用服务自身身份”模式。两次请求均可能成功，因为文件访问检查使用 DocService 的令牌。这不是 Bob 的 DACL 被修改，而是服务没有以 Bob 的身份访问文件。
+打开 Impersonation Inspector（`impersonation-inspector`），分别提交 Alice 和 Bob 的固定报告请求。先选择“使用服务自身身份”模式。两次请求均可能成功，因为文件访问检查使用 DocService 的令牌。这不是 Bob 的 DACL 被修改，而是服务没有以 Bob 的身份访问文件。
 
 再选择“代表已验证客户端访问”模式。预期 Alice 成功、Bob 被拒绝。记录两种模式中的实际有效 SID。
 
@@ -60,7 +59,7 @@ Get-CimInstance -ClassName Win32_Service -Filter "Name='WinLabDocService'" |
 - `StartName`：服务配置的启动账户，不等于每个线程此刻的有效身份。
 - `ProcessId`：服务运行时关联的进程标识；停止时可能为 0。
 
-在教学观察器中选择该进程，查看 Primary Token，再展开两个工作线程。
+在 Impersonation Inspector 中选择该进程，查看 Primary Token，再展开两个工作线程。
 
 | 对象 | 预期身份 | 令牌类型 |
 |---|---|---|
@@ -76,7 +75,7 @@ Primary Token 描述进程的主要安全上下文。线程可以附加 Imperson
 
 ## Task 3：从请求到恢复身份
 
-使用教学观察器单步执行 Alice 的固定报告请求。
+使用 Impersonation Inspector 单步执行 Alice 的固定报告请求。
 
 1. 接收请求：服务尚未获得可信客户端身份，不能相信请求正文中的用户名。
 2. 身份验证：由教学认证组件确认客户端安全上下文。
@@ -114,7 +113,7 @@ Primary Token 描述进程的主要安全上下文。线程可以附加 Imperson
 | SecurityImpersonation | 2 | 可在本机代表客户端执行适用操作 |
 | SecurityDelegation | 3 | 在认证协议和策略允许时可代表客户端访问远程资源 |
 
-在观察器中选择四种预置的已认证教学上下文，分别尝试“显示身份”“以客户端身份读取本地报告”“检查远程委派条件”。远程步骤只展示条件判断，不建立真实网络连接。
+在 Impersonation Inspector 中选择四种预置的已认证教学上下文，分别尝试“显示身份”“以客户端身份读取本地报告”“检查远程委派条件”。远程步骤只展示条件判断，不建立真实网络连接。
 
 预期：Identification 可以用于识别 Alice，却不足以让线程以 Alice 的身份执行普通文件访问；Impersonation 允许适用的本地操作，但不能据此保证第二跳访问；Delegation 也不是远程访问成功的保证，仍需要适用协议、凭据、策略与目标授权。
 
@@ -148,7 +147,7 @@ whoami /priv
 
 ## Task 6：令牌复制、类型与访问权
 
-在观察器中查看一个预置的 Alice 模拟令牌和它的教学副本。记录 User SID、AuthenticationId、TokenId、TokenType、ImpersonationLevel。
+在 Impersonation Inspector 中查看一个预置的 Alice 模拟令牌和它的教学副本。记录 User SID、AuthenticationId、TokenId、TokenType、ImpersonationLevel。
 
 `DuplicateTokenEx` 可以在满足源令牌访问权及其他条件时创建主令牌或模拟令牌。复制不等于重新验证密码，也不意味着获得更高权限。源句柄需要 TOKEN_DUPLICATE；目标句柄请求的访问权仍受相关安全检查约束。
 
@@ -209,7 +208,7 @@ Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4656,4663; StartTime=$sta
 
 ## Task 8：独立调查——线程池中的身份混淆
 
-教学观察器提供三段预置轨迹，学员不修改真实服务。
+Impersonation Inspector 提供三段预置轨迹，学员不修改真实服务。
 
 A：Alice 请求，线程模拟 Alice，读取成功，恢复 DocService。
 
@@ -223,7 +222,7 @@ C：Bob 请求，线程开始时仍显示 Alice 的模拟令牌；读取阶段�
 
 ## Task 9：结课与恢复
 
-关闭教学观察器中的请求，确认所有工作线程无残留模拟令牌，教学报告句柄全部关闭。由实验重置功能恢复预置状态，不修改宿主机账户、系统服务或安全策略。
+在 Impersonation Inspector 中关闭请求，确认所有工作线程无残留模拟令牌，教学报告句柄全部关闭。由实验重置功能恢复预置状态，不修改宿主机账户、系统服务或安全策略。
 
 回答：
 

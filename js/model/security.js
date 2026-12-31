@@ -2215,6 +2215,315 @@
   }
 
 
+  /* ---------------- Lab 24 (windows-impersonation) ----------------
+   * WinLabDocService process primary token (DocService, Service logon)
+   * plus two worker threads with nullable impersonation tokens.
+   * Requests only read the fixed report through the real DACL/SACL
+   * engine; a username without an authenticated client context never
+   * yields a token. Identification cannot impersonate; Delegation
+   * does not configure remote delegation. */
+  const impersonationAudit = [];
+  const impersonationRequests = [];
+  const impersonationThreads = [
+    { id: 'A', tid: 2401, token: null },
+    { id: 'B', tid: 2402, token: null }
+  ];
+  let impersonationSeeded = false;
+  let impersonationLevels = [];
+  let impersonationDuplicate = null;
+  let impersonationPrivileges = null;
+  let impersonationInvestigate = null;
+  let impersonationClosed = false;
+  let impersonationSeq = 0;
+  const impersonationIdentities = {};
+  const isImpersonationLab = () => !!(WS.context && WS.context.labId === 'windows-impersonation');
+  const IMP_REPORT = 'C:\\WinLab-Impersonation\\report.txt';
+  const IMP_EXE = 'C:\\WinLab-Impersonation\\WinLabDocService.exe';
+  function impersonationIdentity(name) {
+    const key = String(name).toLowerCase();
+    if (impersonationIdentities[key]) return impersonationIdentities[key];
+    const id = samLogonIdentity(key === 'docservice' ? 'docservice' : key);
+    if (!id) return null;
+    id.authenticationId = createLogonSessionId();
+    id.auditProcessName = IMP_EXE;
+    if (key === 'docservice') {
+      id.logonType = 5; id.logonTypeName = 'Service';
+      id.tokenSids = [...new Set([...id.tokenSids, 'S-1-5-6'])];
+    } else { id.logonType = 3; id.logonTypeName = 'Network'; }
+    id.uac = createUacTokenPair(id);
+    impersonationIdentities[key] = id;
+    return id;
+  }
+  function ensureImpersonationLab() {
+    if (!isImpersonationLab() || impersonationSeeded) return impersonationSeeded;
+    try {
+      const alice = WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
+      const bob = WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+      const doc = WS.sam.users().find(u => u.name.toLowerCase() === 'docservice');
+      const admin = WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
+      if (!alice || !bob || !doc || !admin) return false;
+      const system = { loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM',
+        principalSid: 'S-1-5-18', accountAuthority: 'wellknown',
+        tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+        uac: { currentToken: { tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+          denyOnlySids: [], integrityLevel: 'System', isElevated: true, privileges: [] } } };
+      const ace = (sid, rights, oi, ci) => ({ sid, type: 'allow', rights,
+        oi: !!oi, ci: !!ci, inherited: false });
+      const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
+      WS.fs.withIdentitySync(system, () => {
+        WS.fs.mkdir('C:\\WinLab-Impersonation', null, { existOk: true });
+        if (!WS.fs.exists(IMP_REPORT))
+          WS.fs.writeFile(IMP_REPORT, 'WinLab impersonation report: alice and DocService may read; bob may not.\r\n');
+        if (!WS.fs.exists(IMP_EXE))
+          WS.fs.writeFile(IMP_EXE, 'WinLab teaching document service.\r\n');
+        WS.fs.setSecurity('C:\\WinLab-Impersonation', null, { owner: admin.sid, protected: true,
+          aces: [...mgmt, ace('S-1-5-32-545', 'RX', true, true)] });
+        WS.fs.setSecurity(IMP_REPORT, null, { owner: admin.sid, protected: true,
+          aces: [...mgmt, ace(alice.sid, 'R'), ace(doc.sid, 'R')],
+          saclProtected: true,
+          sacl: [
+            { sid: alice.sid, type: 'success', rights: 'RD', oi: false, ci: false, inherited: false },
+            { sid: bob.sid, type: 'failure', rights: 'RD', oi: false, ci: false, inherited: false },
+            { sid: doc.sid, type: 'success', rights: 'RD', oi: false, ci: false, inherited: false }
+          ] });
+        WS.fs.setSecurity(IMP_EXE, null, { owner: admin.sid, protected: true,
+          aces: [...mgmt, ace('S-1-5-32-545', 'RX')] });
+      });
+      if (WS.evt && WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 3);
+      impersonationSeeded = true;
+      return true;
+    } catch (e) { return false; }
+  }
+  function impersonationTokenFor(client, level) {
+    const id = impersonationIdentity(client);
+    if (!id) return null;
+    const cur = id.uac.currentToken;
+    return { principalName: id.principalName, principalSid: id.principalSid,
+      tokenSids: cur.tokenSids.slice(), denyOnlySids: (cur.denyOnlySids || []).slice(),
+      privileges: (cur.privileges || []).map(p => ({ ...p })),
+      authenticationId: { ...id.authenticationId },
+      tokenIdLuid: { lowPart: 0xB000 + (++tokenSeq), highPart: 0 },
+      tokenType: 'Impersonation', impersonationLevel: level,
+      integrityLevel: cur.integrityLevel, logonSid: cur.logonSid };
+  }
+  async function runImpersonationRequest(opts = {}) {
+    ensureImpersonationLab();
+    impersonationClosed = false;
+    const client = String(opts.client || 'alice').toLowerCase();
+    const mode = opts.mode === 'service' ? 'service' : 'client';
+    const level = opts.level || 'Impersonation';
+    const authenticated = opts.authenticated !== false;
+    const doc = impersonationIdentity('docservice');
+    const thread = impersonationThreads.find(t => t.id === (opts.thread || 'A'))
+      || impersonationThreads[0];
+    const req = { id: ++impersonationSeq, client, mode, level, authenticated,
+      ok: false, effectiveName: null, effectiveSid: null,
+      processName: 'DocService', processSid: doc && doc.principalSid,
+      thread: thread.id, reverted: false, handleClosed: false, code: null,
+      stages: [{ stage: 'waiting', processSid: doc && doc.principalSid,
+        effectiveSid: doc && doc.principalSid }] };
+    impersonationRequests.push(req);
+    if (!authenticated) {
+      req.code = 'UnauthenticatedClient'; req.reverted = true; req.handleClosed = true;
+      req.stages.push({ stage: 'reverted', processSid: req.processSid, effectiveSid: req.processSid });
+      recordImpersonation('request', client + ':' + mode, false, WS.session, { requestId: req.id, code: req.code });
+      return { ok: false, lines: [`Request #${req.id} client=${client} DENIED code=UnauthenticatedClient (username alone is not authentication)`] };
+    }
+    if (mode === 'client' && IMPERSONATION_LEVELS[level] < IMPERSONATION_LEVELS.Impersonation) {
+      req.code = 'BadImpersonationLevel'; req.reverted = true; req.handleClosed = true;
+      req.effectiveName = client;
+      const cid = impersonationIdentity(client);
+      req.effectiveSid = cid && cid.principalSid;
+      req.stages.push({ stage: 'reverted', processSid: req.processSid, effectiveSid: req.processSid });
+      recordImpersonation('request', client + ':' + mode + ':' + level, false, WS.session,
+        { requestId: req.id, code: req.code });
+      return { ok: false, lines: [`Request #${req.id} client=${client} level=${level} DENIED code=BadImpersonationLevel`] };
+    }
+    const effective = mode === 'service' ? doc : impersonationIdentity(client);
+    req.effectiveName = effective.principalName;
+    req.effectiveSid = effective.principalSid;
+    let handle = null;
+    try {
+      if (mode === 'client') {
+        thread.token = impersonationTokenFor(client, level);
+        req.stages.push({ stage: 'impersonating', processSid: req.processSid,
+          effectiveSid: effective.principalSid });
+      }
+      handle = await WS.fs.withIdentity(effective, () =>
+        WS.fs.openHandle(IMP_REPORT, null, { access: 'read', share: 'Read' }));
+      const byte = await WS.fs.withIdentity(effective, () => WS.fs.readHandleByte(handle, 0));
+      req.ok = byte >= 0;
+    } catch (e) {
+      req.ok = false; req.code = (e && e.code) || 'AccessDenied';
+    } finally {
+      if (handle) { WS.fs.closeHandle(handle); }
+      req.handleClosed = true;
+      if (mode === 'client') thread.token = null;
+      req.reverted = true;
+      req.stages.push({ stage: 'reverted', processSid: req.processSid, effectiveSid: req.processSid });
+    }
+    recordImpersonation('request', client + ':' + mode, req.ok, effective,
+      { requestId: req.id, effectiveName: req.effectiveName });
+    publishImpersonationLab();
+    return { ok: req.ok, lines: [
+      `Request #${req.id} client=${client} mode=${mode} effective=${req.effectiveName} SID=${req.effectiveSid} result=${req.ok ? 'ALLOWED' : 'DENIED'} process=DocService reverted=true handleClosed=true`] };
+  }
+  async function runImpersonationLevels() {
+    ensureImpersonationLab();
+    impersonationLevels = [];
+    for (const level of ['Anonymous', 'Identification', 'Impersonation', 'Delegation']) {
+      if (level === 'Anonymous') {
+        impersonationLevels.push({ level, identifyOk: false, identifyName: null,
+          localReadOk: false, remoteOk: false, code: 'AnonymousIdentityUnavailable' });
+        continue;
+      }
+      const r = await runImpersonationRequest({ client: 'alice', mode: 'client', level });
+      impersonationLevels.push({ level, identifyOk: true, identifyName: 'alice',
+        localReadOk: r.ok, remoteOk: false,
+        remoteCode: level === 'Delegation' ? 'DelegationNotConfigured' : 'LocalOnly',
+        code: r.ok ? null : 'BadImpersonationLevel' });
+    }
+    recordImpersonation('level-raise', 'Identification->Impersonation', false, WS.session,
+      { code: 'BadImpersonationLevel' });
+    publishImpersonationLab();
+    return { ok: true, lines: impersonationLevels.map(l =>
+      `${l.level}: identify=${l.identifyOk ? l.identifyName : 'no'} localRead=${l.localReadOk} remote=${l.remoteOk}${l.code ? ' code=' + l.code : ''}`) };
+  }
+  function runImpersonationPrivileges() {
+    ensureImpersonationLab();
+    const doc = impersonationIdentity('docservice');
+    const state = name => {
+      const p = doc.uac.currentToken.privileges.find(x => x.name === name);
+      return p ? (p.enabled ? 'Enabled' : 'Disabled') : 'Absent';
+    };
+    impersonationPrivileges = {
+      service: { SeImpersonatePrivilege: state('SeImpersonatePrivilege'),
+        SeAssignPrimaryTokenPrivilege: state('SeAssignPrimaryTokenPrivilege'),
+        SeIncreaseQuotaPrivilege: state('SeIncreaseQuotaPrivilege') },
+      assignment: effectiveUserRights()
+    };
+    recordImpersonation('privileges', 'DocService', true, doc);
+    publishImpersonationLab();
+    return { ok: true, lines: [
+      'DocService SeImpersonatePrivilege=' + impersonationPrivileges.service.SeImpersonatePrivilege,
+      'DocService SeAssignPrimaryTokenPrivilege=' + impersonationPrivileges.service.SeAssignPrimaryTokenPrivilege,
+      'DocService SeIncreaseQuotaPrivilege=' + impersonationPrivileges.service.SeIncreaseQuotaPrivilege,
+      'SeImpersonatePrivilege assignment=' + (impersonationPrivileges.assignment.SeImpersonatePrivilege || []).join(',')] };
+  }
+  function runImpersonationDuplicate() {
+    ensureImpersonationLab();
+    const source = impersonationTokenFor('alice', 'Impersonation');
+    const copy = { ...source, tokenSids: source.tokenSids.slice(),
+      tokenIdLuid: { lowPart: 0xB000 + (++tokenSeq), highPart: 0 } };
+    impersonationDuplicate = { source, copy, queryOnlyDuplicateOk: false,
+      raiseLevelOk: false, childProcessUser: 'DocService' };
+    recordImpersonation('duplicate', 'alice', true, impersonationIdentity('alice'));
+    publishImpersonationLab();
+    return { ok: true, lines: [
+      `Source SID=${source.principalSid} AuthenticationId=${source.authenticationId.lowPart} TokenId=${source.tokenIdLuid.lowPart} Type=Impersonation Level=Impersonation`,
+      `Copy   SID=${copy.principalSid} AuthenticationId=${copy.authenticationId.lowPart} TokenId=${copy.tokenIdLuid.lowPart} Type=Impersonation Level=Impersonation`,
+      'TOKEN_QUERY-only handle duplicate: DENIED (TOKEN_DUPLICATE required)',
+      'Raise Identification copy to Impersonation: DENIED',
+      'Ordinary CreateProcess from impersonating thread: child primary token=DocService'] };
+  }
+  async function runImpersonationInvestigate() {
+    ensureImpersonationLab();
+    const a = await runImpersonationRequest({ client: 'alice', mode: 'client' });
+    const b = await runImpersonationRequest({ client: 'bob', mode: 'client' });
+    const thread = impersonationThreads[0];
+    thread.token = impersonationTokenFor('alice', 'Impersonation');
+    const blocked = thread.token.principalName.toLowerCase() !== 'bob';
+    thread.token = null;
+    const alice = impersonationIdentity('alice');
+    thread.token = impersonationTokenFor('alice', 'Impersonation');
+    let handle = null, after = false, closed = false;
+    try {
+      handle = await WS.fs.withIdentity(alice, () =>
+        WS.fs.openHandle(IMP_REPORT, null, { access: 'read', share: 'Read' }));
+      thread.token = null; // RevertToSelf does not close the handle
+      after = WS.fs.readHandleByte(handle, 0) >= 0;
+    } catch (e) { after = false; }
+    finally {
+      thread.token = null;
+      if (handle) closed = WS.fs.closeHandle(handle);
+    }
+    impersonationInvestigate = {
+      a: { ok: a.ok, reverted: true }, b: { ok: b.ok, reverted: true },
+      c: { blocked, readAttempted: false, cleaned: thread.token === null },
+      handleAfterRevertRead: after, handleClosed: closed
+    };
+    recordImpersonation('investigate', 'A/B/C', blocked && after, WS.session);
+    publishImpersonationLab();
+    return { ok: blocked && after, lines: [
+      'A alice impersonated read=ALLOWED reverted=true',
+      'B bob impersonated read=DENIED reverted=true',
+      'C bob request found residual alice thread token: BLOCKED before read, cleaned=true',
+      'Handle opened as alice, after RevertToSelf read=' + after + ', then closed=' + closed] };
+  }
+  function closeImpersonationRequests() {
+    for (const t of impersonationThreads) t.token = null;
+    impersonationClosed = true;
+    recordImpersonation('close-requests', 'all', true, WS.session);
+    publishImpersonationLab();
+    return { ok: true, lines: ['Requests closed; thread tokens=(none); open handles=0'] };
+  }
+  function impersonationState() {
+    ensureImpersonationLab();
+    const doc = impersonationIdentity('docservice');
+    const svc = WS.svc && WS.svc.get ? WS.svc.get('WinLabDocService') : null;
+    const pid = svc && WS.proc && WS.proc.pidOfService ? WS.proc.pidOfService('WinLabDocService') : 0;
+    const admin = WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
+    const auditReader = { loggedIn: true, user: 'labadmin', principalName: 'labadmin',
+      principalSid: admin && admin.sid, accountAuthority: 'local',
+      tokenSids: [BUILTIN_ADMINISTRATORS_SID, admin && admin.sid].filter(Boolean),
+      uac: { currentToken: { tokenSids: [BUILTIN_ADMINISTRATORS_SID],
+        denyOnlySids: [], integrityLevel: 'High', isElevated: true,
+        privileges: [{ name: 'SeSecurityPrivilege', enabled: true }] } } };
+    let report = null;
+    try {
+      report = WS.fs.withIdentitySync(auditReader,
+        () => WS.fs.getSecurity(IMP_REPORT, null, { audit: true }));
+    } catch (e) { report = null; }
+    const events = WS.evt && WS.evt.list ? WS.evt.list('Security')
+      .filter(e => [4656, 4663].includes(e.id))
+      .map(e => ({ record: e.record, id: e.id, time: e.time, level: e.level, data: e.data || {} })) : [];
+    return {
+      audit: impersonationAudit.slice(-400),
+      requests: impersonationRequests.slice(-100),
+      users: WS.sam.users().map(u => ({ name: u.name, sid: u.sid, enabled: !!u.enabled })),
+      report, reportPresent: !!(WS.fs && WS.fs.exists && WS.fs.exists(IMP_REPORT)),
+      service: svc ? { name: svc.name, status: svc.status, startName: svc.logon,
+        processId: pid, processUser: 'DocService',
+        primaryToken: doc ? { principalName: doc.principalName, principalSid: doc.principalSid,
+          tokenType: 'Primary', authenticationId: doc.authenticationId,
+          tokenIdLuid: doc.uac.currentToken.tokenIdLuid,
+          tokenSids: doc.uac.currentToken.tokenSids,
+          privileges: doc.uac.currentToken.privileges.map(p => ({ name: p.name, enabled: !!p.enabled })) } : null } : null,
+      threads: impersonationThreads.map(t => ({ id: t.id, tid: t.tid, token: t.token,
+        effectiveName: t.token ? t.token.principalName : 'DocService' })),
+      levels: impersonationLevels, duplicate: impersonationDuplicate,
+      privileges: impersonationPrivileges, investigate: impersonationInvestigate,
+      events, auditPolicy: WS.evt && WS.evt.auditSubcategoryMode
+        ? WS.evt.auditSubcategoryMode('File System') : null,
+      openHandles: 0, requestsClosed: impersonationClosed
+    };
+  }
+  function publishImpersonationLab() {
+    try {
+      if (!isImpersonationLab()) return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      m.setVolatile('lab.impersonation', impersonationState());
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  if (WS.store && WS.store.on) WS.store.on('change:fs', publishImpersonationLab);
+  function recordImpersonation(action, detail, ok, identity, extra = {}) {
+    if (!isImpersonationLab()) return;
+    impersonationAudit.push({ action, detail: detail || null, ok: !!ok,
+      at: new Date().toISOString(), ...tokenFacts(identity || WS.session), ...extra });
+    if (impersonationAudit.length > 600) impersonationAudit.splice(0, impersonationAudit.length - 600);
+    publishImpersonationLab();
+  }
+
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, requestElevation, uacPolicy, elevationAudit, tokenPrivileges: resolveTokenPrivileges,
@@ -2226,6 +2535,9 @@
     recordLogonType, ensureLogonTypesLab, logonTypesState, publishLogonTypesLab, logonTypeLogon,
     connectSmbShare, closeSmbShare, accessSmbFromIdentity, connectRdp, disconnectRdp, logoffRdp,
     recordLogonSession, ensureLogonSessionLab, logonSessionState, publishLogonSessionLab,
+    recordImpersonation, ensureImpersonationLab, impersonationState, publishImpersonationLab,
+    runImpersonationRequest, runImpersonationLevels, runImpersonationPrivileges,
+    runImpersonationDuplicate, runImpersonationInvestigate, closeImpersonationRequests,
     logoffCurrentSession, cimLogonSessions,
     newCredentialsLogon, batchLogon, serviceLogonStart, serviceLogonStop, endLogonContext,
     smbConnections: () => smbConnections.filter(c => c.state === 'Connected').map(c => ({ ...c })),

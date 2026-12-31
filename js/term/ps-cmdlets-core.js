@@ -1862,6 +1862,9 @@
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-winevent',
         (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
         { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
+      if (WS.sec && WS.sec.recordImpersonation) WS.sec.recordImpersonation('get-winevent',
+        (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
+        { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
       if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('get-winevent',
         (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
         { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
@@ -2261,6 +2264,8 @@
       if (WS.sys.recordQuery) WS.sys.recordQuery('get-ciminstance', p.ClassName + (p.Filter ? '|' + p.Filter : ''), ctx.session.identity || WS.session);
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-ciminstance',
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session);
+      if (WS.sec && WS.sec.recordImpersonation) WS.sec.recordImpersonation('get-ciminstance',
+        p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('get-ciminstance',
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       let items = f();

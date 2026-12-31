@@ -122,6 +122,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/apps/lsa-inspector.js',
   'js/apps/logon-inspector.js',
   'js/apps/session-inspector.js',
+  'js/apps/impersonation-inspector.js',
   'js/apps/mstsc.js',
   'js/apps/gpmc.js',
   'js/apps/gpme.js',
