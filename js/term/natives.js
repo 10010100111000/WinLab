@@ -858,6 +858,8 @@
     return 0;
   });
   defineNative('klist', async (argv, io) => {
+    const klistIdentity = (io.session && io.session.identity) || WS.session;
+    if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('klist', argv.join(' ') || '(none)', true, klistIdentity, {});
     if (kerberosUnavailable(io, 'klist')) return 1;
     if (argv.length === 1 && /^\/?\?$/.test(argv[0])) {
       io.writeLine(kerberosUsage);
@@ -968,6 +970,9 @@
           logonTime: new Date(r.logonTime).toLocaleString() });
       }
     }
+    if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('query-user', 'quser', true,
+      (io.session && io.session.identity) || WS.session,
+      { sessions: rows.map(r => ({ user: r.user, sessionName: r.sessionName, id: r.id, state: r.state })) });
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('query-user', 'quser', true,
       (io.session && io.session.identity) || WS.session,
       { sessions: rows.map(r => ({ user: r.user, sessionName: r.sessionName, id: r.id, state: r.state })) });
@@ -1009,6 +1014,8 @@
         + String(r.sessionId).padEnd(3) + ' ' + (r.state === 'Active' ? 'Active' : 'Disc'));
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('query-session', 'query session', true,
       (io.session && io.session.identity) || WS.session, {});
+    if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('query-session', 'query session', true,
+      (io.session && io.session.identity) || WS.session, {});
     return 0;
   });
 
@@ -1041,6 +1048,9 @@
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('whoami', argv.join(' ') || '(none)', true, identity,
       { logonType: identity.logonType || 2, logonTypeName: identity.logonTypeName || 'Interactive',
         outboundUserName: identity.outboundUserName || null });
+    if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('whoami', argv.join(' ') || '(none)', true, identity,
+      { logonType: identity.logonType || 2, logonTypeName: identity.logonTypeName || 'Interactive',
+        outboundUserName: identity.outboundUserName || null, pid: io.session && io.session.pid || null });
     if (WS.sam && WS.sam.note) WS.sam.note('whoami', argv.join(' ') || '(none)', true,
       { principalName: identity.principalName || identity.user || null,
         principalSid: identity.principalSid || null });
@@ -1111,6 +1121,8 @@
       ]));
       const rows = await Promise.all(sids.map(async sid => {
         let name = logonGroupNames.get(sid) || localGroups.get(sid);
+        const logonSidMatch = /^S-1-5-5-(\d+)-(\d+)$/.exec(sid);
+        if (!name && logonSidMatch) name = 'NT AUTHORITY\\LogonSessionId_' + logonSidMatch[1] + '_' + logonSidMatch[2];
         if (!name && domainLogon && WS.directory?.findIdentity) {
           try {
             const group = await WS.directory.findIdentity(sid, 'group');
@@ -1128,7 +1140,7 @@
       const integritySid = integrityLevel === 'High' ? 'S-1-16-12288' : 'S-1-16-8192';
       const width = Math.max('Group Name'.length, integrityName.length, ...rows.map(([name]) => name.length));
       const sidWidth = Math.max('SID'.length, integritySid.length, ...sids.map(sid => sid.length));
-      const typeOf = (name, sid) => logonGroupNames.has(sid) ? 'Well-known group'
+      const typeOf = (name, sid) => logonGroupNames.has(sid) || /^S-1-5-5-/.test(sid) ? 'Well-known group'
         : /^BUILTIN\\/.test(name) || localGroups.has(sid) ? 'Alias' : 'Group';
       io.writeLine('\nGROUP INFORMATION\n-----------------\n');
       io.writeLine('Group Name'.padEnd(width) + ' Type'.padEnd(17) + ' SID'.padEnd(sidWidth + 2) + ' Attributes');
@@ -1360,7 +1372,7 @@
       else { io.writeLine(`RUNAS ERROR: Unable to run - ${program}`); return 1; }
       return 0;
     }
-    const response = WS.context && WS.context.labId === 'windows-logon-types'
+    const response = WS.context && ['windows-logon-types', 'windows-logon-session'].includes(WS.context.labId)
       ? await WS.sec.logonTypeLogon({ username: name, password, caller, typeName: 'Interactive',
           packageName: 'Negotiate', logonProcess: 'seclogon',
           processName: 'C:\\Windows\\System32\\svchost.exe', desktop: true,
@@ -1403,6 +1415,26 @@
       parentPid: io.session && io.session.pid ? io.session.pid : undefined });
     else { if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('process-launch', program, false, identity, { code: 'ProgramNotFound', authenticationSucceeded: true }); io.writeLine(`RUNAS ERROR: Unable to run - ${program}`); return 1; }
     if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('process-launch', program, true, identity, { authenticationSucceeded: true });
+    return 0;
+  });
+
+  defineNative('logoff', async (argv, io) => {
+    const identity = (io.session && io.session.identity) || WS.session;
+    if (!WS.sec || !WS.sec.logoffCurrentSession) { io.writeLine('logoff is not supported in WinLab.'); return 1; }
+    const r = WS.sec.logoffCurrentSession(identity);
+    if (!r.ok) {
+      io.writeLine('This window is not a secondary logon session; use the Start menu to sign out of the desktop session.');
+      return 1;
+    }
+    const auth = identity.authenticationId;
+    setTimeout(() => {
+      for (const w of (WS.wm && WS.wm.windows || []).slice()) {
+        const wid = w.identity;
+        if (wid && wid.authenticationId && auth
+          && wid.authenticationId.lowPart === auth.lowPart
+          && wid.authenticationId.highPart === auth.highPart) w.close();
+      }
+    }, 50);
     return 0;
   });
 
@@ -3147,6 +3179,7 @@ MOUNTVOL drive: /S
     const setting = mode => mode === 3 ? 'Success and Failure'
       : mode === 1 ? 'Success' : mode === 2 ? 'Failure' : 'No Auditing';
     const record = (action, ok) => {
+      if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession(action, args.join(' '), ok, identity, {});
       if (WS.fs && WS.fs.recordSacl) WS.fs.recordSacl(action, 'File System', ok);
       if (WS.fs && WS.fs.recordInherit) WS.fs.recordInherit(action, 'File System', ok);
     };
@@ -3357,7 +3390,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['lsa-inspector', 'lsainspector', 'LSA Inspector'], ['logon-inspector', 'logoninspector', 'Logon Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['lsa-inspector', 'lsainspector', 'LSA Inspector'], ['logon-inspector', 'logoninspector', 'Logon Inspector'], ['session-inspector', 'sessioninspector', 'Session Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],

@@ -10,6 +10,7 @@
   function launch() {
     const identity = WS.session;
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('token-inspector', 'open', identity);
+    if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('token-inspector', 'open', true, identity);
     const f = WS.sec.tokenFacts(identity);
     const win = WS.wm.create({ app: 'tokeninspector', title: 'Token Inspector (WinLab teaching tool)', icon: ICON, width: 860, height: 600 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });
@@ -18,6 +19,10 @@
       ['TokenType', 'Primary'],
       ['TokenId', f.tokenId],
       ['AuthenticationId', f.authenticationId ? '0x' + (f.authenticationId.highPart >>> 0).toString(16) + ':0x' + (f.authenticationId.lowPart >>> 0).toString(16) : ''],
+      ['ModifiedId', f.modifiedId ? '0x' + (f.modifiedId.highPart >>> 0).toString(16) + ':0x' + (f.modifiedId.lowPart >>> 0).toString(16) : ''],
+      ['GroupCount', f.groupCount],
+      ['PrivilegeCount', f.privilegeCount],
+      ['ImpersonationLevel', f.impersonationLevel || '-'],
       ['LogonSid', f.logonSid],
       ['SessionId', '1'],
       ['IntegrityLevel', f.integrityLevel],

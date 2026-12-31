@@ -78,8 +78,8 @@
   const now = () => (WS.sys.now ? WS.sys.now() : new Date());
   function formatLogonId(id) {
     if (!id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) return '-';
-    return '0x' + (id.highPart >>> 0).toString(16).padStart(8, '0').toUpperCase()
-      + ':0x' + (id.lowPart >>> 0).toString(16).padStart(8, '0').toUpperCase();
+    return '0x' + ((BigInt(id.highPart >>> 0) << 32n)
+      | BigInt(id.lowPart >>> 0)).toString(16);
   }
 
   /* ---------------- boot sequence ---------------- */

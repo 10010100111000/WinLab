@@ -3029,3 +3029,160 @@ test('Lab 22 logon types', async ({ page }) => {
   expect(out).toContain('False');
   await check(page, 'complete');
 });
+
+/* Lab 23 expected values per Microsoft logon-session behaviour: a
+ * logon session is identified by the LSA AuthenticationId LUID
+ * (TOKEN_STATISTICS), the logon SID S-1-5-5-X-Y carries
+ * SE_GROUP_LOGON_ID, ordinary child processes share the parent logon
+ * session while runas creates a new Interactive session even for the
+ * same account, Win32_LogonSession.LogonId is decimal while event
+ * TargetLogonId is hex, 4647 (user-initiated logoff) has no
+ * LogonType and 4634 (session destroyed) does, the session ends when
+ * the last token reference is released, terminal-services SessionId
+ * is a different identifier, and runas /netonly keeps the caller as
+ * the local identity (workgroup klist has no tickets). [TOKEN_STATISTICS
+ * / Win32_LogonSession / 4624 / 4634 / 4647 / runas] */
+test('Lab 23 logon session', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-logon-session');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const runasWindow = async (args: string, password: string, title: string, mark: string) => {
+    await psWin.locator('.term-kbd').fill(`runas ${args} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill(password);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(termWindow(page, title)).toBeVisible({ timeout: 30_000 });
+    return markWindow(page, title, mark);
+  };
+  const closeWin = async (win: Locator) => {
+    await win.locator('.win-title').first().evaluate(el => (el as HTMLElement).click());
+    await win.locator('button.close').first().evaluate(el => (el as HTMLElement).click());
+    await expect(win).toHaveCount(0, { timeout: 30_000 });
+  };
+
+  // Task 1: original alice logon + two children + independent alice
+  const aliceWin = await runasWindow('/user:WS01\\alice', 'WinLab2026!', 'SessionAlice', 'sess-alice');
+  await typeInWin(aliceWin, 'whoami /user & whoami /logonid');
+  await expect(aliceWin).toContainText(/ws01\\alice/i, { timeout: 30_000 });
+  await expect(aliceWin).toContainText(/S-1-5-5-\d+-\d+/, { timeout: 30_000 });
+  await typeInWin(aliceWin, 'start cmd.exe /d /k title SessionChildA');
+  await expect(termWindow(page, 'SessionChildA')).toBeVisible({ timeout: 30_000 });
+  const childA = await markWindow(page, 'SessionChildA', 'sess-child-a');
+  await typeInWin(aliceWin, 'start cmd.exe /d /k title SessionChildB');
+  await expect(termWindow(page, 'SessionChildB')).toBeVisible({ timeout: 30_000 });
+  const childB = await markWindow(page, 'SessionChildB', 'sess-child-b');
+  await typeInWin(childA, 'whoami /user & whoami /logonid');
+  await expect(childA).toContainText(/ws01\\alice/i, { timeout: 30_000 });
+  const indepWin = await runasWindow('/user:WS01\\alice', 'WinLab2026!', 'SessionAliceIndependent', 'sess-indep');
+  await typeInWin(indepWin, 'whoami /user & whoami /logonid');
+  await expect(indepWin).toContainText(/ws01\\alice/i, { timeout: 30_000 });
+  await expect(indepWin).toContainText(/S-1-5-5-\d+-\d+/, { timeout: 30_000 });
+  await check(page, 'Task 2');
+
+  // Task 2: token statistics in the inspectors
+  await runPs(page, 'session-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Session Inspector' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('AuthenticationId=0x');
+  await expect(inspector).toContainText('TokenId=0x');
+  await expect(inspector).toContainText('ModifiedId=0x');
+  await expect(inspector).toContainText('GroupCount=');
+  await runPs(page, 'token-inspector');
+  const tokenInspector = page.locator('.win:visible').filter({ hasText: 'Token Inspector' }).last();
+  await expect(tokenInspector).toBeVisible({ timeout: 30_000 });
+  await expect(tokenInspector).toContainText('ModifiedId');
+  await check(page, 'Task 3');
+
+  // Task 3: user-SID scope vs logon-SID scope (real DACL)
+  await typeInWin(aliceWin, 'whoami /groups & type C:\\WinLab-Session\\UserScope.txt & type C:\\WinLab-Session\\LogonScope.txt');
+  await expect(aliceWin).toContainText('LogonSessionId_', { timeout: 30_000 });
+  await expect(aliceWin).toContainText('original alice logon SID', { timeout: 30_000 });
+  await typeInWin(indepWin, 'type C:\\WinLab-Session\\UserScope.txt & type C:\\WinLab-Session\\LogonScope.txt');
+  await expect(indepWin).toContainText('alice user SID', { timeout: 30_000 });
+  await expect(indepWin).toContainText('Access is denied', { timeout: 30_000 });
+  await check(page, 'Task 4');
+
+  // Task 4: CIM enumeration + decimal/hex conversion + association
+  const elevWin = await elevatePs();
+  let out = await runIn(elevWin, "Get-CimInstance Win32_LogonSession | Select-Object LogonId,LogonType,StartTime,AuthenticationPackage");
+  expect(out).toContain('LogonId');
+  expect(out).toContain('Negotiate');
+  out = await runIn(elevWin, "$s = Get-CimInstance Win32_LogonSession | Where-Object LogonType -eq 2 | Select-Object -First 1; '{0:X}' -f [uint64]$s.LogonId; Get-CimAssociatedInstance -InputObject $s -Association Win32_LoggedOnUser");
+  expect(out).toMatch(/[0-9A-F]{3,}/);
+  await check(page, 'Task 5');
+
+  // Task 5: terminal SessionId is not the logon session
+  out = await runPs(page, 'query user; query session');
+  expect(out).toContain('console');
+  out = await runPs(page, 'Get-Process -Id $PID | Select-Object Id,ProcessName,SessionId');
+  expect(out).toContain('SessionId');
+  await check(page, 'Task 6');
+
+  // Task 6: close original (children keep session), close independent
+  await closeWin(aliceWin);
+  await inspector.getByRole('button', { name: 'Refresh' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('[Active] alice', { timeout: 30_000 });
+  await closeWin(indepWin);
+  await inspector.getByRole('button', { name: 'Refresh' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('[Ended] alice', { timeout: 30_000 });
+  await expect(inspector).toContainText('4634', { timeout: 30_000 });
+  await check(page, 'Task 7');
+
+  // Task 7: bob user-initiated logoff, 4647 without LogonType + 4634
+  const bobWin = await runasWindow('/user:WS01\\bob', 'WinLab2026!', 'SessionBob', 'sess-bob');
+  await typeInWin(bobWin, 'whoami /user & whoami /logonid');
+  await expect(bobWin).toContainText(/ws01\\bob/i, { timeout: 30_000 });
+  await typeInWin(bobWin, 'logoff');
+  await expect(bobWin).toHaveCount(0, { timeout: 30_000 });
+  out = await runIn(elevWin, "Get-WinEvent -FilterHashtable @{LogName='Security';Id=4624,4634,4647} | Select-Object Id,RecordId");
+  expect(out).toContain('4624');
+  expect(out).toContain('4634');
+  expect(out).toContain('4647');
+  await check(page, 'Task 8');
+
+  // Task 8: netonly keeps caller identity; workgroup klist empty
+  const netonlyWin = await runasWindow('/netonly /user:WS01\\alice', 'WinLab2026!', 'SessionNetonly', 'sess-netonly');
+  await typeInWin(netonlyWin, 'whoami & whoami /logonid & klist');
+  await expect(netonlyWin).toContainText(/ws01\\labadmin/i, { timeout: 30_000 });
+  await expect(netonlyWin).toContainText(/Cached Tickets: \(0\)|Current LogonId/, { timeout: 30_000 });
+  await check(page, 'Task 9');
+
+  // Task 9: investigate across inspector + CIM + events
+  await inspector.getByRole('button', { name: 'Refresh' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('SessionChildA', { timeout: 30_000 });
+  await expect(inspector).toContainText('[Ended] bob', { timeout: 30_000 });
+  await expect(inspector).toContainText('[Active] labadmin', { timeout: 30_000 });
+  out = await runIn(elevWin, "Get-CimInstance Win32_LogonSession | Select-Object LogonId,LogonType,StartTime,AuthenticationPackage");
+  expect(out).toContain('LogonId');
+  await check(page, 'Task 10');
+
+  // Task 10: restore (close windows, remove objects, audit off)
+  await closeWin(childA);
+  await closeWin(childB);
+  await closeWin(netonlyWin);
+  out = await runIn(elevWin, 'Remove-Item C:\\WinLab-Session -Recurse -Force; Test-Path C:\\WinLab-Session; auditpol /set /subcategory:Logoff /success:disable; auditpol /get /subcategory:Logoff');
+  expect(out).toContain('False');
+  expect(out).toMatch(/No Auditing|no auditing/i);
+  await check(page, 'complete');
+});

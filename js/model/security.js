@@ -365,6 +365,8 @@
       ? 'S-1-5-5-' + (authenticationId.highPart >>> 0) + '-' + (authenticationId.lowPart >>> 0) : null;
     const tokenFields = elevated => ({
       tokenId: 'token-' + (++tokenSeq),
+      tokenIdLuid: { lowPart: 0xB000 + tokenSeq, highPart: 0 },
+      modifiedId: { lowPart: 0xC000 + tokenSeq, highPart: 0 },
       ownerSid: elevated && isAdministrator ? BUILTIN_ADMINISTRATORS_SID : principalSid,
       primaryGroupSid: 'S-1-5-32-545',
       defaultDacl: [
@@ -381,7 +383,7 @@
       ...tokenFields(true),
       tokenType: adminApprovalMode ? 'Full' : 'Default',
       elevationType: adminApprovalMode ? 'Full' : 'Default',
-      tokenSids: tokenSids.slice(),
+      tokenSids: logonSid ? [...tokenSids, logonSid] : tokenSids.slice(),
       ...tokenAuthentication,
       denyOnlySids: [],
       integrityLevel: isAdministrator ? 'High' : 'Medium',
@@ -392,7 +394,7 @@
       ...tokenFields(false),
       tokenType: 'Limited',
       elevationType: 'Limited',
-      tokenSids: tokenSids.slice(),
+      tokenSids: logonSid ? [...tokenSids, logonSid] : tokenSids.slice(),
       ...tokenAuthentication,
       denyOnlySids: tokenSids.filter(sid => [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-114'].includes(sid.toUpperCase())),
       integrityLevel: 'Medium',
@@ -427,6 +429,7 @@
     };
     privilege.enabled = !!enable;
     privilege.attributes = privilegeAttributes(privilege);
+    if (token.modifiedId) token.modifiedId = { ...token.modifiedId, lowPart: token.modifiedId.lowPart + 1 };
     return { ok: true, name: privilege.name, enabled: privilege.enabled };
   }
 
@@ -899,6 +902,13 @@
       isElevated: !!(cur && cur.isElevated),
       elevationType: cur ? cur.elevationType : null,
       tokenId: cur ? cur.tokenId || null : null,
+      tokenIdLuid: cur ? cur.tokenIdLuid || null : null,
+      modifiedId: cur ? cur.modifiedId || null : null,
+      tokenType: cur ? (cur.tokenType === 'Impersonation' ? 'Impersonation' : 'Primary') : null,
+      impersonationLevel: cur ? cur.impersonationLevel || null : null,
+      groupCount: cur ? cur.tokenSids.length : 0,
+      privilegeCount: cur ? (cur.privileges || []).length : 0,
+      sessionId: cur && cur.sessionId != null ? cur.sessionId : 1,
       ownerSid: cur ? cur.ownerSid || null : null,
       primaryGroupSid: cur ? cur.primaryGroupSid || null : null,
       defaultDacl: cur ? (cur.defaultDacl || []) : [],
@@ -1242,8 +1252,7 @@
     publishLsaLab();
   }
   const lsaLogonIdText = id => id && Number.isSafeInteger(id.lowPart)
-    ? '0x' + ((id.highPart >>> 0) ? (id.highPart >>> 0).toString(16) : '')
-      + (id.lowPart >>> 0).toString(16) : '0x0';
+    ? '0x' + ((BigInt(id.highPart >>> 0) << 32n) | BigInt(id.lowPart >>> 0)).toString(16) : '0x0';
   function recordLsaLogonEvent(opts) {
     const success = !!opts.success;
     const caller = tokenFacts(opts.caller || WS.session);
@@ -1610,7 +1619,8 @@
       tokenSids: facts.tokenSids, denyOnlySids: facts.denyOnlySids,
       integrityLevel: facts.integrityLevel, isElevated: facts.isElevated,
       outboundUserName: opts.outboundUserName || null,
-      related: opts.related || null, started: new Date().toISOString(), ended: null };
+      related: opts.related || null, labId: WS.context && WS.context.labId || null,
+      started: new Date().toISOString(), ended: null };
     const ev = writeLogonEvent({ success: true, typeName, targetName: identity.principalName,
       targetSid: identity.principalSid, authenticationId: identity.authenticationId, caller,
       packageName: opts.packageName, logonProcess: opts.logonProcess,
@@ -1618,6 +1628,16 @@
       outboundUserName: opts.outboundUserName, elevated: facts.isElevated });
     context.eventRecord = ev ? ev.record : null;
     logonContexts.push(context);
+    if (isLogonSessionLab()) {
+      if (identity.principalName.toLowerCase() === 'alice' && typeName === 'Interactive')
+        bindOriginalAliceLogon(identity);
+      recordLogonSession('logon', typeName, true, identity,
+        { targetName: identity.principalName, targetSid: identity.principalSid,
+          logonType: LOGON_TYPES[typeName], logonTypeName: typeName, tokenIssued: true,
+          contextId: context.id, sessionId: identity.sessionId, eventRecord: context.eventRecord,
+          callerName: tokenFacts(caller).principalName,
+          callerAuthenticationId: tokenFacts(caller).authenticationId });
+    }
     recordLogonType('logon', typeName, true, identity,
       { targetName: identity.principalName, targetSid: identity.principalSid,
         logonType: LOGON_TYPES[typeName], logonTypeName: typeName, tokenIssued: true,
@@ -1862,7 +1882,7 @@
       tokenType: 'Primary', impersonationLevel: null, tokenSids: facts.tokenSids,
       denyOnlySids: facts.denyOnlySids, integrityLevel: facts.integrityLevel,
       isElevated: facts.isElevated, outboundUserName: outboundUser,
-      related: { outboundUserName: outboundUser },
+      related: { outboundUserName: outboundUser }, labId: WS.context && WS.context.labId || null,
       started: new Date().toISOString(), ended: null };
     const ev = writeLogonEvent({ success: true, typeName: 'NewCredentials',
       targetName: identity.principalName, targetSid: identity.principalSid,
@@ -1872,6 +1892,10 @@
       outboundUserName: outboundUser, elevated: facts.isElevated });
     context.eventRecord = ev ? ev.record : null;
     logonContexts.push(context);
+    if (isLogonSessionLab()) recordLogonSession('netonly', outboundUser, true, identity,
+      { targetName: identity.principalName, outboundUserName: outboundUser,
+        logonType: 9, logonTypeName: 'NewCredentials', contextId: context.id,
+        eventRecord: context.eventRecord });
     recordLogonType('netonly', outboundUser, true, identity,
       { targetName: identity.principalName, outboundUserName: outboundUser,
         logonType: 9, logonTypeName: 'NewCredentials', contextId: context.id,
@@ -1989,6 +2013,208 @@
   }
   if (WS.store && WS.store.on) WS.store.on('change:fs', publishLogonTypesLab);
 
+  /* ---------------- Lab 23 (windows-logon-session) ----------------
+   * Logon-session registry on top of the Lab 22 contexts: the desktop
+   * logon plus every runas / netonly context this lab creates. A
+   * context stays Active while a live process token references its
+   * AuthenticationId; releasing the last reference ends it and writes
+   * 4634 (4647 only for a user-initiated logoff, which has no
+   * LogonType field). LogonScope.txt is bound to the first alice
+   * Interactive logon SID, so a second alice logon is denied by the
+   * real DACL while UserScope.txt (alice user SID) opens for both. */
+  const logonSessionAudit = [];
+  let originalAliceAuth = null;
+  let logonSessionSeeded = false;
+  const isLogonSessionLab = () => !!(WS.context && WS.context.labId === 'windows-logon-session');
+  const authKey = id => id ? (id.highPart >>> 0) + ':' + (id.lowPart >>> 0) : '';
+  function ensureLogonSessionLab() {
+    if (!isLogonSessionLab()) return false;
+    try {
+      if (WS.evt && WS.evt.auditSubcategoryMode) {
+        if (WS.evt.auditSubcategoryMode('Logon') === 0) WS.evt.setAuditSubcategory('Logon', 3);
+        if (WS.evt.auditSubcategoryMode('Logoff') === 0 && !logonSessionAudit.some(a => a.action === 'auditpol-set'))
+          WS.evt.setAuditSubcategory('Logoff', 1);
+      }
+      const alice = WS.sam && WS.sam.users ? WS.sam.users().find(u => u.name.toLowerCase() === 'alice') : null;
+      if (!alice) return false;
+      const system = { loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM',
+        principalSid: 'S-1-5-18', accountAuthority: 'wellknown',
+        tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+        uac: { currentToken: { tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+          denyOnlySids: [], integrityLevel: 'System', isElevated: true } } };
+      const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: false, ci: false, inherited: false });
+      const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
+      // Seed once: after Task 10 removes the directory, ensure must
+      // not recreate it (the checker reads its absence as restored).
+      if (logonSessionSeeded && !WS.fs.exists('C:\\WinLab-Session')) return true;
+      WS.fs.withIdentitySync(system, () => {
+        WS.fs.mkdir('C:\\WinLab-Session', null, { existOk: true });
+        if (!WS.fs.exists('C:\\WinLab-Session\\UserScope.txt'))
+          WS.fs.writeFile('C:\\WinLab-Session\\UserScope.txt',
+            'UserScope: granted to the alice user SID; every alice logon can read this.\r\n');
+        if (!WS.fs.exists('C:\\WinLab-Session\\LogonScope.txt'))
+          WS.fs.writeFile('C:\\WinLab-Session\\LogonScope.txt',
+            'LogonScope: granted only to the original alice logon SID.\r\n');
+        WS.fs.setSecurity('C:\\WinLab-Session', null, { owner: BUILTIN_ADMINISTRATORS_SID,
+          protected: true, aces: [...mgmt, { sid: 'S-1-5-32-545', type: 'allow', rights: 'RX', oi: true, ci: true, inherited: false }] });
+        WS.fs.setSecurity('C:\\WinLab-Session\\UserScope.txt', null,
+          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces: [...mgmt, ace(alice.sid, 'R')] });
+        const logonSid = originalAliceAuth
+          ? 'S-1-5-5-' + (originalAliceAuth.highPart >>> 0) + '-' + (originalAliceAuth.lowPart >>> 0) : null;
+        WS.fs.setSecurity('C:\\WinLab-Session\\LogonScope.txt', null,
+          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true,
+            aces: logonSid ? [...mgmt, ace(logonSid, 'R')] : mgmt });
+      });
+      logonSessionSeeded = true;
+      return true;
+    } catch (e) { return false; }
+  }
+  function bindOriginalAliceLogon(identity) {
+    if (originalAliceAuth || !identity.authenticationId) return;
+    originalAliceAuth = { ...identity.authenticationId };
+    ensureLogonSessionLab();
+  }
+  function writeLogoffEvents(context, userInitiated) {
+    if (!WS.evt || !WS.evt.audit) return [];
+    const out = [];
+    const base = { TargetUserSid: context.userSid, TargetUserName: context.userName,
+      TargetDomainName: WS.sys.name, TargetLogonId: context.targetLogonId };
+    if (userInitiated) {
+      const ev = WS.evt.audit(4647, 'Logoff', 'User initiated logoff.',
+        [['Account', [['Security ID', base.TargetUserSid], ['Account Name', base.TargetUserName],
+          ['Account Domain', base.TargetDomainName], ['Logon ID', base.TargetLogonId]]]],
+        'success', { ...base });
+      if (ev) out.push(ev.record);
+    }
+    const data = { ...base, LogonType: String(context.logonType) };
+    const ev = WS.evt.audit(4634, 'Logoff', 'An account was logged off.',
+      [['Account', [['Security ID', base.TargetUserSid], ['Account Name', base.TargetUserName],
+        ['Account Domain', base.TargetDomainName], ['Logon ID', base.TargetLogonId]]],
+       ['Logon Information', [['Logon Type', context.logonType + ' (' + context.logonTypeName + ')']]]],
+      'success', data);
+    if (ev) out.push(ev.record);
+    return out;
+  }
+  function endLogonSessionContext(context, userInitiated) {
+    if (!context || context.state === 'Ended') return [];
+    context.state = 'Ended';
+    context.ended = new Date().toISOString();
+    context.userInitiatedLogoff = !!userInitiated;
+    const records = writeLogoffEvents(context, userInitiated);
+    context.logoffEventRecords = records;
+    return records;
+  }
+  function logoffCurrentSession(identity) {
+    const auth = identity && identity.authenticationId;
+    const context = logonContexts.find(c => c.labId === 'windows-logon-session'
+      && c.state !== 'Ended' && authKey(c.authenticationId) === authKey(auth));
+    if (!context) return { ok: false, code: 'NoLogonContext' };
+    const records = endLogonSessionContext(context, true);
+    recordLogonSession('logoff', context.userName, true, identity,
+      { targetName: context.userName, contextId: context.id, eventRecords: records });
+    return { ok: true, context, eventRecords: records };
+  }
+  function refreshLogonSessionLifecycle(processes) {
+    for (const c of logonContexts) {
+      if (c.labId !== 'windows-logon-session' || c.state === 'Ended') continue;
+      const refs = processes.filter(p => p.token
+        && authKey(p.token.authenticationId) === authKey(c.authenticationId));
+      c.processRefs = refs.map(p => p.pid);
+      if (refs.length) c.seenProcessRefs = true;
+      else if (c.seenProcessRefs) endLogonSessionContext(c, false);
+    }
+  }
+  function logonSessionState() {
+    ensureLogonSessionLab();
+    const processes = (WS.proc && WS.proc.list ? WS.proc.list() : []).map(p => ({
+      pid: p.pid, ppid: p.ppid, image: p.image, title: p.title || null,
+      cmdLine: p.cmdLine || null, user: p.user, session: p.session,
+      started: p.started ? new Date(p.started).toISOString() : null,
+      token: p.token ? { principalName: p.token.principalName, principalSid: p.token.principalSid,
+        tokenId: p.token.tokenId, tokenIdLuid: p.token.tokenIdLuid || null,
+        modifiedId: p.token.modifiedId || null,
+        authenticationId: p.token.authenticationId, logonSid: p.token.logonSid,
+        tokenType: p.token.tokenType === 'Impersonation' ? 'Impersonation' : 'Primary',
+        impersonationLevel: p.token.impersonationLevel || null,
+        groupCount: (p.token.tokenSids || []).length,
+        privilegeCount: (p.token.privileges || []).length,
+        tokenSids: p.token.tokenSids, denyOnlySids: p.token.denyOnlySids,
+        integrityLevel: p.token.integrityLevel, isElevated: p.token.isElevated,
+        logonType: p.token.logonType, logonTypeName: p.token.logonTypeName,
+        sessionId: p.token.sessionId } : null
+    }));
+    refreshLogonSessionLifecycle(processes);
+    const desktopFacts = tokenFacts(WS.session);
+    const desktop = { id: 'desktop', state: 'Active', machine: WS.sys.name,
+      userName: desktopFacts.principalName, userSid: desktopFacts.principalSid,
+      logonType: 2, logonTypeName: 'Interactive',
+      authenticationId: desktopFacts.authenticationId, logonSid: desktopFacts.logonSid,
+      targetLogonId: lsaLogonIdText(desktopFacts.authenticationId),
+      authenticationPackage: 'Negotiate', source: 'console desktop', desktop: true,
+      sessionId: 1, tokenType: 'Primary', started: null, ended: null,
+      processRefs: processes.filter(p => p.token
+        && authKey(p.token.authenticationId) === authKey(desktopFacts.authenticationId)).map(p => p.pid) };
+    const contexts = [desktop,
+      ...logonContexts.filter(c => c.labId === 'windows-logon-session').map(c => ({ ...c }))];
+    const events = WS.evt && WS.evt.list ? WS.evt.list('Security')
+      .filter(e => [4624, 4625, 4634, 4647].includes(e.id))
+      .map(e => ({ record: e.record, id: e.id, time: e.time, level: e.level, data: e.data || {} })) : [];
+    const system = { loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM',
+      principalSid: 'S-1-5-18', accountAuthority: 'wellknown',
+      tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+      uac: { currentToken: { tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+        denyOnlySids: [], integrityLevel: 'System', isElevated: true } } };
+    const secOf = path => {
+      try {
+        return WS.fs.withIdentitySync
+          ? WS.fs.withIdentitySync(system, () => WS.fs.getSecurity(path))
+          : WS.fs.getSecurity(path);
+      } catch (e) { return null; }
+    };
+    return {
+      audit: logonSessionAudit.slice(-800), contexts, processes, events,
+      desktop: desktopFacts, originalAliceAuth,
+      users: WS.sam && WS.sam.users ? WS.sam.users().map(u => ({
+        name: u.name, sid: u.sid, enabled: !!u.enabled })) : [],
+      auditPolicy: WS.evt && WS.evt.auditSubcategoryMode ? {
+        logon: WS.evt.auditSubcategoryMode('Logon'),
+        logoff: WS.evt.auditSubcategoryMode('Logoff') } : null,
+      userScope: secOf('C:\\WinLab-Session\\UserScope.txt'),
+      logonScope: secOf('C:\\WinLab-Session\\LogonScope.txt'),
+      sessionDirPresent: !!(WS.fs && WS.fs.exists && WS.fs.exists('C:\\WinLab-Session'))
+    };
+  }
+  function publishLogonSessionLab() {
+    try {
+      if (!isLogonSessionLab()) return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      m.setVolatile('lab.logonSession', logonSessionState());
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  if (WS.store && WS.store.on) WS.store.on('change:fs', publishLogonSessionLab);
+  function recordLogonSession(action, detail, ok, identity, extra = {}) {
+    if (!isLogonSessionLab()) return;
+    logonSessionAudit.push({ action, detail: detail || null, ok: !!ok,
+      at: new Date().toISOString(), ...tokenFacts(identity || WS.session), ...extra });
+    if (logonSessionAudit.length > 800) logonSessionAudit.splice(0, logonSessionAudit.length - 800);
+    publishLogonSessionLab();
+  }
+  /** Win32_LogonSession rows: current (not ended) logon sessions. */
+  function cimLogonSessions() {
+    const st = logonSessionState();
+    return st.contexts.filter(c => c.state !== 'Ended').map(c => ({
+      LogonId: c.authenticationId
+        ? ((BigInt(c.authenticationId.highPart >>> 0) << 32n)
+          | BigInt(c.authenticationId.lowPart >>> 0)).toString() : '0',
+      LogonType: c.logonType, StartTime: c.started ? new Date(c.started) : null,
+      AuthenticationPackage: c.authenticationPackage || 'Negotiate',
+      Name: c.userName, UserName: c.userName, UserSid: c.userSid,
+      LogonSid: c.logonSid, TargetLogonId: c.targetLogonId, SessionId: c.sessionId,
+      State: c.state, Caption: c.userName, Description: c.logonTypeName + ' logon session'
+    }));
+  }
+
+
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, requestElevation, uacPolicy, elevationAudit, tokenPrivileges: resolveTokenPrivileges,
@@ -1999,6 +2225,8 @@
     authorizeServicePrimaryToken, recordLsa, publishLsaLab, lsaState, lsaLogon, lsaLaunch, recordLsaLogonEvent, recordTokenQuery, publishTokenLab, runImpersonationDemo, adjustOwnPrivilege, tokenFacts,
     recordLogonType, ensureLogonTypesLab, logonTypesState, publishLogonTypesLab, logonTypeLogon,
     connectSmbShare, closeSmbShare, accessSmbFromIdentity, connectRdp, disconnectRdp, logoffRdp,
+    recordLogonSession, ensureLogonSessionLab, logonSessionState, publishLogonSessionLab,
+    logoffCurrentSession, cimLogonSessions,
     newCredentialsLogon, batchLogon, serviceLogonStart, serviceLogonStop, endLogonContext,
     smbConnections: () => smbConnections.filter(c => c.state === 'Connected').map(c => ({ ...c })),
     rdpSessions: () => rdpSessions.filter(s => s.state !== 'LoggedOff').map(s => ({ ...s })),

@@ -578,8 +578,17 @@
     start(args, rest, o) {
       const a = args.filter((x, i) => !(i === 0 && x === ''));
       const target = a.find(x => !/^\//.test(x));
-      if (!target) { WS.apps.launch('cmd'); return 0; }
-      if (/^(cmd|powershell)(\.exe)?$/i.test(target)) { WS.apps.launch(lc(target).replace(/\.exe$/, '')); return 0; }
+      const identity = this.identity || WS.session;
+      if (!target) { WS.apps.launch('cmd', { identity, parentPid: this.pid }); return 0; }
+      if (/^(cmd|powershell)(\.exe)?$/i.test(target)) {
+        const titleMatch = /\/k\s+title\s+(.+)$/i.exec(rest || '');
+        WS.apps.launch(lc(target).replace(/\.exe$/, ''),
+          { identity, parentPid: this.pid, cmdLine: target + (rest ? ' ' + rest : ''),
+            title: titleMatch ? titleMatch[1].trim() : undefined });
+        if (WS.sec && WS.sec.recordLogonSession)
+          WS.sec.recordLogonSession('start-child', target, true, identity, { pid: this.pid || null });
+        return 0;
+      }
       const nat = WS.term.native(target);
       if (nat && nat.launcher) return nat.run([], WS.term.makeIO(this, { write: o.out }));
       if (/^https?:/i.test(target)) { WS.apps.launch('edge', { url: target }); return 0; }

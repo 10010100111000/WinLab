@@ -204,9 +204,8 @@
   /** Security audit helper: who did it (Subject) plus the event's own fields. */
   function formatLogonId(id) {
     if (!id || !Number.isSafeInteger(id.lowPart) || !Number.isSafeInteger(id.highPart)) return '-';
-    const high = (id.highPart >>> 0).toString(16).padStart(8, '0');
-    const low = (id.lowPart >>> 0).toString(16).padStart(8, '0');
-    return '0x' + high.toUpperCase() + ':0x' + low.toUpperCase();
+    return '0x' + ((BigInt(id.highPart >>> 0) << 32n)
+      | BigInt(id.lowPart >>> 0)).toString(16);
   }
   function subjectBlock() {
     const dom = accountDomain();
@@ -267,11 +266,11 @@
     // audit subcategory (explicit setting wins over the legacy
     // category): success events need the success bit, failure events
     // the failure bit. 4663 is never a failure event.
-    if (eventId === 4624 || eventId === 4625) {
+    if (eventId === 4624 || eventId === 4625 || eventId === 4634 || eventId === 4647) {
       const ev = WS.store.machineDomain('events');
-      const sub = subcategoryOf('Logon');
+      const sub = subcategoryOf(eventId === 4634 || eventId === 4647 ? 'Logoff' : 'Logon');
       if (sub && Object.prototype.hasOwnProperty.call(ev.auditSubcategories || {}, sub.guid)) {
-        const mode = auditSubcategoryMode('Logon');
+        const mode = auditSubcategoryMode(sub.name);
         const bit = eventId === 4625 ? 2 : 1;
         if ((mode & bit) === 0) return null;
       }
@@ -283,7 +282,7 @@
     }
     const category = AUDIT_ACCOUNT_MANAGEMENT_IDS.has(eventId) ? 'AuditAccountManage'
       : eventId === 4719 ? 'AuditPolicyChange'
-        : eventId === 4624 || eventId === 4625 ? 'AuditLogonEvents'
+        : eventId === 4624 || eventId === 4625 || eventId === 4634 || eventId === 4647 ? 'AuditLogonEvents'
           : eventId === 4800 || eventId === 4801 ? 'AuditOtherLogonLogoffEvents'
             : eventId === 4608 || eventId === 4609 ? 'AuditSystemEvents'
             : eventId === 4673 || eventId === 4674 ? 'AuditPrivilegeUse'

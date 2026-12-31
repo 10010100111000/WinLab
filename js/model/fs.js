@@ -723,6 +723,14 @@ loopback                 127
     identityOverride = identity || null;
     try { return await fn(); } finally { identityOverride = previous; }
   }
+  /* Synchronous variant for seeding/audit hooks that run inside another
+   * identity's access check: the async form yields at await and would
+   * leak the seeding identity into the caller's requireAccess. */
+  function withIdentitySync(identity, fn) {
+    const previous = identityOverride;
+    identityOverride = identity || null;
+    try { return fn(); } finally { identityOverride = previous; }
+  }
   // Basic rights as access-mask bundles: every bundle carries
   // READ_CONTROL (Read permissions); only Full control carries
   // WRITE_DAC (Change permissions) and WRITE_OWNER. Modify is not
@@ -1881,8 +1889,11 @@ loopback                 127
       sdAccessHook(fmt(w.p), 'read', false);
     if (isDaclPath(fmt(w.p)) && !backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
       daclAccessHook(fmt(w.p), 'read', false);
-    if (!backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
+    if (!backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read')) {
       saclAccessHook(fmt(w.p), 'read', false, w.node);
+      if (/^C:\\WinLab-Session\\/i.test(fmt(w.p)) && WS.sec && WS.sec.recordLogonSession)
+        WS.sec.recordLogonSession('read', fmt(w.p), false, currentIdentity());
+    }
     if (!backupIntentAllowed('read', opts)) requireAccess(w.node, 'read', w.p);
     // Running-system hive files are held open exclusively: even an
     // administrator who passes the DACL cannot read the contents.
@@ -1903,6 +1914,8 @@ loopback                 127
     sdAccessHook(fmt(w.p), 'read', true);
     daclAccessHook(fmt(w.p), 'read', true);
     saclAccessHook(fmt(w.p), 'read', true, w.node);
+    if (/^C:\\WinLab-Session\\/i.test(fmt(w.p)) && WS.sec && WS.sec.recordLogonSession)
+      WS.sec.recordLogonSession('read', fmt(w.p), true, currentIdentity());
     return text;
   }
   /** The file's streams for Get-Item -Stream: the default stream first (':$DATA'), then named streams. */
@@ -2521,7 +2534,7 @@ loopback                 127
       if (w.node.type === 'dir') count(w.node);
       return { files, folders, size: sizeOf(w.node) };
     },
-    withIdentity, currentIdentity, accessAllowed,
+    withIdentity, withIdentitySync, currentIdentity, accessAllowed,
     /** { path, owner, protected, aces } for icacls / Get-Acl / Explorer Security tab.
      *  Reading a DACL requires READ_CONTROL, as on Windows: a principal
      *  with no ACE on the object cannot inspect its security descriptor. */
