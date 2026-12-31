@@ -452,6 +452,9 @@
     }
     arrayExpr() {
       const first = this.unary();
+      // Inside a method call, commas separate arguments; an array
+      // argument needs parentheses, as in real PowerShell.
+      if (this.noComma) return first;
       const items = [first];
       for (;;) {
         const save = this.i;
@@ -502,7 +505,10 @@
         if (c === '[' && e.type !== 'TypeLit') {
           this.i++;
           this.ws(true);
+          const saveNoComma = this.noComma;
+          this.noComma = false;
           const index = this.expression();
+          this.noComma = saveNoComma;
           this.expect(']', "Missing ']' after array index expression.", 'MissingEndSquareBracket');
           e = { type: 'Index', obj: e, index };
           continue;
@@ -522,7 +528,9 @@
         if (this.peek() !== ')') {
           for (;;) {
             this.ws(true);
-            args.push(this.logical());
+            const saveNoComma = this.noComma;
+            this.noComma = true;
+            try { args.push(this.logical()); } finally { this.noComma = saveNoComma; }
             this.ws(true);
             if (this.peek() === ',') { this.i++; continue; }
             break;
@@ -565,7 +573,10 @@
         this.i++;
         this.ws(true);
         if (this.peek() === ')') { this.i++; return { type: 'Literal', value: null }; }
+        const saveNoComma = this.noComma;
+        this.noComma = false;
         const inner = this.pipelineOrAssign();
+        this.noComma = saveNoComma;
         this.ws(true);
         if (this.peek() !== ')') this.err("Missing closing ')' in expression.", 'MissingEndParenthesisInExpression', this.i, this.eof());
         this.i++;

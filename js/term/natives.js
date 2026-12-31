@@ -1198,7 +1198,11 @@
     };
     identity.uac = WS.sec.createUacTokenPair(identity);
     const kind = /powershell/i.test(program) ? 'ps' : 'cmd';
-    if (WS.apps.get(kind)) WS.apps.launch(kind, { identity, profile: kind });
+    const appId = kind === 'ps' ? 'powershell' : 'cmd';
+    const titleMatch = /\/k\s+title\s+(.+)$/i.exec(program);
+    if (WS.apps.get(appId)) WS.apps.launch(appId, { identity, profile: kind, cmdLine: program,
+      title: titleMatch ? titleMatch[1].trim() : undefined,
+      parentPid: io.session && io.session.pid ? io.session.pid : undefined });
     else { io.writeLine(`RUNAS ERROR: Unable to run - ${program}`); return 1; }
     return 0;
   });
@@ -1450,7 +1454,7 @@
     if (!pids.length && !ims.length) { procs.filter(p => filters.every(f => f.test(p))).forEach(add); if (!targets.length) { io.writeLine('INFO: No tasks running with the specified criteria.'); return 0; } }
     for (const p of targets) {
       const kids = tree ? WS.proc.children(p.pid) : [];
-      const r = WS.proc.kill(p.pid, { force, tree });
+      const r = WS.proc.kill(p.pid, { force, tree, callerIdentity: io.session.identity || null });
       if (tree) for (const c of r.ended || []) if (c !== p && c.pid !== p.pid) io.writeLine(`SUCCESS: The process with PID ${c.pid} (child process of PID ${c.ppid}) has been terminated.`);
       if (!r.ok) {
         rc = 1;
@@ -2835,6 +2839,13 @@ MOUNTVOL drive: /S
       const app = SHELLS[plain];
       if (app === 'explorer' && rest) return { app, label: 'File Explorer', args: { path: rest } };
       if (app === 'notepad' && rest) return { app, label: 'Notepad', args: { path: WS.fs.full(rest, cwd) } };
+      if (app === 'cmd' || app === 'powershell' || app === 'terminal') {
+        // cmd.exe /d /k title WinLab-A: the new process keeps its real
+        // command line and window title (Task Manager / Win32_Process).
+        const titleMatch = /\/k\s+title\s+(.+)$/i.exec(rest);
+        return { app, label: (known && known[2]) || app,
+          args: { cmdLine: raw, title: titleMatch ? titleMatch[1].trim() : undefined } };
+      }
       return { app, label: (known && known[2]) || app, args: {} };
     }
     if (known) return { app: known[1], label: known[2], args: {} };
@@ -2871,7 +2882,19 @@ MOUNTVOL drive: /S
   /* ================================================================ nested shells */
   defineNative('cmd', async (argv, io) => {
     if (!WS.term.CmdSession) return 1;
-    const s = new WS.term.CmdSession({ console: io.console, cwd: io.cwd, history: io.session.lineHistory });
+    const titleMatch = /\/k\s+title\s+(.+)$/i.exec(argv.join(' '));
+    const s = new WS.term.CmdSession({ console: io.console, cwd: io.cwd, history: io.session.lineHistory,
+      identity: io.session.identity || null, title: titleMatch ? titleMatch[1].trim() : undefined });
+    // nested shell = real child process (parent = calling shell)
+    const child = WS.proc && WS.proc.spawn ? WS.proc.spawn({ image: 'cmd.exe',
+      cmdLine: 'cmd.exe' + (argv.length ? ' ' + argv.join(' ') : ''),
+      title: titleMatch ? titleMatch[1].trim() : null,
+      parentPid: io.session.pid || null, identity: io.session.identity || null }) : null;
+    if (child) s.pid = child.pid;
+    try { return await runNestedCmd(s, argv, io); }
+    finally { if (child) WS.proc.exitSpawn(child.pid); }
+  });
+  async function runNestedCmd(s, argv, io) {
     const ci = argv.findIndex(a => /^\/[ck]$/i.test(a));
     if (s.disabledByPolicy() === 1 || (s.disabledByPolicy() && ci < 0)) { io.writeLine('The command prompt has been disabled by your administrator.\n'); return 1; }
     if (ci >= 0) {
@@ -2886,9 +2909,20 @@ MOUNTVOL drive: /S
     if (ci < 0) s.banner();
     await s.repl();
     return s.exitCode || 0;
-  });
+  }
   defineNative('powershell', async (argv, io) => {
-    const s = new WS.ps.Session({ console: io.console, cwd: io.cwd, history: io.session.lineHistory });
+    const s = new WS.ps.Session({ console: io.console, cwd: io.cwd, history: io.session.lineHistory,
+      identity: io.session.identity || null });
+    const child = WS.proc && WS.proc.spawn ? WS.proc.spawn({ image: 'powershell.exe',
+      path: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      cmdLine: 'powershell.exe' + (argv.length ? ' ' + argv.join(' ') : ''),
+      parentPid: io.session.pid || null, identity: io.session.identity || null,
+      threads: 22, handles: 690, mem: 72400 }) : null;
+    if (child) s.pid = child.pid;
+    try { return await runNestedPs(s, argv, io); }
+    finally { if (child) WS.proc.exitSpawn(child.pid); }
+  });
+  async function runNestedPs(s, argv, io) {
     const ci = argv.findIndex(a => /^-c(ommand)?$/i.test(a));
     const cmdText = ci >= 0 ? argv.slice(ci + 1).join(' ') : argv.filter(a => !/^-/.test(a)).join(' ');
     if (cmdText) {
@@ -2900,7 +2934,7 @@ MOUNTVOL drive: /S
     s.banner();
     await s.repl();
     return s.exitCode || 0;
-  });
+  }
   const PS = () => WS.ps;
 
   WS.term = WS.term || {};

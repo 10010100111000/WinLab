@@ -32,13 +32,17 @@
       if (!tabs.length) win.close();
       else if (active === tab) select(tabs[Math.min(i, tabs.length - 1)]);
     }
-    function add(kind = 'ps') {
+    function add(kind = 'ps', tabArgs = {}) {
       if (closed) return;
-      const title = WS.term.profileTitle(kind, args.identity);
+      const identity = tabArgs.identity || args.identity;
+      const title = tabArgs.title || WS.term.profileTitle(kind, identity);
       const io = new WS.term.Console({ scheme: kind });
-      const session = kind === 'cmd' ? new WS.term.CmdSession({ console: io, identity: args.identity })
-        : new WS.ps.Session({ console: io, identity: args.identity });
-      const tab = { title, kind, key: WS.util.uid('tab'), console: io, session, page: h('div.term-page', { role: 'tabpanel' }, io.el) };
+      const session = kind === 'cmd' ? new WS.term.CmdSession({ console: io, identity, title: tabArgs.title })
+        : new WS.ps.Session({ console: io, identity });
+      const tab = { title, kind, key: WS.util.uid('tab'), console: io, session, identity,
+        cmdLine: tabArgs.cmdLine || args.cmdLine || null,
+        parentPid: tabArgs.parentPid ?? args.parentPid ?? null,
+        page: h('div.term-page', { role: 'tabpanel' }, io.el) };
       tab.button = h('button.term-tab', { role: 'tab', onClick: () => select(tab) }, h('span.term-profile', kind === 'cmd' ? '>_' : 'PS'), kind === 'cmd' ? 'Command Prompt' : 'Windows PowerShell');
       tab.header = h('div.term-tab-wrap', tab.button, h('button.term-tab-close', { title: 'Close tab', 'aria-label': tr('Close tab'), onClick: () => remove(tab) }, '×'));
       tab.header.classList.toggle('term-tab-cmd', kind === 'cmd');
@@ -66,8 +70,9 @@
     });
     win.onClose(() => { closed = true; tabs.forEach(stop); tabs.length = 0; });
     win.terminal = { tabs, add, select, remove, get active() { return active; } };
-    win.procs = () => tabs.map(t => ({ key: t.key, kind: t.kind, title: t.console.title || t.title, close: () => remove(t) }));
-    add(args.profile === 'cmd' ? 'cmd' : 'ps');
+    win.procs = () => tabs.map(t => ({ key: t.key, kind: t.kind, title: t.console.title || t.title, identity: t.identity, cmdLine: t.cmdLine, parentPid: t.parentPid, close: () => remove(t) }));
+    win.identity = args.identity || null;
+    add(args.profile === 'cmd' ? 'cmd' : 'ps', { title: args.title, cmdLine: args.cmdLine, parentPid: args.parentPid, identity: args.identity });
     return win;
   }
   for (const [id, name, profile, keywords] of [

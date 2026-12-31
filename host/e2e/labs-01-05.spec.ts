@@ -347,3 +347,165 @@ test('Lab 04 file access permissions', async ({ page }) => {
   expect(out).toContain('review-test');
   await check(page, 'complete');
 });
+
+/* Lab 05: processes. Expected values per Microsoft docs:
+ * - Get-Process returns System.Diagnostics.Process objects (Id,
+ *   ProcessName, SessionId, WorkingSet64, CPU cumulative seconds);
+ *   command line / parent PID come from Win32_Process via CIM.
+ * - tasklist default columns: Image Name, PID, Session Name,
+ *   Session#, Mem Usage; /v adds Status, User Name, CPU Time,
+ *   Window Title.
+ * - whoami /groups shows Mandatory Label S-1-16-8192 (Medium) in a
+ *   filtered token and S-1-16-12288 (High) when elevated.
+ * - FileShare.None makes other opens fail with a sharing violation
+ *   until Dispose; Stop-Process on another user's process fails with
+ *   Access is denied for a standard user. */
+function termWindow(page: Page, title: string | RegExp): Locator {
+  return page.locator('.win:visible')
+    .filter({ has: page.locator('.win-title', { hasText: title }) }).last();
+}
+
+/** Tag a window element so later title changes (nested shell) keep it
+ * addressable. */
+async function markWindow(page: Page, title: string, mark: string): Promise<Locator> {
+  await termWindow(page, title).evaluate((el, m) => { (el as HTMLElement).dataset.e2e = m; }, mark);
+  return page.locator(`.win[data-e2e="${mark}"]`);
+}
+
+async function typeIn(page: Page, title: string | RegExp, line: string) {
+  const win = termWindow(page, title);
+  await expect(win).toBeVisible({ timeout: 30_000 });
+  const kbd = win.locator('.term-kbd');
+  await kbd.fill(line);
+  await kbd.press('Enter');
+  return win;
+}
+
+
+function psWindow(page: Page): Locator {
+  return page.locator('.win:visible')
+    .filter({ has: page.locator('.win-title', { hasText: /^Windows PowerShell$/ }) }).first();
+}
+
+/** run() variant pinned to the main PowerShell window (Lab 05 opens
+ * several CMD windows; the last visible terminal is not PowerShell). */
+async function runPs(page: Page, line: string): Promise<string> {
+  const marker = 'DONE' + (++markerSeq) + 'X';
+  const t = psWindow(page).locator('.term-page:visible').last();
+  const kbd = t.locator('.term-kbd');
+  await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+  await kbd.press('Enter');
+  await expect(t).toContainText(marker, { timeout: 30_000 });
+  return t.innerText();
+}
+
+async function typeInWin(win: Locator, line: string) {
+  await expect(win).toBeVisible({ timeout: 30_000 });
+  const kbd = win.locator('.term-kbd').last();
+  await kbd.fill(line);
+  await kbd.press('Enter');
+  return win;
+}
+
+test('Lab 05 processes', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-processes');
+  await openPowerShell(page);
+
+  // Task 1: two cmd instances, close A, B stays
+  await runPs(page, "Start-Process cmd -ArgumentList '/d','/k','title','WinLab-A'; Start-Process cmd -ArgumentList '/d','/k','title','WinLab-B'");
+  await expect(termWindow(page, 'WinLab-A')).toBeVisible({ timeout: 30_000 });
+  await expect(termWindow(page, 'WinLab-B')).toBeVisible({ timeout: 30_000 });
+  let out = await runPs(page, "Get-Process -Name cmd | Select-Object Id, ProcessName, Path | Format-Table -AutoSize | Out-String -Width 200");
+  expect(out).toContain('C:\\Windows\\System32\\cmd.exe');
+  await typeIn(page, 'WinLab-A', 'exit');
+  await expect(page.locator('.win-title', { hasText: /^WinLab-A$/ })).toHaveCount(0, { timeout: 30_000 });
+  await check(page, 'Task 2');
+
+  // Task 2: enumerate with tasklist + Get-Process
+  out = await runPs(page, 'tasklist /fi "IMAGENAME eq cmd.exe"');
+  expect(out).toContain('Image Name');
+  expect(out).toContain('cmd.exe');
+  expect(out).toContain('Console');
+  out = await runPs(page, "Get-Process -Name cmd | Select-Object Id, ProcessName, SessionId, WorkingSet64 | Format-Table -AutoSize | Out-String -Width 200");
+  expect(out).toContain('SessionId');
+  await check(page, 'Task 3');
+
+  // Task 3: command line via CIM + signature
+  out = await runPs(page, "Get-CimInstance -ClassName Win32_Process -Filter \"Name = 'cmd.exe'\" | Select-Object ProcessId, ExecutablePath, CommandLine | Format-List | Out-String -Width 200");
+  expect(out).toContain('title WinLab-B');
+  expect(out).toContain('C:\\Windows\\System32\\cmd.exe');
+  out = await runPs(page, "Get-AuthenticodeSignature -FilePath \"$env:windir\\System32\\cmd.exe\" | Select-Object Status | Format-List | Out-String");
+  expect(out).toContain('Valid');
+  await check(page, 'Task 4');
+
+  // Task 4: nested PowerShell child of WinLab-B
+  const winB = await markWindow(page, 'WinLab-B', 'winb');
+  await typeInWin(winB, 'powershell.exe -NoProfile -NoExit');
+  await expect(winB).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  await typeInWin(winB, '$p = Get-CimInstance Win32_Process -Filter "ProcessId = $PID"; $p.ParentProcessId; (Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ParentProcessId)").CommandLine');
+  await expect(winB).toContainText('title WinLab-B', { timeout: 30_000 });
+  await typeInWin(winB, 'exit');
+  await check(page, 'Task 5');
+
+  // Task 5: runas bob
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\bob "cmd.exe /d /k title WinLab-Bob"');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('WinLab2026!');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(termWindow(page, 'WinLab-Bob')).toBeVisible({ timeout: 30_000 });
+  const bobWin = await typeIn(page, 'WinLab-Bob', 'whoami /user');
+  await expect(bobWin).toContainText(/ws01\\bob\s+S-1-5-21-[\d-]+-1004/, { timeout: 30_000 });
+  out = await runPs(page, "Get-CimInstance Win32_Process -Filter \"Name = 'cmd.exe'\" | Where-Object { $_.CommandLine -match 'WinLab-Bob' } | ForEach-Object { Invoke-CimMethod -InputObject $_ -MethodName GetOwner } | Format-List | Out-String");
+  expect(out).toContain('bob');
+  expect(out).toMatch(/ReturnValue\s*:\s*0/);
+  await check(page, 'Task 6');
+
+  // Task 6: session + integrity (ordinary B = Medium, elevated = High)
+  const winB2 = await typeInWin(page.locator('.win[data-e2e="winb"]'), 'whoami /groups');
+  await expect(winB2).toContainText('S-1-16-8192', { timeout: 30_000 });
+  await typeInWin(psWindow(page), 'Start-Process cmd -Verb RunAs');
+  const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(yes).toBeVisible({ timeout: 30_000 });
+  await yes.click();
+  const elevWin = await typeIn(page, /Administrator:.*(Command Prompt|cmd)/, 'whoami /groups');
+  await expect(elevWin).toContainText('S-1-16-12288', { timeout: 30_000 });
+  await check(page, 'Task 7');
+
+  // Task 7: handle sharing conflict, dispose, read, delete
+  out = await runPs(page, "$path = Join-Path $env:TEMP 'winlab-handle.txt'; Set-Content -LiteralPath $path -Value 'training'; $f = [System.IO.File]::Open($path, 'Open', 'Read', 'None'); try { Get-Content -LiteralPath $path -ErrorAction Stop; 'READ-OK' } catch { 'SHARING-BLOCKED' }; $f.Dispose(); Get-Content -LiteralPath $path; Remove-Item -LiteralPath $path");
+  expect(out).toContain('SHARING-BLOCKED');
+  expect(out).not.toContain('READ-OK');
+  expect(out).toContain('training');
+  await check(page, 'Task 8');
+
+  // Task 8: alice cannot terminate bob's process
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\alice powershell.exe');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('WinLab2026!');
+  await psWin.locator('.term-kbd').press('Enter');
+  const aliceWin = termWindow(page, /^Windows PowerShell$/);
+  await expect(aliceWin).toContainText('PS C:\\Users\\alice>', { timeout: 30_000 });
+  await page.waitForTimeout(1000);
+  await typeInWin(aliceWin, "$bobPid = (Get-CimInstance Win32_Process -Filter \"Name = 'cmd.exe'\" | Where-Object { $_.CommandLine -match 'WinLab-Bob' }).ProcessId; Get-Process -Id $bobPid | Select-Object Id, ProcessName; try { Stop-Process -Id $bobPid -ErrorAction Stop; 'KILL'+'ED' } catch { 'DENIED' }");
+  await expect(aliceWin).toContainText('DENIED', { timeout: 30_000 });
+  await expect(aliceWin).not.toContainText(/\nKILLED\b/);
+  await check(page, 'Task 9');
+  await typeIn(page, 'WinLab-Bob', 'exit');
+
+  // Task 9: fixture investigation + Task Manager Details columns
+  out = await runPs(page, "Get-CimInstance -ClassName Win32_Process -Filter \"Name = 'cmd.exe'\" | Where-Object { $_.CommandLine -match 'WinLab-Review' } | Select-Object ProcessId, ParentProcessId, CommandLine, SessionId | Format-List | Out-String -Width 200");
+  expect(out).toContain('WinLab-Review-1');
+  expect(out).toContain('WinLab-Review-2');
+  expect(out).toContain('WinLab-Review-3');
+  await runPs(page, 'taskmgr');
+  const tm = page.locator('.win:visible').filter({ hasText: /Task Manager|任务管理器/ }).last();
+  await expect(tm).toBeVisible({ timeout: 30_000 });
+  await tm.getByText(/^(Details|详细信息)$/).first().click();
+  await expect(tm.getByText('Command line')).toBeVisible({ timeout: 30_000 });
+  await expect(tm.getByText(/WinLab-Review-1/).first()).toBeVisible({ timeout: 30_000 });
+  await check(page, 'complete');
+});

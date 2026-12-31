@@ -57,7 +57,11 @@
     requestEngine, persistState, reportError, flush,
     publishMachineFactsAndWait: flush,
     start() {
-      WS.wm.on(() => machine.setVolatile('ui.openWindows', WS.wm.windows.map(win => win.app)));
+      WS.wm.on(() => {
+        machine.setVolatile('ui.openWindows', WS.wm.windows.map(win => win.app));
+        // window open/close creates/ends processes; republish the snapshot
+        if (WS.proc && WS.proc.list) { try { WS.proc.list(); } catch (e) { /* best effort */ } }
+      });
       const unsubscribe = machine.events.onAny(topic => {
         if (['identity:changed', 'network:changed', 'services:changed', 'roles:changed', 'power:changed'].includes(topic)) {
           WS.store.emit('change:machine', { machineId: machine.id });

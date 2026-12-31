@@ -640,11 +640,61 @@ loopback                 127
     if (!name || /[\\/:*?"<>|\x00-\x1f]/.test(name)) throw new FsError('InvalidName', 'The filename, directory name, or volume label syntax is incorrect.', String(stream));
     return { named: true, key: name.toLowerCase(), name };
   }
+
+  /* ---------------- open handles / sharing ----------------
+   * A handle opened with FileShare.None blocks every other open of the
+   * file (read or write) until Dispose, exactly the sharing violation
+   * .NET raises; this is distinct from a DACL denial. Handles are
+   * volatile runtime state, keyed by canonical path. */
+  const openHandles = new Map(); // path -> [{ id, access, share, ownerPid }]
+  let handleSeq = 0;
+  const handleKey = (path, cwd) => full(path, cwd).toLowerCase();
+  function requireSharing(path, cwd, access) {
+    const list = openHandles.get(handleKey(path, cwd)) || [];
+    for (const h of list) {
+      const share = String(h.share || 'None').toLowerCase();
+      const blocked = share === 'none'
+        || (access === 'read' && !/read|readwrite/.test(share))
+        || (access === 'write' && !/write|readwrite/.test(share));
+      if (blocked) throw new FsError('SharingViolation',
+        `The process cannot access the file '${full(path, cwd)}' because it is being used by another process.`,
+        full(path, cwd));
+    }
+  }
+  function openHandle(path, cwd, opts = {}) {
+    const w = walk(path, cwd);
+    if (!w.node) throw notFound(w.p, true);
+    if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
+    requireAccess(w.node, opts.access === 'write' ? 'write' : 'read', w.p);
+    requireSharing(path, cwd, opts.access === 'write' ? 'write' : 'read');
+    const handle = { id: ++handleSeq, path: full(path, cwd), access: opts.access || 'read',
+      share: opts.share || 'None', ownerPid: opts.ownerPid || null };
+    const key = handleKey(path, cwd);
+    if (!openHandles.has(key)) openHandles.set(key, []);
+    openHandles.get(key).push(handle);
+    if (WS.proc && WS.proc.recordEvent) WS.proc.recordEvent({ type: 'file-handle-open',
+      path: handle.path, share: handle.share, ownerPid: handle.ownerPid });
+    return handle;
+  }
+  function closeHandle(handle) {
+    if (!handle) return false;
+    const key = handle.path.toLowerCase();
+    const list = openHandles.get(key) || [];
+    const i = list.findIndex(h => h.id === handle.id);
+    if (i < 0) return false;
+    list.splice(i, 1);
+    if (!list.length) openHandles.delete(key);
+    if (WS.proc && WS.proc.recordEvent) WS.proc.recordEvent({ type: 'file-handle-close',
+      path: handle.path, share: handle.share, ownerPid: handle.ownerPid });
+    return true;
+  }
+
   function readFile(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireAccess(w.node, 'read', w.p);
+    if (!opts.handle) requireSharing(path, cwd, 'read');
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
     let text;
     if (sn.named) {
@@ -717,6 +767,7 @@ loopback                 127
     if (w.node && opts.noClobber && !opts.stream) throw new FsError('Exists', `The file '${fmt(w.p)}' already exists.`, fmt(w.p));
     if (w.node && /R/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     if (w.node) requireAccess(w.node, 'write', w.p);
+    if (w.node && !opts.handle) requireSharing(path, cwd, 'write');
     let node = w.node;
     if (!node) {
       const name = w.p.parts[w.p.parts.length - 1];
@@ -996,7 +1047,7 @@ loopback                 127
     ensureProfile, ensureLabFixtures,
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
-    setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction,
+    setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction, openHandle, closeHandle,
     /** All names of the file at a path (fsutil hardlink list); a file with one name lists just itself. */
     hardlinkList: (path, cwd) => {
       const w = walk(path, cwd);

@@ -53,6 +53,7 @@
       this.dirStack = [];
       this.cancelled = false;
       this.echoOn = true;
+      this.initialTitle = o.title || null; // cmd /k title X
       if (this.console && this.console.onInterrupt) this.console.onInterrupt(() => { this.cancelled = true; });
     }
     write(t) { if (this.console) this.console.write(t); }
@@ -88,7 +89,7 @@
     async repl() {
       if (this.disabledByPolicy()) return this.refuse();
       while (!this.exited) {
-        if (this.console.setTitle) this.console.setTitle(WS.term.profileTitle('cmd'));
+        if (this.console.setTitle) this.console.setTitle(this.initialTitle || WS.term.profileTitle('cmd', this.identity));
         const line = await this.console.readLine({ prompt: this.prompt(), history: this.lineHistory, complete: (l, c, r, st) => this.complete(l, c, r, st) });
         if (line === null) { if (this.console.disposed || this.console instanceof WS.term.TextConsole) { this.exited = true; break; } continue; }
         if (!line.trim()) continue;
@@ -478,7 +479,7 @@
     },
     ver(args, rest, o) { o.line(`\nMicrosoft Windows [Version 10.0.${WS.sys.view().build}]`); return 0; },
     vol(args, rest, o) { const d = (args[0] || this.cwd)[0].toUpperCase(); const v = WS.storage.volume(d); o.line(` Volume in drive ${d} ${v && v.label ? 'is ' + v.label : 'has no label.'}\n Volume Serial Number is ${serial(d)}`); return 0; },
-    title(args, rest) { if (this.console && this.console.setTitle) this.console.setTitle(rest.trim()); return 0; },
+    title(args, rest) { this.initialTitle = rest.trim(); if (this.console && this.console.setTitle) this.console.setTitle(rest.trim()); return 0; },
     exit(args) { this.exited = true; this.exitCode = +(args.find(a => /^\d+$/.test(a)) || 0); return this.exitCode; },
     path(args, rest, o) { o.line('PATH=' + this.envVar('PATH')); return 0; },
     date(args, rest, o) { if (args.map(lc).includes('/t')) { const d = new Date(); o.line(`${U.DAYS[d.getDay()].slice(0, 3)} ${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}/${d.getFullYear()}`); return 0; } o.line(`The current date is: ${this.envVar('DATE')}\nEnter the new date: (mm-dd-yy)`); return 0; },

@@ -50,7 +50,7 @@
   /* ---------------- runtime (per boot) ---------------- */
   const definitions = () => WS.store.machineDomain('processes');
   const runtime = () => (WS.store.machineRuntime('processes', fresh));
-  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: Date.now(), last: null, children: [], enabledStartup: new Set() }; }
+  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: Date.now(), last: null, children: [], enabledStartup: new Set(), history: [], audit: [], fixtureSeeded: false, spawnSeq: 0, lastSeen: {} }; }
   function pidFor(key, fixed) {
     if (runtime().pids[key] != null) return runtime().pids[key];
     let pid = fixed;
@@ -175,6 +175,185 @@
   const accountDomain = () => (WS.sys.view().domain ? WS.sys.netbiosDomain() : WS.sys.name);
   const sessionUser = () => (WS.session && WS.session.user) || 'Administrator';
 
+
+  /* ---------------- primary access tokens ----------------
+   * Every process carries a complete primary token object (principal SID,
+   * token SIDs, deny-only SIDs, integrity level, privileges, logon
+   * authentication id), never just a user-name string. Session/window/tab
+   * processes take the token of the logon identity that created them
+   * (filtered vs elevated vs runas are distinct tokens); services take
+   * their service logon token; core processes take well-known SIDs. */
+  const INTEGRITY_SID = { Untrusted: 'S-1-16-0', Low: 'S-1-16-4096', Medium: 'S-1-16-8192', High: 'S-1-16-12288', System: 'S-1-16-16384' };
+  const WELL_KNOWN = {
+    'SYSTEM': ['S-1-5-18', 'System'], 'LOCAL SERVICE': ['S-1-5-19', 'System'],
+    'NETWORK SERVICE': ['S-1-5-20', 'System']
+  };
+  function completeToken(base) {
+    const tokenSids = [...new Set((base.tokenSids || []).filter(Boolean))];
+    const denyOnlySids = (base.denyOnlySids || []).slice();
+    const integrityLevel = base.integrityLevel || 'Medium';
+    return {
+      principalSid: base.principalSid || null,
+      principalName: base.principalName || base.user || null,
+      accountAuthority: base.accountAuthority || 'local',
+      tokenSids, denyOnlySids,
+      integrityLevel, integritySid: INTEGRITY_SID[integrityLevel] || INTEGRITY_SID.Medium,
+      isElevated: !!base.isElevated,
+      elevationType: base.elevationType || (base.isElevated ? 'Full' : 'Default'),
+      tokenType: base.tokenType || (base.isElevated ? 'Full' : 'Default'),
+      authenticationId: base.authenticationId || null,
+      logonType: base.logonType ?? null, logonTypeName: base.logonTypeName || null,
+      sessionId: base.sessionId ?? null,
+      privileges: Array.isArray(base.privileges) ? base.privileges
+        : (WS.sec && WS.sec.tokenPrivileges ? WS.sec.tokenPrivileges(tokenSids, denyOnlySids) : [])
+    };
+  }
+  /** Token of a logon identity object (desktop session, runas, elevated). */
+  function tokenOfIdentity(identity, sessionId) {
+    if (!identity || !identity.principalSid) return null;
+    const cur = identity.uac && identity.uac.currentToken;
+    return completeToken({
+      principalSid: identity.principalSid,
+      principalName: identity.principalName || identity.user,
+      accountAuthority: identity.accountAuthority || 'local',
+      tokenSids: (cur && cur.tokenSids) || identity.tokenSids || [identity.principalSid],
+      denyOnlySids: (cur && cur.denyOnlySids) || [],
+      integrityLevel: (cur && cur.integrityLevel) || 'Medium',
+      isElevated: !!(cur && cur.isElevated),
+      elevationType: cur && cur.elevationType, tokenType: cur && cur.tokenType,
+      authenticationId: identity.authenticationId || (cur && cur.authenticationId) || null,
+      logonType: identity.logonType ?? 2, logonTypeName: identity.logonTypeName || 'Interactive',
+      sessionId: sessionId ?? 1,
+      privileges: cur && cur.privileges
+    });
+  }
+  /** Token for a process known only by account name (core/service/custom). */
+  function tokenOfUser(user, sessionId, extra = {}) {
+    const name = String(user || 'SYSTEM');
+    const wk = WELL_KNOWN[name.toUpperCase()];
+    if (wk) return completeToken({ principalSid: wk[0], principalName: name.toUpperCase(),
+      accountAuthority: 'wellknown', tokenSids: [wk[0], 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+      integrityLevel: wk[1], isElevated: true, elevationType: 'Default',
+      logonType: 5, logonTypeName: 'Service', sessionId: sessionId ?? 0, ...extra });
+    if (/^UMFD-/.test(name) || /^DWM-/.test(name)) return completeToken({
+      principalSid: null, principalName: name, accountAuthority: 'wellknown',
+      tokenSids: ['S-1-1-0'], integrityLevel: 'System', isElevated: true,
+      logonType: 5, logonTypeName: 'Service', sessionId: sessionId ?? 0, ...extra });
+    const sid = extra.principalSid || (WS.sam && WS.sam.principalSid ? WS.sam.principalSid(name) : null);
+    const isAdmin = extra.tokenSids && extra.tokenSids.some(x => x.toUpperCase() === 'S-1-5-32-544');
+    return completeToken({
+      principalSid: sid, principalName: name,
+      accountAuthority: extra.accountAuthority || 'local',
+      tokenSids: extra.tokenSids || [sid, 'S-1-5-32-545', 'S-1-1-0', 'S-1-5-11', 'S-1-5-4', 'S-1-2-1'].filter(Boolean),
+      denyOnlySids: extra.denyOnlySids || (isAdmin && !extra.isElevated ? ['S-1-5-32-544', 'S-1-5-114'] : []),
+      integrityLevel: extra.integrityLevel || (extra.isElevated ? 'High' : 'Medium'),
+      isElevated: !!extra.isElevated, elevationType: extra.elevationType,
+      authenticationId: extra.authenticationId || null,
+      logonType: extra.logonType ?? (sessionId === 0 ? 5 : 2),
+      logonTypeName: extra.logonTypeName || (sessionId === 0 ? 'Service' : 'Interactive'),
+      sessionId: sessionId ?? 1, privileges: extra.privileges
+    });
+  }
+  const sessionToken = () => tokenOfIdentity(WS.session, 1);
+
+  /* Plain snapshot for the lab checker (host reads volatile state):
+   * live processes with token facts, exited-process history and the
+   * terminate access-check audit. Published on every list(). */
+  let publishing = false;
+  function publish(procs) {
+    if (publishing || !WS.kvm || !WS.kvm.machine) return;
+    publishing = true;
+    try {
+      const plain = p => ({
+        pid: p.pid, ppid: p.ppid, image: p.image, path: p.path, cmdLine: p.cmdLine || null,
+        title: p.title || null, user: p.user, session: p.session, started: p.started ? p.started.toISOString() : null,
+        threads: p.threads, handles: p.handles, fixture: !!p.fixture, customId: p.customId || null,
+        token: p.token ? { principalSid: p.token.principalSid, principalName: p.token.principalName,
+          tokenSids: p.token.tokenSids, denyOnlySids: p.token.denyOnlySids,
+          integrityLevel: p.token.integrityLevel, integritySid: p.token.integritySid,
+          isElevated: p.token.isElevated, elevationType: p.token.elevationType,
+          authenticationId: p.token.authenticationId, logonTypeName: p.token.logonTypeName,
+          sessionId: p.token.sessionId,
+          privileges: (p.token.privileges || []).map(x => x.name) } : null
+      });
+      WS.kvm.machine().setVolatile('lab.processes', {
+        processes: procs.map(plain),
+        history: runtime().history.slice(-100),
+        audit: runtime().audit.slice(-100)
+      });
+    } catch (e) { /* checker snapshot is best-effort */ }
+    publishing = false;
+  }
+  function recordHistory(p, reason) {
+    runtime().history.push({
+      pid: p.pid, ppid: p.ppid, image: p.image, path: p.path, cmdLine: p.cmdLine || null,
+      title: p.title || null, user: p.user, session: p.session, fixture: !!p.fixture,
+      started: p.started ? p.started.toISOString() : null, exited: new Date().toISOString(), reason,
+      token: p.token ? { principalSid: p.token.principalSid, principalName: p.token.principalName,
+        integrityLevel: p.token.integrityLevel, isElevated: p.token.isElevated,
+        denyOnlySids: p.token.denyOnlySids } : null
+    });
+  }
+  function recordEvent(event) { runtime().audit.push({ time: new Date().toISOString(), ...event }); }
+
+  /**
+   * spawn(def): create a real child process record (nested shell, runas
+   * target, lab fixture). def: { image, path, cmdLine, title, parentPid,
+   * identity | user, session, fixture, kind, threads, handles }.
+   * The process lives until kill()/exitSpawn() and is visible to Task
+   * Manager, tasklist, Get-Process and Win32_Process alike.
+   */
+  function spawn(def) {
+    const seq = ++runtime().spawnSeq;
+    const id = 'spawn-' + seq;
+    const identity = def.identity || null;
+    const user = def.user || (identity && (identity.principalName || identity.user)) || sessionUser();
+    const child = {
+      id, image: def.image, path: def.path || pathOfImage(def.image),
+      description: def.description || def.image.replace(/\.exe$/i, ''),
+      company: def.company || 'Microsoft Corporation',
+      user, kind: def.kind || 'app', cpu: def.cpu || 0, mem: def.mem || 4100,
+      threads: def.threads || 1, handles: def.handles || 70,
+      cmdLine: def.cmdLine || def.image, title: def.title || null,
+      parentPid: def.parentPid ?? null, session: def.session ?? 1,
+      fixture: !!def.fixture, identity, startWith: 'spawn'
+    };
+    runtime().children.push(child);
+    WS.store.changed('processes');
+    const created = byKey('custom:' + id);
+    return created;
+  }
+  function exitSpawn(pid) {
+    const p = get(pid);
+    if (!p) return false;
+    runtime().dead.add(p.key);
+    recordHistory(p, 'exited');
+    release(p.key);
+    WS.store.changed('processes');
+    list();
+    return true;
+  }
+  /** Lab 05 Task 9 fixture: three pre-started test processes (two shells
+   * with different command lines, one under bob), seeded once per boot
+   * on first logon. Their tokens are built from the real SAM SIDs. */
+  function seedProcessLabFixture() {
+    if (runtime().fixtureSeeded) return;
+    if (!WS.context || WS.context.labId !== 'windows-processes') return;
+    runtime().fixtureSeeded = true;
+    const mk = (name, title) => {
+      const sid = WS.sam && WS.sam.principalSid ? WS.sam.principalSid(name) : null;
+      const identity = { loggedIn: true, user: name, principalName: name, principalSid: sid,
+        accountAuthority: 'local',
+        tokenSids: ['S-1-1-0', 'S-1-5-32-545', sid, 'S-1-5-4', 'S-1-2-1', 'S-1-5-11', 'S-1-5-113', 'S-1-2-0'].filter(Boolean) };
+      identity.uac = WS.sec && WS.sec.createUacTokenPair ? WS.sec.createUacTokenPair(identity) : null;
+      spawn({ image: 'cmd.exe', cmdLine: `cmd.exe /d /k title ${title}`, title,
+        identity, user: name, fixture: true, parentPid: null });
+    };
+    mk('alice', 'WinLab-Review-1');
+    mk('alice', 'WinLab-Review-2');
+    mk('bob', 'WinLab-Review-3');
+  }
+
   /** Every running process, in no particular order. */
   const sources = [];
   function list() {
@@ -188,6 +367,14 @@
       const proc = Object.assign({ key, pid, ppid: null, parentKey: null, session: 0, user: 'SYSTEM', company: 'Microsoft Corporation', kind: 'windows', cpuBase: 0, memBase: 2000,
         threads: 6, handles: 200, services: [], windows: [], critical: false, protected: false, hidden: false, respawn: false, status: 'Running', disk: 0, net: 0, leakKBps: 0 }, p);
       proc.path = proc.path === undefined ? pathOfImage(proc.image) : proc.path;
+      if (!proc.token) {
+        proc.token = proc.identity ? tokenOfIdentity(proc.identity, proc.session)
+          : (proc.user && WS.session && WS.session.principalSid
+              && proc.user.toLowerCase() === String(WS.session.user || '').toLowerCase() && proc.session !== 0)
+            ? sessionToken()
+            : tokenOfUser(proc.user, proc.session, proc);
+      }
+      if (proc.token && proc.token.principalName && !proc.user) proc.user = proc.token.principalName;
       proc.name = proc.image.replace(/\.exe$/i, '');
       proc.started = new Date(info.started);
       proc.priority = info.priority || proc.defaultPriority || 'Normal';
@@ -246,6 +433,14 @@
     for (const c of custom()) {
       const w = c.startWith || 'boot';
       let key = 'custom:' + c.id;
+      if (w === 'spawn') {
+        add(key, { image: c.image, path: c.path, description: c.description, company: c.company,
+          user: c.user, session: c.session ?? 1, kind: c.kind || 'app', cpuBase: c.cpu || 0,
+          memBase: c.mem || 4100, threads: c.threads || 1, handles: c.handles || 70,
+          cmdLine: c.cmdLine, title: c.title, fixture: !!c.fixture, identity: c.identity || null,
+          ppid: c.parentPid ?? undefined, parentKey: c.parentPid == null ? 'explorer' : null, customId: c.id });
+        continue;
+      }
       const serviceToken = w.startsWith('service:') && WS.svc.logonToken
         ? WS.svc.logonToken(c.processTokenService || w.slice(8)) : null;
       if (w.startsWith('service:')) { if (!WS.svc.isRunning(w.slice(8))) continue; }
@@ -292,8 +487,17 @@
       const parent = byKey.get(k) || byKey.get(k + ':' + runtime().logon);
       p.ppid = parent ? parent.pid : (runtime().orphanParent = runtime().orphanParent || 4 * (300 + Math.floor(Math.random() * 50)));
     }
-    // forget processes that are gone, so a restart gets a new PID
-    for (const k of Object.keys(runtime().pids)) if (!keys.has(k) && !runtime().dead.has(k)) release(k);
+    // forget processes that are gone, so a restart gets a new PID;
+    // a process that vanished because its window/tab closed still
+    // leaves an exited record (parent/cmdline/token) for investigation
+    for (const proc of out) runtime().lastSeen[proc.key] = proc;
+    for (const k of Object.keys(runtime().pids)) {
+      if (keys.has(k)) continue;
+      if (!runtime().dead.has(k) && runtime().lastSeen[k]) recordHistory(runtime().lastSeen[k], 'exited');
+      delete runtime().lastSeen[k];
+      if (!runtime().dead.has(k)) release(k);
+    }
+    publish(out);
     return out;
   }
 
@@ -305,20 +509,24 @@
       if (EXPLORER_HOSTED.has(w.app)) { if (explorer) explorer.windows.push(w); continue; }
       if (SM_HOSTED.has(w.app) && sm()) { sm().windows.push(w); continue; }
       const mmc = MMC.has(w.app);
-      const def = APP[mmc ? 'mmc' : w.app] || [w.app + '.exe', w.title, '', 0, 8000, w.title];
+      const terminalLike = ['terminal', 'powershell', 'cmd'].includes(w.app);
+      const def = APP[mmc ? 'mmc' : terminalLike ? 'terminal' : w.app] || [w.app + '.exe', w.title, '', 0, 8000, w.title];
       const p = add('win:' + w.id, { image: def[0], path: IMAGE_PATH[def[0]] ? IMAGE_PATH[def[0]] : SYS32 + def[0], description: def[1], company: def[2], cpuBase: def[3], memBase: def[4],
-        appName: def[5], appId: w.app, user: sessionUser(), session: 1, kind: 'app', threads: 18 + U.hashStr(w.id) % 20, handles: 400 + U.hashStr(w.id) % 700, parentKey: explorer ? explorer.key : null,
+        appName: def[5], appId: w.app, user: w.identity ? (w.identity.principalName || w.identity.user) : sessionUser(), identity: w.identity || null, session: 1, kind: 'app', threads: 18 + U.hashStr(w.id) % 20, handles: 400 + U.hashStr(w.id) % 700, parentKey: explorer ? explorer.key : null,
         cmdLine: mmc ? `"C:\\Windows\\system32\\mmc.exe" "C:\\Windows\\system32\\${MSC[w.app] || w.app + '.msc'}"` : `"${IMAGE_PATH[def[0]] || SYS32 + def[0]}"`, defaultPriority: w.app === 'taskmgr' ? 'High' : 'Normal' });
       if (!p) continue;
       p.windows.push(w);
-      if (w.app === 'terminal') {
+      if (terminalLike) {
         p.path = IMAGE_PATH['WindowsTerminal.exe'];
         p.cmdLine = `"${p.path}"`;
         const tabs = typeof w.procs === 'function' ? w.procs() : [];
         for (const t of tabs) {
           const ps = t.kind !== 'cmd';
-          add('tab:' + t.key, { image: ps ? 'powershell.exe' : 'cmd.exe', description: ps ? 'Windows PowerShell' : 'Windows Command Processor', user: sessionUser(), session: 1, kind: 'app',
-            cpuBase: 0, memBase: ps ? 72400 : 4100, threads: ps ? 22 : 1, handles: ps ? 690 : 70, parentKey: p.key, hostKey: p.key, title: t.title, tab: t, cmdLine: ps ? '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"' : '"C:\\Windows\\system32\\cmd.exe"' });
+          add('tab:' + t.key, { image: ps ? 'powershell.exe' : 'cmd.exe', description: ps ? 'Windows PowerShell' : 'Windows Command Processor',
+            user: t.identity ? (t.identity.principalName || t.identity.user) : sessionUser(), identity: t.identity || null, session: 1, kind: 'app',
+            cpuBase: 0, memBase: ps ? 72400 : 4100, threads: ps ? 22 : 1, handles: ps ? 690 : 70,
+            parentKey: t.parentPid == null ? p.key : null, ppid: t.parentPid ?? undefined, hostKey: p.key, title: t.title, tab: t,
+            cmdLine: t.cmdLine || (ps ? '"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"' : '"C:\\Windows\\system32\\cmd.exe"') });
           add('con:' + t.key, { image: 'OpenConsole.exe', description: 'Console Window Host', user: sessionUser(), session: 1, kind: 'app', memBase: 6100, threads: 6, handles: 230, parentKey: p.key, hostKey: p.key, tab: t });
         }
       }
@@ -399,6 +607,42 @@
    *   allowCritical: Task Manager confirmed "Abandon unsaved data and shut down", so a protected critical
    *   process may be ended too; the shells are refused with Access is denied.
    */
+
+  /* Terminate access check (PROCESS_TERMINATE against the process
+   * object's default DACL + integrity): the owner may terminate; an
+   * elevated administrator or a token holding SeDebugPrivilege may
+   * terminate another account's process; a filtered (Medium) token may
+   * not terminate a High-integrity process; protected processes deny
+   * everyone. Every cross-account decision is audited. */
+  const INTEGRITY_RANK = { Untrusted: 0, Low: 1, Medium: 2, High: 3, System: 4 };
+  function callerToken(opts = {}) {
+    if (opts.callerToken) return opts.callerToken;
+    if (opts.callerIdentity) return tokenOfIdentity(opts.callerIdentity, 1);
+    return sessionToken();
+  }
+  function canTerminate(p, opts = {}) {
+    const caller = callerToken(opts);
+    if (!caller || !caller.principalSid) return { ok: false, reason: 'no-caller-token' };
+    const target = p.token || {};
+    const sameAccount = target.principalSid && caller.principalSid.toLowerCase() === target.principalSid.toLowerCase();
+    const debug = (caller.privileges || []).some(x => x.name === 'SeDebugPrivilege');
+    const adminEnabled = caller.tokenSids.some(x => x.toUpperCase() === 'S-1-5-32-544')
+      && !caller.denyOnlySids.some(x => x.toUpperCase() === 'S-1-5-32-544');
+    let ok, reason;
+    if (p.protected && !(opts.allowCritical && p.critical)) { ok = false; reason = 'protected'; }
+    else if (sameAccount && (INTEGRITY_RANK[caller.integrityLevel] ?? 2) >= (INTEGRITY_RANK[target.integrityLevel] ?? 2)) { ok = true; reason = 'owner'; }
+    else if (debug) { ok = true; reason = 'SeDebugPrivilege'; }
+    else if (adminEnabled && caller.isElevated) { ok = true; reason = 'elevated-administrator'; }
+    else if (sameAccount) { ok = false; reason = 'integrity'; }
+    else { ok = false; reason = 'different-account'; }
+    if (!sameAccount || !ok) recordEvent({ type: 'terminate-access', pid: p.pid, image: p.image,
+      targetUser: target.principalName || p.user, targetSid: target.principalSid || null,
+      callerUser: caller.principalName, callerSid: caller.principalSid,
+      callerIntegrity: caller.integrityLevel, targetIntegrity: target.integrityLevel || null,
+      fixture: !!p.fixture, allowed: ok, reason });
+    return { ok, reason, caller };
+  }
+
   function kill(pid, opts = {}) {
     const procs = list();
     const p = procs.find(x => x.pid === +pid);
@@ -411,11 +655,16 @@
     const r = endOne(p, opts);
     if (!r.ok) return Object.assign(r, { ended });
     ended.push(p);
+    for (const q of ended) recordHistory(q, opts.force === false ? 'closed' : 'terminated');
     WS.store.changed('processes');
     return { ok: true, ended, graceful: r.graceful, crashed: r.crashed };
   }
   function endOne(p, opts) {
     if (p.key === 'idle' || p.key === 'system' || p.key === 'registry') return denied(p);
+    if (!opts.internal) {
+      const access = canTerminate(p, opts);
+      if (!access.ok) return denied(p);
+    }
     if (p.protected && !(opts.allowCritical && p.critical)) return denied(p);
     if (opts.force === false && !p.windows.length && !p.tab) return { ok: false, code: 'ForceRequired', error: 'This process can only be terminated forcefully (with /F option).', process: p };
     if (p.critical) { bugcheck(p); return { ok: true, crashed: true }; }
@@ -634,6 +883,7 @@
     runtime().active = true;
     runtime().logon++;
     runtime().enabledStartup = new Set(startupList().filter(e => e.enabled).map(e => e.id));
+    seedProcessLabFixture();
     WS.store.changed('processes');
   }
   function onLogoff() {
@@ -644,7 +894,7 @@
 
   WS.proc = {
     list, get, find, byKey, kill, live, sample, totals, setPriority, setAffinity, setEfficiency, canEfficiency, dump, pidFor,
-    startupApps, setStartupEnabled, addStartup, addCustom, removeProgramEntries, createServiceChild, onLogon, onLogoff, startExplorer, explorerRunning, priorityName, children: pid => children(list(), +pid),
+    startupApps, setStartupEnabled, addStartup, addCustom, removeProgramEntries, createServiceChild, spawn, exitSpawn, canTerminate, recordEvent, tokenOfIdentity, onLogon, onLogoff, startExplorer, explorerRunning, priorityName, children: pid => children(list(), +pid),
     sessionActive: () => runtime().active, accountDomain, PRIORITIES, NCPU, TOTAL_KB,
     /** addSource(fn): fn(add) adds derived processes on every list(); add(key, props) as in list(). isDead(key): ended and not re-created. */
     addSource: fn => sources.push(fn), isDead: key => runtime().dead.has(key),

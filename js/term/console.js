@@ -143,6 +143,7 @@
       const r = this.reading;
       if (!r || r.key) return;
       text = String(text).replace(/\r\n?/g, '\n');
+      if (r.o.secure) text = text.replace(/\n/g, '');
       r.buf = r.buf.slice(0, r.cur) + text + r.buf.slice(r.cur);
       r.cur += text.length;
       r.compl = null;
