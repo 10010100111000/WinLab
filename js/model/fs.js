@@ -331,6 +331,34 @@ loopback                 127
       ace(USERS_SID, 'RX', false, false)] };
     root.children['winlab-privileges'] = dir;
   }
+
+  /** Lab 15 (windows-security-descriptor) seed: C:\WinLab-SD teaching
+   *  files. report/audit share one DACL (SYSTEM/Administrators F,
+   *  WinLabReaders R added in ensureLabFixtures once SAM resolves);
+   *  audit adds a success-read SACL ACE for WinLabReaders; private has
+   *  no ordinary-user grant; owner-test is owned by alice (ensure)
+   *  with no alice data grant; inherit-test inherits the parent DACL
+   *  unprotected so Task 8 can convert inherited ACEs to explicit. */
+  function seedSdLab(root) {
+    const file = (name, content, prot, extra) => {
+      const f = F(name, content);
+      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: prot,
+        aces: [ace(ADMIN_SID, 'F', false, false, !prot), ace(SYSTEM_SID, 'F', false, false, !prot)],
+        saclProtected: false, sacl: [] };
+      if (extra) extra(f);
+      return f;
+    };
+    const dir = D('WinLab-SD',
+      file('report.txt', 'Security descriptor report.\r\n', true),
+      file('private.txt', 'Private document.\r\n', true),
+      file('audit.txt', 'Audited document.\r\n', true),
+      file('owner-test.txt', 'Owner test document.\r\n', true),
+      file('inherit-test.txt', 'Inheritance test document.\r\n', false));
+    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', false, false)], saclProtected: false, sacl: [] };
+    root.children['winlab-sd'] = dir;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
@@ -341,6 +369,7 @@ loopback                 127
     if (WS.context && WS.context.labId === 'windows-environment') seedEnvironmentLab(c);
     if (WS.context && WS.context.labId === 'windows-token') seedTokenLab(c);
     if (WS.context && WS.context.labId === 'windows-privileges') seedPrivilegeLab(c);
+    if (WS.context && WS.context.labId === 'windows-security-descriptor') seedSdLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -739,6 +768,244 @@ loopback                 127
     }
     return sid;
   }
+
+  /* ---------------- Lab 15 security-descriptor teaching state ----------------
+   * Audit of real operations on C:\WinLab-SD (reads/writes/Get-Acl/
+   * inspector demos) with the caller's captured token facts, published
+   * as lab.sd for the checker. SACL success ACEs generate 4663 only
+   * when the AuditObjectAccess policy, the ACE and the actual access
+   * all match; the SACL never grants access. */
+  const sdAudit = [];
+  let sdDemos = {};
+  const isSdPath = path => /^C:\\WinLab-SD\\/i.test(String(path || ''));
+  function publishSdLab() {
+    try {
+      if (!WS.context || WS.context.labId !== 'windows-security-descriptor') return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      const rawSec = name => {
+        try { const w = walk('C:\\WinLab-SD\\' + name); return w.node ? JSON.parse(JSON.stringify(w.node.security || null)) : null; }
+        catch (e) { return null; }
+      };
+      const users = WS.sam && WS.sam.users ? WS.sam.users().map(u => ({ name: u.name, sid: u.sid })) : [];
+      const groups = WS.sam && WS.sam.groups ? WS.sam.groups().map(g => ({
+        name: g.name, sid: g.sid, memberSids: g.memberSids || [] })) : [];
+      let events = [];
+      try { events = (WS.evt.list('Security') || []).filter(e => e.id === 4663)
+        .map(e => ({ id: e.id, message: e.message })); } catch (e) {}
+      m.setVolatile('lab.sd', { audit: sdAudit.slice(-300), users, groups, demos: sdDemos, events,
+        report: rawSec('report.txt'), private: rawSec('private.txt'), auditFile: rawSec('audit.txt'),
+        ownerTest: rawSec('owner-test.txt'), inheritTest: rawSec('inherit-test.txt') });
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  function recordSd(action, detail, ok, extra) {
+    if (!WS.context || WS.context.labId !== 'windows-security-descriptor') return;
+    const id = currentIdentity() || {};
+    const token = id.uac && id.uac.currentToken;
+    sdAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+      principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
+      tokenSids: (token && token.tokenSids) || id.tokenSids || [],
+      denyOnlySids: (token && token.denyOnlySids) || [],
+      integrityLevel: (token && token.integrityLevel) || null,
+      isElevated: !!(token && token.isElevated), ...(extra || {}) });
+    if (sdAudit.length > 500) sdAudit.splice(0, sdAudit.length - 500);
+    publishSdLab();
+  }
+  /** After a successful/failed data access on a Lab 15 file: record it
+   *  and, on success, emit 4663 when a SACL success ACE matches the
+   *  caller's token and the AuditObjectAccess policy allows success. */
+  function sdAccessHook(path, right, ok) {
+    if (!isSdPath(path)) return;
+    recordSd(right === 'write' ? 'write' : 'read', path, ok);
+    if (!ok || right !== 'read') return;
+    try {
+      const w = walk(path);
+      const sacl = (w.node && w.node.security && w.node.security.sacl) || [];
+      const token = tokenOf(currentIdentity());
+      const match = sacl.some(a => a.type === 'success' && aceCovers(a, 'read')
+        && token.enabled.has(String(a.sid).toLowerCase()));
+      if (!match || !WS.evt || !WS.evt.audit) return;
+      const id = currentIdentity() || {};
+      WS.evt.audit(4663, 'File System', 'An attempt was made to access an object.', [
+        ['Object', [['Object Server', 'Security'], ['Object Type', 'File'],
+          ['Object Name', path], ['Handle ID', '0x0']]],
+        ['Access Request Information', [['Accesses', 'ReadData (or ListDirectory)'],
+          ['Access Mask', '0x1']]],
+        ['Subject', [['Security ID', id.principalSid || '-'],
+          ['Account Name', id.principalName || id.user || '-']]]
+      ], 'success');
+      publishSdLab();
+    } catch (e) { /* audit emission best-effort */ }
+  }
+  const SDDL_ALIASES = { BA: 'S-1-5-32-544', BU: 'S-1-5-32-545', SY: 'S-1-5-18',
+    WD: 'S-1-1-0', AU: 'S-1-5-11', CO: 'S-1-3-0', BG: 'S-1-5-32-546',
+    LS: 'S-1-5-19', NS: 'S-1-5-20', AN: 'S-1-5-7', IU: 'S-1-5-4' };
+  const SDDL_MASKS = { FA: 0x1f01ff, FR: 0x120089, FW: 0x120116, FX: 0x1200a0,
+    GA: 0x10000000, GR: 0x80000000, GW: 0x40000000, GX: 0x20000000,
+    RC: 0x20000, WD: 0x40000, WO: 0x80000, DE: 0x10000, SD: 0x10000,
+    CC: 0x1, DC: 0x2, LC: 0x4, SW: 0x8, RP: 0x10, WP: 0x20, DT: 0x40,
+    LO: 0x80, CR: 0x100 };
+  const sidFromSddl = v => SDDL_ALIASES[v] || (/^S-\d+(-\d+)+$/i.test(v) ? v.toUpperCase() : null);
+  /** Parse an SDDL string (O:/G:/D:/S:) into components. Invalid input
+   *  throws; absent sections stay null (never invented defaults). */
+  function parseSddl(text) {
+    const src = String(text || '').trim();
+    if (!src) throw new Error('The security descriptor string is invalid.');
+    const sections = {};
+    const re = /([OGDS]):/g; let m; const marks = [];
+    while ((m = re.exec(src))) marks.push({ key: m[1], at: m.index, body: m.index + 2 });
+    if (!marks.length || marks[0].at !== 0) throw new Error('The security descriptor string is invalid.');
+    marks.forEach((mark, i) => {
+      sections[mark.key] = src.slice(mark.body, i + 1 < marks.length ? marks[i + 1].at : undefined);
+    });
+    const parseAcl = body => {
+      if (body == null) return null;
+      const paren = body.indexOf('(');
+      const flags = paren < 0 ? body : body.slice(0, paren);
+      if (!/^(P|AI|AR)*$/.test(flags)) throw new Error('The security descriptor string is invalid.');
+      const aces = [];
+      const aceRe = /\(([^()]*)\)/g; let a; let consumed = paren < 0 ? body.length : paren;
+      while ((a = aceRe.exec(body))) {
+        consumed = a.index + a[0].length;
+        const f = a[1].split(';');
+        if (f.length !== 6) throw new Error('The security descriptor string is invalid.');
+        const sid = sidFromSddl(f[5]);
+        if (!sid || !/^(A|D|AU|ML)$/.test(f[0])) throw new Error('The security descriptor string is invalid.');
+        let mask = 0;
+        if (/^0x[0-9a-f]+$/i.test(f[2])) mask = parseInt(f[2], 16) >>> 0;
+        else {
+          if (f[2].length % 2) throw new Error('The security descriptor string is invalid.');
+          for (let i = 0; i < f[2].length; i += 2) {
+            const code = f[2].slice(i, i + 2).toUpperCase();
+            if (!(code in SDDL_MASKS)) throw new Error('The security descriptor string is invalid.');
+            mask = (mask | SDDL_MASKS[code]) >>> 0;
+          }
+        }
+        aces.push({ aceType: f[0] === 'A' ? 'AccessAllowed' : f[0] === 'D' ? 'AccessDenied'
+            : f[0] === 'AU' ? 'SystemAudit' : 'SystemMandatoryLabel',
+          aceFlags: f[1], accessMask: mask, objectType: f[3] || null,
+          inheritedObjectType: f[4] || null, sid });
+      }
+      if (consumed !== body.length) throw new Error('The security descriptor string is invalid.');
+      return { flags, protected: flags.includes('P'), autoInherited: flags.includes('AI'), aces };
+    };
+    const owner = sections.O != null ? sidFromSddl(sections.O) : null;
+    const group = sections.G != null ? sidFromSddl(sections.G) : null;
+    if ((sections.O != null && !owner) || (sections.G != null && !group))
+      throw new Error('The security descriptor string is invalid.');
+    const dacl = parseAcl(sections.D), sacl = parseAcl(sections.S);
+    let control = 0x8000;
+    if (dacl) control |= 0x0004; if (sacl) control |= 0x0010;
+    if (dacl && dacl.protected) control |= 0x1000;
+    if (sacl && sacl.protected) control |= 0x2000;
+    if (dacl && dacl.autoInherited) control |= 0x0400;
+    if (sacl && sacl.autoInherited) control |= 0x0800;
+    return { owner, group, dacl, sacl, controlFlags: control, sddl: src };
+  }
+  const sidBytes = sid => {
+    const parts = String(sid).split('-').slice(1).map(Number);
+    const out = [parts[0], parts.length - 2, 0, 0,
+      (parts[1] >>> 24) & 255, (parts[1] >>> 16) & 255, (parts[1] >>> 8) & 255, parts[1] & 255];
+    for (const sub of parts.slice(2)) out.push(sub & 255, (sub >>> 8) & 255, (sub >>> 16) & 255, (sub >>> 24) & 255);
+    return out;
+  };
+  const sidFromBytes = (bytes, at) => {
+    const rev = bytes[at], count = bytes[at + 1];
+    const auth = ((bytes[at + 4] << 24) | (bytes[at + 5] << 16) | (bytes[at + 6] << 8) | bytes[at + 7]) >>> 0;
+    const subs = [];
+    for (let i = 0; i < count; i++) {
+      const o = at + 8 + i * 4;
+      subs.push(((bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0));
+    }
+    return `S-${rev}-${auth}` + (subs.length ? '-' + subs.join('-') : '');
+  };
+  /** Self-relative binary form: 20-byte header (revision, sbz1,
+   *  control, owner/group/sacl/dacl offsets), then ACLs and SIDs. */
+  function sddlBinary(parsed) {
+    const aclBytes = acl => {
+      if (!acl) return [];
+      const aces = acl.aces.map(a => {
+        const sid = sidBytes(a.sid);
+        const size = 8 + sid.length;
+        const type = a.aceType === 'AccessAllowed' ? 0 : a.aceType === 'AccessDenied' ? 1
+          : a.aceType === 'SystemAudit' ? 2 : 0x11;
+        let flags = 0;
+        if (a.aceFlags.includes('OI')) flags |= 1;
+        if (a.aceFlags.includes('CI')) flags |= 2;
+        if (a.aceFlags.includes('NP')) flags |= 4;
+        if (a.aceFlags.includes('IO')) flags |= 8;
+        if (a.aceFlags.includes('ID')) flags |= 0x10;
+        if (a.aceFlags.includes('SA')) flags |= 0x40;
+        if (a.aceFlags.includes('FA')) flags |= 0x80;
+        return [type, flags, size & 255, (size >>> 8) & 255,
+          a.accessMask & 255, (a.accessMask >>> 8) & 255, (a.accessMask >>> 16) & 255,
+          (a.accessMask >>> 24) & 255, ...sid];
+      });
+      const size = 8 + aces.reduce((n, a) => n + a.length, 0);
+      return [2, 0, size & 255, (size >>> 8) & 255, aces.length & 255,
+        (aces.length >>> 8) & 255, 0, 0, ...aces.flat()];
+    };
+    const sacl = aclBytes(parsed.sacl), dacl = aclBytes(parsed.dacl);
+    const owner = parsed.owner ? sidBytes(parsed.owner) : [];
+    const group = parsed.group ? sidBytes(parsed.group) : [];
+    const saclAt = sacl.length ? 20 : 0;
+    const daclAt = dacl.length ? 20 + sacl.length : 0;
+    const ownerAt = owner.length ? 20 + sacl.length + dacl.length : 0;
+    const groupAt = group.length ? ownerAt + owner.length : 0;
+    const u16 = v => [v & 255, (v >>> 8) & 255];
+    const u32 = v => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+    return [1, 0, ...u16(parsed.controlFlags), ...u32(ownerAt), ...u32(groupAt),
+      ...u32(saclAt), ...u32(daclAt), ...sacl, ...dacl, ...owner, ...group];
+  }
+  function parseBinarySd(bytes) {
+    const b = Array.from(bytes || [], x => Number(x) & 255);
+    if (b.length < 20 || b[0] !== 1) throw new Error('The security descriptor is invalid.');
+    const u16 = at => b[at] | (b[at + 1] << 8);
+    const u32 = at => (b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24)) >>> 0;
+    const aclAt = at => {
+      if (!at) return null;
+      const count = u16(at + 4); const aces = []; let cur = at + 8;
+      for (let i = 0; i < count; i++) {
+        const size = u16(cur + 2);
+        aces.push({ aceType: b[cur], aceFlags: b[cur + 1], accessMask: u32(cur + 4),
+          sid: sidFromBytes(b, cur + 8) });
+        cur += size;
+      }
+      return { aces };
+    };
+    return { revision: b[0], controlFlags: u16(2),
+      owner: u32(4) ? sidFromBytes(b, u32(4)) : null,
+      group: u32(8) ? sidFromBytes(b, u32(8)) : null,
+      sacl: aclAt(u32(12)), dacl: aclAt(u32(16)),
+      offsets: { owner: u32(4), group: u32(8), sacl: u32(12), dacl: u32(16) } };
+  }
+  /** Task 5 virtual objects: absent / NULL / empty DACL are three
+   *  distinct states; only the empty DACL fails the DACL check for a
+   *  non-owner requesting FILE_READ_DATA. */
+  function sdVirtualDemo() {
+    const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+    const objects = [
+      { name: 'absent-dacl', daclPresent: false, daclPointer: 'absent', aceCount: null, readAllowed: true },
+      { name: 'null-dacl', daclPresent: true, daclPointer: 'null', aceCount: null, readAllowed: true },
+      { name: 'empty-dacl', daclPresent: true, daclPointer: 'present', aceCount: 0, readAllowed: false }
+    ];
+    sdDemos = { ...sdDemos, virtual: { subject: bob ? bob.sid : null, objects } };
+    recordSd('virtual-demo', 'absent/null/empty', true);
+    return sdDemos.virtual;
+  }
+  function sdSddlDemo() {
+    const parsed = parseSddl('O:BAG:SYD:P(A;;FA;;;SY)(A;;FR;;;BU)');
+    let invalidRejected = false;
+    try { parseSddl('O:ZZD:P(A;;FA;;;SY)'); } catch (e) { invalidRejected = true; }
+    const bytes = sddlBinary(parsed);
+    const round = parseBinarySd(bytes);
+    sdDemos = { ...sdDemos, sddl: { owner: parsed.owner, group: parsed.group,
+      controlFlags: parsed.controlFlags, aceCount: parsed.dacl.aces.length, invalidRejected },
+      binary: { length: bytes.length, revision: round.revision, controlFlags: round.controlFlags,
+        offsets: round.offsets, owner: round.owner, group: round.group,
+        daclAceCount: round.dacl ? round.dacl.aces.length : null } };
+    recordSd('sddl-demo', parsed.sddl, true);
+    return { parsed, bytes, round, invalidRejected };
+  }
   /** Push inheritable ACEs down: unprotected children replace their
    * inherited ACEs with the parent's inheritable ones, recursively. */
   function propagateInheritance(node) {
@@ -871,6 +1138,8 @@ loopback                 127
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
+    if (isSdPath(fmt(w.p)) && !backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
+      sdAccessHook(fmt(w.p), 'read', false);
     if (!backupIntentAllowed('read', opts)) requireAccess(w.node, 'read', w.p);
     if (!opts.handle) requireSharing(path, cwd, 'read');
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
@@ -881,6 +1150,7 @@ loopback                 127
       text = s.content;
     } else text = w.node.content != null ? w.node.content : '';
     w.node.accessed = new Date().toISOString(); // last-access time; not a persisted change on its own
+    sdAccessHook(fmt(w.p), 'read', true);
     return text;
   }
   /** The file's streams for Get-Item -Stream: the default stream first (':$DATA'), then named streams. */
@@ -945,6 +1215,8 @@ loopback                 127
     if (w.node && opts.noClobber && !opts.stream) throw new FsError('Exists', `The file '${fmt(w.p)}' already exists.`, fmt(w.p));
     if (w.node && /R/.test(w.node.attrs || '')) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
     requireTraverse(w.p);
+    if (w.node && isSdPath(fmt(w.p)) && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
+      sdAccessHook(fmt(w.p), 'write', false);
     if (w.node && !backupIntentAllowed('write', opts)) requireAccess(w.node, 'write', w.p);
     if (w.node && !opts.handle) requireSharing(path, cwd, 'write');
     let node = w.node;
@@ -1228,6 +1500,43 @@ loopback                 127
       changed();
       return;
     }
+
+    if (WS.context && WS.context.labId === 'windows-security-descriptor') {
+      let rootNode;
+      try { rootNode = walk('C:\\').node; } catch (e) { return; }
+      if (!rootNode) return;
+      if (!rootNode.children['winlab-sd']) { seedSdLab(rootNode); changed(); }
+      const dir = rootNode.children['winlab-sd'];
+      if (dir.labSeeded) { publishSdLab(); return; }
+      const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
+      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
+      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
+      if (!readers || !alice || !labadmin) return;
+      for (const name of ['report.txt', 'audit.txt']) {
+        const f = dir.children[name];
+        f.security.owner = labadmin.sid;
+        f.security.aces.push(ace(readers.sid, 'R'));
+      }
+      dir.children['audit.txt'].security.sacl = [
+        { sid: readers.sid, type: 'success', rights: 'R', oi: false, ci: false, inherited: false }];
+      dir.children['owner-test.txt'].security.owner = alice.sid;
+      // inherit-test inherits parent ACEs; add readers inherit-only on
+      // the parent so the child carries an inherited readers R ACE.
+      dir.security.aces.push({ sid: readers.sid, type: 'allow', rights: 'R',
+        oi: true, ci: false, io: true, inherited: false });
+      const inherit = dir.children['inherit-test.txt'];
+      inherit.security.owner = labadmin.sid;
+      inherit.security.aces = [
+        ace(ADMIN_SID, 'F', false, false, true), ace(SYSTEM_SID, 'F', false, false, true),
+        ace(readers.sid, 'R', false, false, true)];
+      try {
+        const ev = WS.store.machineDomain('events');
+        ev.auditPolicy = { ...(ev.auditPolicy || {}), AuditObjectAccess: 1 };
+      } catch (e) {}
+      dir.labSeeded = true;
+      changed(); publishSdLab();
+      return;
+    }
     if (!WS.context || WS.context.labId !== 'windows-access') return;
     let rootNode;
     try { rootNode = walk('C:\\').node; } catch (e) { return; }
@@ -1277,11 +1586,36 @@ loopback                 127
     /** { path, owner, protected, aces } for icacls / Get-Acl / Explorer Security tab.
      *  Reading a DACL requires READ_CONTROL, as on Windows: a principal
      *  with no ACE on the object cannot inspect its security descriptor. */
-    getSecurity: (path, cwd) => {
+    getSecurity: (path, cwd, opts) => {
       const r = securityOf(path, cwd);
-      if (r.node.security) requireAccess(r.node, 'readControl', parse(path, cwd));
-      return { path: r.path, ...r.security };
+      const wantAudit = !!(opts && opts.audit);
+      try {
+        if (r.node.security) requireAccess(r.node, 'readControl', parse(path, cwd));
+        // ACCESS_SYSTEM_SECURITY: the privilege must be held by the
+        // token (elevated administrators hold SeSecurityPrivilege,
+        // disabled until adjusted; a filtered token's deny-only
+        // Administrators does not confer it).
+        const auditPriv = (() => {
+          const id = currentIdentity();
+          const token = id && id.uac && id.uac.currentToken;
+          const held = token && (token.privileges || [])
+            .some(pr => pr.name === 'SeSecurityPrivilege');
+          return privilegeEnabled('SeSecurityPrivilege')
+            || (held && tokenOf(id).enabled.has('s-1-5-32-544'));
+        })();
+        if (wantAudit && !auditPriv)
+          throw new FsError('AccessDenied',
+            'Attempted to perform an unauthorized operation.', fmt(parse(path, cwd)));
+      } catch (e) {
+        if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+        throw e;
+      }
+      if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+      const out = { path: r.path, ...r.security };
+      if (!wantAudit) delete out.sacl;
+      return out;
     },
+    recordSd, publishSdLab, parseSddl, sddlBinary, parseBinarySd, sdVirtualDemo, sdSddlDemo,
     /** Effective access for a principal: the rights the DACL grants the
      *  given token SIDs (user + groups), evaluated by the same access
      *  check real I/O uses. Owner implicit READ_CONTROL/WRITE_DAC and

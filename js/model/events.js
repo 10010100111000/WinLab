@@ -227,7 +227,8 @@
           : eventId === 4800 || eventId === 4801 ? 'AuditOtherLogonLogoffEvents'
             : eventId === 4608 || eventId === 4609 ? 'AuditSystemEvents'
             : eventId === 4673 || eventId === 4674 ? 'AuditPrivilegeUse'
-              : eventId === 4662 ? 'AuditDSAccess' : null;
+              : eventId === 4662 ? 'AuditDSAccess'
+            : (eventId === 4663 || eventId === 4656) ? 'AuditObjectAccess' : null;
     if (category && Object.prototype.hasOwnProperty.call(configured, category)) {
       const mode = Number(configured[category]) & 3;
       const auditOutcome = outcome || (eventId === 4625 ? 'failure' : 'success');

@@ -4,9 +4,9 @@
 
 ## 实验环境
 
-SERVER01，Windows Server 2025 Desktop Experience，64 位 Windows PowerShell 5.1，工作组环境。Alice、Bob 为普通用户，LabAdmin 为实验管理员。所有操作限定于 `C:\WinLab-SD`，不修改系统目录或真实业务对象。命令输出均为教学示例，SID、顺序和本地化名称以实际环境为准。
+WS01，Windows 11 Pro，工作组环境。桌面主体为 labadmin（本地管理员），alice、bob 为普通用户（凭据见实验凭据面板，用 runas 打开各自的窗口）。所有操作限定于 `C:\WinLab-SD`，不修改系统目录或真实业务对象。命令输出均为教学示例，SID、顺序和本地化名称以实际环境为准。
 
-实验预置 `report.txt`、`private.txt`、`audit.txt`，本地组 WinLabReaders（Alice 是成员，Bob 不是）。report.txt 由 LabAdmin 所有，SYSTEM 和 Administrators 完全控制，WinLabReaders 读取，父目录允许两名用户遍历。private.txt 不向两名普通用户授予读取权。audit.txt 与 report.txt 的 DACL 相同，另配置针对 WinLabReaders 的成功读取审计。实验管理员负责预置与最终恢复。
+实验预置 `report.txt`、`private.txt`、`audit.txt`、`owner-test.txt`、`inherit-test.txt`，本地组 WinLabReaders（alice 是成员，bob 不是）。report.txt 由 labadmin 所有，SYSTEM 和 Administrators 完全控制，WinLabReaders 读取，父目录允许两名用户遍历。private.txt 不向两名普通用户授予读取权。audit.txt 与 report.txt 的 DACL 相同，另配置针对 WinLabReaders 的成功读取审计，对象访问审核策略已启用。安全描述符观察器为 WinLab 教学工具，命令 `sd-inspector` 打开。
 
 ## Task 1：一个文件如何知道谁可以访问它？
 
@@ -136,7 +136,7 @@ $sd.Access | ForEach-Object {
 
 上述含义只针对自主访问控制；所有者隐含权利、特权、强制完整性控制等仍可能影响最终结果。对象创建时未指定 DACL 也不等于最终对象具有 NULL DACL，系统可能从继承规则和令牌默认 DACL 构建安全描述符。
 
-使用 WinLab 安全描述符观察器（待实现教学工具，非 Windows 原生命令）打开三个隔离的虚拟对象，观察 DACL_PRESENT、DACL 指针状态和 ACE 数量。选择普通非所有者 Bob，请求 FILE_READ_DATA，其他限制保持一致。
+使用 WinLab 安全描述符观察器（教学工具，非 Windows 原生命令，命令 `sd-inspector`，点「DACL three states」）打开三个隔离的虚拟对象，观察 DACL_PRESENT、DACL 指针状态和 ACE 数量。选择普通非所有者 Bob，请求 FILE_READ_DATA，其他限制保持一致。
 
 预期前两种状态通过 DACL 检查，第三种失败。禁止将 NULL DACL 应用于真实业务文件；这里仅使用独立的教学对象。
 
@@ -219,7 +219,7 @@ $raw.ControlFlags
 
 常见标志包括 SE_DACL_PRESENT、SE_SACL_PRESENT、SE_DACL_PROTECTED、SE_SACL_PROTECTED、SE_DACL_AUTO_INHERITED、SE_SELF_RELATIVE。注意从 SDDL 重新解析得到的标志不保证保留原始二进制描述符的全部状态。
 
-管理员在独立文件 `inherit-test.txt` 的高级安全设置中选择「禁用继承」，选择将继承的权限转换为显式权限。操作前后记录 DACL 保护状态、ACE 的 IsInherited 和 Alice 的读取结果。
+管理员在独立文件 `inherit-test.txt` 的高级安全设置中选择「禁用继承」，选择将继承的权限转换为显式权限（也可用提升窗口执行 `icacls C:\WinLab-SD\inherit-test.txt /inheritance:d`）。操作前后记录 DACL 保护状态、ACE 的 IsInherited 和 Alice 的读取结果。
 
 预期保护状态改变，原继承 ACE 转为显式 ACE；在访问掩码与主体等有效规则保持一致的情况下，Alice 的读取结果不变。禁用继承不等于清空 DACL，也不必然拒绝所有用户。
 

@@ -12,6 +12,7 @@ import { ENVIRONMENT_LAB_CHECK, checkEnvironmentLab } from '../validation/Enviro
 import { SYSTEM_INFO_LAB_CHECK, checkSystemInfoLab } from '../validation/SystemInfoLabCheck';
 import { TOKEN_LAB_CHECK, checkTokenLab } from '../validation/TokenLabCheck';
 import { PRIVILEGE_LAB_CHECK, checkPrivilegeLab } from '../validation/PrivilegeLabCheck';
+import { SECURITY_DESCRIPTOR_LAB_CHECK, checkSecurityDescriptorLab } from '../validation/SecurityDescriptorLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -482,6 +483,7 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(SYSTEM_INFO_LAB_CHECK)) registry.registerCheckHandler(SYSTEM_INFO_LAB_CHECK, checkSystemInfoLab, 'local-sam');
   if (!registry.getCheckHandler(TOKEN_LAB_CHECK)) registry.registerCheckHandler(TOKEN_LAB_CHECK, checkTokenLab, 'local-sam');
   if (!registry.getCheckHandler(PRIVILEGE_LAB_CHECK)) registry.registerCheckHandler(PRIVILEGE_LAB_CHECK, checkPrivilegeLab, 'local-sam');
+  if (!registry.getCheckHandler(SECURITY_DESCRIPTOR_LAB_CHECK)) registry.registerCheckHandler(SECURITY_DESCRIPTOR_LAB_CHECK, checkSecurityDescriptorLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],
