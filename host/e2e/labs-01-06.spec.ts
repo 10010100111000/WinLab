@@ -43,7 +43,16 @@ function term(page: Page): Locator {
   return page.locator('.term-page:visible').last();
 }
 
+/** Taskbar auto-hides (3px sliver); hover the guest bottom edge to reveal. */
+async function revealTaskbar(page: Page) {
+  const screen = await page.locator('#screen').boundingBox();
+  if (!screen) throw new Error('guest screen not found');
+  await page.mouse.move(screen.x + screen.width / 2, screen.y + screen.height - 2);
+  await page.waitForTimeout(400); // slide-up transition
+}
+
 async function openPowerShell(page: Page) {
+  await revealTaskbar(page);
   await page.getByRole('button', { name: 'Windows PowerShell' }).click();
   await expect(term(page)).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
 }
@@ -307,6 +316,7 @@ test('Lab 04 file access permissions', async ({ page }) => {
   await props.getByRole('button', { name: /^(Cancel|取消|OK|确定)$/ }).last().click();
 
   // Task 3: department permissions (elevated icacls; quoted for PS)
+  await revealTaskbar(page);
   await page.getByRole('button', { name: 'Windows PowerShell' }).click();
   await elevate(page);
   out = await run(page, "icacls C:\\WinLab\\Research /grant 'ResearchReaders:(OI)(CI)RX'; icacls C:\\WinLab\\Research /grant 'ResearchEditors:(OI)(CI)M'; icacls C:\\WinLab\\Research /remove:g *S-1-5-32-545; icacls C:\\WinLab\\Research\\note.txt");
@@ -3310,6 +3320,7 @@ test('Start menu Run as administrator', async ({ page }) => {
   test.setTimeout(180_000);
   await openLab(page, 'windows-users-groups');
   const openStartMenuItem = async () => {
+    await revealTaskbar(page);
     await page.locator('.tb-start').click();
     const tile = page.locator('.start-app[data-app="powershell"]');
     await expect(tile).toBeVisible({ timeout: 30_000 });
@@ -3334,4 +3345,37 @@ test('Start menu Run as administrator', async ({ page }) => {
   const out = await run(page, 'whoami /groups | Select-String Administrators');
   expect(out).toContain('S-1-5-32-544');
   expect(out).not.toContain('deny only');
+
+  // Terminal chrome: no Copy/Paste buttons; + and profile dropdown aligned.
+  const strip = page.locator('.term-tabs:visible').last();
+  await expect(strip.getByRole('button', { name: /^(Copy|Paste)$/ })).toHaveCount(0);
+  const plusBox = await strip.locator('.term-add').boundingBox();
+  const dropBox = await strip.locator('.term-dropdown').boundingBox();
+  expect(plusBox && dropBox).toBeTruthy();
+  expect(Math.abs((plusBox!.y + plusBox!.height / 2) - (dropBox!.y + dropBox!.height / 2))).toBeLessThan(2);
+
+  // Typed command stays on the prompt line, including after Enter.
+  const kbd = term(page).locator('.term-kbd');
+  await kbd.pressSequentially('whoami');
+  await kbd.press('Enter');
+  await expect(term(page)).toContainText('ws01\\labadmin', { timeout: 30_000 });
+  await kbd.pressSequentially('hostname');
+  const line = term(page).locator('.term-line');
+  await expect(line).toContainText(/PS [A-Z]:\\.*> hostname/);
+  const spanYs = await line.evaluate(el =>
+    [...el.querySelectorAll('span')].filter(sp => sp.textContent?.trim())
+      .map(sp => sp.getBoundingClientRect().y));
+  expect(Math.max(...spanYs) - Math.min(...spanYs)).toBeLessThan(2);
+
+  // PSReadLine default token colours: command / parameter / string / variable differ.
+  await kbd.press('Enter');
+  await expect(term(page)).toContainText('WS01', { timeout: 30_000 });
+  await kbd.pressSequentially("Get-LocalUser -Name 'alice' | Select-Object $env:COMPUTERNAME");
+  const colors = await line.evaluate(el => Object.fromEntries(
+    [...el.querySelectorAll('span')].filter(sp => sp.textContent?.trim())
+      .map(sp => [sp.textContent!.trim(), getComputedStyle(sp).color])));
+  expect(colors['Get-LocalUser']).toBeTruthy();
+  expect(colors['-Name']).toBeTruthy();
+  expect(colors["'alice'"]).toBeTruthy();
+  expect(new Set([colors['Get-LocalUser'], colors['-Name'], colors["'alice'"]]).size).toBe(3);
 });

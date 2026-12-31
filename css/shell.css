@@ -64,7 +64,7 @@ body.hostbar-collapsed #hostbar-tab { display: block; }
 :root[data-taskbar-align="center"] .tb-main { position: absolute; left: 50%; transform: translateX(-50%); }
 .tb-search { background: var(--search-bg); }
 :root[data-theme="dark"] .tb-search { border-color: rgba(255,255,255,.08); }
-.tb-searchbtn { height: 36px; margin: 0 4px; padding: 0 12px 0 10px; border-radius: 18px; border: 1px solid var(--card-border); background: var(--search-bg); display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 13px; }
+.tb-searchbtn { height: 30px; margin: 0 4px; padding: 0 12px 0 10px; border-radius: 18px; border: 1px solid var(--card-border); background: var(--search-bg); display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 13px; }
 .tb-searchbtn svg, .tb-searchicon svg { width: 16px; height: 16px; }
 .tray-quick { cursor: default; }
 .tray-clock { gap: 6px !important; }
@@ -72,7 +72,7 @@ body.hostbar-collapsed #hostbar-tab { display: block; }
 .tray-bell.dnd, .tray-bell.unread { display: grid; place-items: center; }
 .tray-bell.dnd svg { width: 16px; height: 16px; }
 .tray-bell.unread b { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
-.tb-showdesk { width: 8px; height: 40px; margin-left: 4px; border-left: 1px solid rgba(128,128,128,.35); }
+.tb-showdesk { width: 8px; height: 34px; margin-left: 4px; border-left: 1px solid rgba(128,128,128,.35); }
 .tb-showdesk:hover { background: var(--hover); }
 
 /* ---------- desktop icons ---------- */
