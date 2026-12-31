@@ -52,6 +52,37 @@ const MachineRuntimeBaseSchema = z.object({
     machineTrustRef: MachineTrustReferenceSchema.extend({ endpoint: z.literal('member') }).optional()
   }).strict().optional(),
   workgroup: z.string().min(1).max(15).optional(),
+  localSam: z.object({
+    machineSid: z.string().regex(/^S-1-5-21(?:-\d+){3}$/),
+    nextRid: z.number().int().min(1000),
+    users: z.record(z.string(), z.object({
+      id,
+      name: z.string().min(1).max(64),
+      fullName: z.string().max(128).optional(),
+      description: z.string().max(256).optional(),
+      sid: z.string().regex(/^S-1-\d+(?:-\d+)+$/),
+      enabled: z.boolean(),
+      passwordNeverExpires: z.boolean(),
+      mustChange: z.boolean().optional(),
+      cannotChange: z.boolean().optional(),
+      profilePath: z.string().optional(),
+      logonScript: z.string().optional(),
+      homeDirectory: z.string().optional(),
+      passwordLastSet: z.string().optional(),
+      badPasswordCount: z.number().int().nonnegative().optional(),
+      lastBadPasswordAt: z.number().finite().optional(),
+      lockedAt: z.number().finite().optional(),
+    })),
+    groups: z.record(z.string(), z.object({
+      id,
+      name: z.string().min(1).max(64),
+      description: z.string().max(256).optional(),
+      sid: z.string().regex(/^S-1-\d+(?:-\d+)+$/),
+      builtIn: z.boolean(),
+      members: z.array(z.string().min(1).max(128)),
+      memberNames: z.record(z.string(), z.string().max(256)).optional()
+    }))
+  }).optional(),
   machineId: id,
   revision: z.number().int().nonnegative(),
   powerState: z.enum(['stopped', 'starting', 'running', 'stopping', 'error']),

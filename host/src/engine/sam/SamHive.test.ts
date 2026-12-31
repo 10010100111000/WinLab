@@ -196,7 +196,8 @@ describe('M2 SAM hive authority', () => {
     // The hash exists in SAM authority but is never exposed as a registry value.
     const stored = registry.state.sam.keys.find(k => k.name === nameRid)!;
     expect(stored.values.find(v => v.name === 'NtHash')?.value.data).toEqual(
-      [...Buffer.from(ntHashHex('AnotherWinLab2026!'),'hex')]);
+      [...ntHashHex('AnotherWinLab2026!').matchAll(/[0-9a-f]{2}/g)].map(m => parseInt(m[0],16)));
+
     expect(registry.getValue(path,'NtHash',caller)).toBeNull();
     expect(registry.getValue(path,'NtPasswordHistory',caller)).toBeNull();
     expect(registry.listValues(path,caller).map(v => v.name)).not.toContain('NtHash');

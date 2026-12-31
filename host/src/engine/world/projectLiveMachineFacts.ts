@@ -26,6 +26,7 @@ export function projectLiveMachineFacts(world: LabWorld, lab: LabRecord): void {
     // written back as authority.
     const sam = loadSamFromHive(ensureRegistryState(machine).sam);
     if (sam) runtime.localSam = projectSam(sam);
+    else delete runtime.localSam;
     definition.displayName = machine.identity.computerName;
 
     const previous = lab.runtimeState.machineCapabilities[machine.id];
@@ -88,8 +89,7 @@ function projectNics(machine: MachineKernel, lab: LabRecord): void {
 function projectSam(sam: LocalSamState): LocalSamState {
   const users: LocalSamState['users'] = {};
   for (const [key, user] of Object.entries(sam.users)) {
-    const { credentialRef: _ref, passwordHistory: _history,
-      ntHashHex: _hash, ntPasswordHistory: _ntHistory, ...rest } = user;
+    const { ntHashHex: _hash, ntPasswordHistory: _ntHistory, ...rest } = user;
     users[key] = rest;
   }
   return { machineSid: sam.machineSid, nextRid: sam.nextRid, users,

@@ -118,6 +118,8 @@ export interface MachineRuntimeStateBase {
   smbShares?: SmbShare[];
   domainMembership?: DomainMembershipPreparation;
   workgroup?: string;
+  /** Credential-free checker snapshot, never imported by SAMR as authority. */
+  localSam?: LocalSamState;
   machineId: MachineId;
   revision: number;
   powerState: MachinePowerState;
