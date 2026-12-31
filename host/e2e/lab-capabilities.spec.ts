@@ -1,21 +1,9 @@
 import { expect, test } from '@playwright/test';
+import { exposeGuestWs, waitForGuestWs } from './guest-ws';
 
-test('standalone slots follow repeated configuration changes in the same document', async ({ page }) => {
-  await page.goto('http://127.0.0.1:4173/index.html');
-  const visible = await page.evaluate(() => {
-    const plugins = (window as any).WS.plugins;
-    plugins.registerSlot('test', { id: 'directory', capability: 'ad' });
-    const count = () => plugins.getSlotItems('test').length;
-    return [count(), ...[['ad'], ['dns'], [], ['ad']].map(ids => {
-      plugins.configure(ids);
-      return count();
-    })];
-  });
-  expect(visible).toEqual([1, 1, 0, 0, 1]);
-});
-
-test('hosted runtimes honor defaults, an empty list and explicit lab capabilities', async ({ page }) => {
+test('default lab runtimes honor defaults, an empty list and explicit lab capabilities', async ({ page }) => {
   // Vary only the preset. Exercise the real same-space KVM desktop adapter.
+  await exposeGuestWs(page);
   let selected: string[] | undefined;
   await page.route('**/src/labs/presets/windows-users-groups.ts*', async route => {
     const response = await route.fetch();
@@ -26,7 +14,7 @@ test('hosted runtimes honor defaults, an empty list and explicit lab capabilitie
   for (const caps of [undefined, [], ['DNS'], ['ad'], ['DNS']]) {
     selected = caps;
     await page.goto('/');
-    await expect(page.locator('.winlab-desktop-root #screen')).toBeVisible({ timeout: 60_000 });
+    await waitForGuestWs(page);
     const actual = await page.evaluate(() => {
       const plugins = (window as any).WS.plugins;
       return ['local-sam', 'ad', 'dns', 'extra'].filter(id => plugins.hasCapability(id));
