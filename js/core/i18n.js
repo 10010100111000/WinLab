@@ -23,6 +23,7 @@
     'Remove': '删除', 'Add': '添加', 'Add...': '添加...', 'Edit': '编辑', 'Refresh': '刷新',
     'Rename': '重命名', 'Properties': '属性', 'Search': '搜索', 'Browse...': '浏览...',
     'Select': '选择', 'Open': '打开', 'New': '新建', 'Copy': '复制', 'Paste': '粘贴', 'Cut': '剪切',
+    'Run as administrator': '以管理员身份运行',
     'Warning': '警告', 'Error': '错误', 'Information': '信息', 'Confirm': '确认',
     'To continue, click Next.': '要继续，请单击“下一步”。', 'Install': '安装', 'Uninstall': '卸载',
     'Enable': '启用', 'Disable': '禁用', 'Enabled': '已启用', 'Disabled': '已禁用',

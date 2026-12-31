@@ -3305,3 +3305,33 @@ test('Lab 24 impersonation', async ({ page }) => {
   await expect(inspector).toContainText('RequestsClosed=true');
   await check(page, 'complete');
 });
+
+test('Start menu Run as administrator', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openLab(page, 'windows-users-groups');
+  const openStartMenuItem = async () => {
+    await page.locator('.tb-start').click();
+    const tile = page.locator('.start-app[data-app="powershell"]');
+    await expect(tile).toBeVisible({ timeout: 30_000 });
+    await tile.click({ button: 'right' });
+    const item = page.locator('.menu.ctx .menu-item', { hasText: /Run as administrator|以管理员身份运行/ });
+    await expect(item).toBeVisible({ timeout: 30_000 });
+    return item;
+  };
+  // Cancel at the UAC prompt: nothing launches.
+  await (await openStartMenuItem()).click();
+  const no = page.getByRole('button', { name: /^(No|否)$/ });
+  await expect(no).toBeVisible({ timeout: 30_000 });
+  await no.click();
+  await expect(page.locator('.uac-dlg')).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('.term-page:visible')).toHaveCount(0);
+  // Approve: an elevated PowerShell opens (Administrators enabled).
+  await (await openStartMenuItem()).click();
+  const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(yes).toBeVisible({ timeout: 30_000 });
+  await yes.click();
+  await expect(term(page)).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  const out = await run(page, 'whoami /groups | Select-String Administrators');
+  expect(out).toContain('S-1-5-32-544');
+  expect(out).not.toContain('deny only');
+});
