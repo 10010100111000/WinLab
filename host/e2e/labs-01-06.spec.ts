@@ -2822,3 +2822,210 @@ test('Lab 21 LSA and LSASS', async ({ page }) => {
   expect(out).toContain('False');
   await check(page, 'complete');
 });
+
+/* Lab 22 expected values per Microsoft logon-type behaviour: console /
+ * ordinary runas = Interactive (2); SMB share access = Network (3)
+ * with no desktop and an SMB SessionId distinct from the LSA
+ * TargetLogonId; Password scheduled task = Batch (4); dedicated
+ * service account = Service (5); runas /netonly = NewCredentials (9),
+ * local SID stays the caller and the outbound credential is only
+ * verified at network access; RDP = RemoteInteractive (10), bob
+ * without Remote Desktop Users is refused 0xC000015B, disconnect is
+ * not logoff and reconnect reuses the session; deny logon rights beat
+ * allow rights; 4625 keeps TargetLogonId 0x0. SMB/RDP here are the
+ * labelled WinLab loopback chain on WS01. [4624 / 4625 / runas /
+ * TASK_LOGON_TYPE] */
+test('Lab 22 logon types', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-logon-types');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const runasWindow = async (args: string, password: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas ${args} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill(password);
+    await psWin.locator('.term-kbd').press('Enter');
+    const win = termWindow(page, title);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+
+  // Task 1: ordinary runas alice = Interactive (2)
+  const aliceWin = await runasWindow('/user:WS01\\alice', 'WinLab2026!', 'LogonAlice');
+  await typeInWin(aliceWin, 'hostname & whoami & whoami /user & whoami /logonid');
+  await expect(aliceWin).toContainText('WS01', { timeout: 30_000 });
+  await expect(aliceWin).toContainText(/ws01\\alice/i, { timeout: 30_000 });
+  await expect(aliceWin).toContainText(/S-1-5-5-\d+-\d+/, { timeout: 30_000 });
+  await check(page, 'Task 2');
+
+  // Task 2: structured 4624/4625 + one controlled failure
+  const elevWin = await elevatePs();
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\alice "cmd.exe /d /k title LogonFail"');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('wrong-password');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('1326', { timeout: 30_000 });
+  let out = await runIn(elevWin, "$start = (Get-Date).AddMinutes(-15); Get-WinEvent -FilterHashtable @{LogName='Security';Id=4624,4625;StartTime=$start} | Select-Object TimeCreated,Id,RecordId");
+  expect(out).toContain('4624');
+  expect(out).toContain('4625');
+  await check(page, 'Task 3');
+
+  // Task 3: loopback SMB = Network (3)
+  await psWin.locator('.term-kbd').fill('net use \\\\WS01\\Reports /user:WS01\\alice *');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('WinLab2026!');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('completed successfully', { timeout: 30_000 });
+  out = await runPs(page, 'Get-Content \\\\WS01\\Reports\\report.txt; Get-SmbConnection | Format-Table ServerName,ShareName,UserName,Dialect; Get-SmbSession | Format-Table SessionId,ClientComputerName,ClientUserName,NumOpens; whoami');
+  expect(out).toContain('Network (type 3)');
+  expect(out).toContain('Reports');
+  expect(out).toContain('alice');
+  expect(out).toMatch(/ws01\\labadmin/i);
+  await check(page, 'Task 4');
+
+  // Task 4: mstsc loopback = RemoteInteractive (10); bob refused
+  await runPs(page, 'mstsc');
+  const mstsc = page.locator('.win:visible').filter({ hasText: 'Remote Desktop Connection' }).last();
+  await expect(mstsc).toBeVisible({ timeout: 30_000 });
+  const mstscUser = mstsc.locator('input').nth(1);
+  const mstscPass = mstsc.getByPlaceholder('password');
+  await mstscPass.fill('WinLab2026!');
+  await mstsc.getByRole('button', { name: 'Connect', exact: true }).evaluate(el => (el as HTMLElement).click());
+  await expect(mstsc).toContainText('RemoteInteractive, type 10', { timeout: 30_000 });
+  await mstscUser.fill('WS01\\bob');
+  await mstscPass.fill('WinLab2026!');
+  await mstsc.getByRole('button', { name: 'Connect', exact: true }).evaluate(el => (el as HTMLElement).click());
+  await expect(mstsc).toContainText('0xC000015B', { timeout: 30_000 });
+  await mstscUser.fill('WS01\\alice');
+  await mstsc.getByRole('button', { name: 'Disconnect' }).evaluate(el => (el as HTMLElement).click());
+  await expect(mstsc).toContainText('not logoff', { timeout: 30_000 });
+  out = await runPs(page, 'query user');
+  expect(out).toContain('alice');
+  expect(out).toContain('rdp-tcp#');
+  expect(out).toContain('Disc');
+  await mstscPass.fill('WinLab2026!');
+  await mstsc.getByRole('button', { name: 'Connect', exact: true }).evaluate(el => (el as HTMLElement).click());
+  await expect(mstsc).toContainText('Reconnected to session', { timeout: 30_000 });
+  out = await runPs(page, 'query user');
+  expect(out).toContain('Active');
+  await check(page, 'Task 5');
+
+  // Task 5: Batch (4) task + Service (5) dedicated account
+  out = await runPs(page, "Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'BatchReport' | Select-Object -ExpandProperty Principal");
+  expect(out).toContain('batchstudent');
+  expect(out).toContain('Password');
+  await runPs(page, "Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'BatchReport'");
+  await expect.poll(async () => runPs(page, 'Get-Content C:\\WinLab-Logon\\batch.log'),
+    { timeout: 30_000 }).toContain('batchstudent');
+  out = await runPs(page, "Get-ScheduledTaskInfo -TaskPath '\\WinLab\\' -TaskName 'BatchReport'; Get-CimInstance Win32_Service -Filter \"Name='WinLabReport'\" | Select-Object Name,StartName,State,ProcessId");
+  expect(out).toContain('WS01\\svcreport');
+  out = await runIn(elevWin, "Start-Service -Name WinLabReport; Get-CimInstance Win32_Service -Filter \"Name='WinLabReport'\" | Select-Object Name,StartName,State,ProcessId");
+  expect(out).toContain('Running');
+  expect(out).toContain('WS01\\svcreport');
+  await check(page, 'Task 6');
+
+  // Task 6: deny batch right beats allow; secedit evidence; restore
+  await runPs(page, 'secpol.msc');
+  const secpol = page.locator('.win:visible').filter({ hasText: /Local Security Policy|Local Group Policy/ }).last();
+  await expect(secpol).toBeVisible({ timeout: 30_000 });
+  const openDenyBatch = async () => {
+    await secpol.locator('.win-title').first().click();
+    const existingRow = secpol.getByText('Deny log on as a batch job', { exact: true }).first();
+    for (const label of await existingRow.isVisible().catch(() => false)
+      ? [] : ['Windows Settings', 'Security Settings', 'Local Policies', 'User Rights Assignment']) {
+      const node = secpol.locator('.tv-row').filter({ hasText: label }).first();
+      if (await node.isVisible().catch(() => false)) await node.dblclick();
+    }
+    const row = secpol.getByText('Deny log on as a batch job', { exact: true }).first();
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    await row.dblclick();
+    const dlg = page.locator('.win:visible, .dlg-shade:visible')
+      .filter({ hasText: 'Deny log on as a batch job Properties' }).last();
+    await expect(dlg).toBeVisible({ timeout: 30_000 });
+    return dlg;
+  };
+  let dlg = await openDenyBatch();
+  await dlg.getByRole('button', { name: /Add User or Group/ }).click();
+  const picker = page.locator('.dlg-shade:visible').filter({ hasText: 'Select Users' }).last();
+  await expect(picker).toBeVisible({ timeout: 30_000 });
+  await picker.locator('.op-box').click();
+  await page.keyboard.type('batchstudent');
+  await picker.getByRole('button', { name: 'Check Names' }).click();
+  await picker.getByRole('button', { name: 'OK' }).click();
+  await expect(dlg).toContainText('batchstudent', { timeout: 30_000 });
+  await dlg.getByRole('button', { name: 'OK' }).click();
+  await runPs(page, "Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'BatchReport'");
+  await expect.poll(async () => runPs(page,
+    "Get-ScheduledTaskInfo -TaskPath '\\WinLab\\' -TaskName 'BatchReport' | Select-Object LastTaskResult"),
+    { timeout: 30_000 }).toContain('2147943785');
+  out = await runIn(elevWin, "New-Item -ItemType Directory -Path C:\\WinLab -Force; secedit /export /cfg C:\\WinLab\\rights.inf /areas USER_RIGHTS; Select-String -Path C:\\WinLab\\rights.inf -Pattern 'SeBatchLogonRight','SeDenyBatchLogonRight'");
+  expect(out).toContain('SeDenyBatchLogonRight');
+  dlg = await openDenyBatch();
+  await dlg.getByText(/batchstudent/).first().click();
+  await dlg.getByRole('button', { name: 'Remove' }).click();
+  await dlg.getByRole('button', { name: 'OK' }).click();
+  await runPs(page, "Start-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'BatchReport'");
+  await expect.poll(async () => runPs(page,
+    "Get-ScheduledTaskInfo -TaskPath '\\WinLab\\' -TaskName 'BatchReport' | Select-Object LastTaskResult"),
+    { timeout: 30_000 }).toMatch(/LastTaskResult\s+-+\s+0/);
+  await check(page, 'Task 7');
+
+  // Task 7: /netonly = NewCredentials (9); wrong password fails at access
+  const netonlyWin = await runasWindow('/netonly /user:WS01\\alice', 'WinLab2026!', 'LogonNetonly');
+  await typeInWin(netonlyWin, 'whoami /user & whoami /logonid & type \\\\WS01\\Reports\\report.txt');
+  await expect(netonlyWin).toContainText(/ws01\\labadmin/i, { timeout: 30_000 });
+  await expect(netonlyWin).toContainText('Network (type 3)', { timeout: 30_000 });
+  const netonlyBad = await runasWindow('/netonly /user:WS01\\alice', 'wrong-password', 'LogonNetonlyBad');
+  await typeInWin(netonlyBad, 'whoami & type \\\\WS01\\Reports\\report.txt');
+  await expect(netonlyBad).toContainText(/ws01\\labadmin/i, { timeout: 30_000 });
+  await expect(netonlyBad).toContainText('Access is denied', { timeout: 30_000 });
+  await check(page, 'Task 8');
+
+  // Task 8: concept types in the inspector, nothing fabricated
+  await runPs(page, 'logon-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Logon Inspector' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('NetworkCleartext');
+  await expect(inspector).toContainText('concept-only');
+  await expect(inspector).toContainText('Type=10 (RemoteInteractive)');
+  await check(page, 'Task 9');
+
+  // Task 9: investigate (state already accumulated)
+  out = await runPs(page, 'query user; whoami');
+  expect(out).toContain('alice');
+  expect(out).toMatch(/ws01\\labadmin/i);
+  await check(page, 'Task 10');
+
+  // Task 10: restore environment, keep audit history
+  await mstscUser.fill('WS01\\alice');
+  await mstsc.getByRole('button', { name: 'Log off' }).evaluate(el => (el as HTMLElement).click());
+  await expect(mstsc).toContainText('Logged off', { timeout: 30_000 });
+  out = await runPs(page, 'net use \\\\WS01\\Reports /delete; query user');
+  expect(out).toContain('deleted successfully');
+  expect(out).not.toContain('rdp-tcp#');
+  out = await runIn(elevWin, 'Stop-Service -Name WinLabReport; Remove-Item C:\\WinLab\\rights.inf; Test-Path C:\\WinLab\\rights.inf');
+  expect(out).toContain('False');
+  await check(page, 'complete');
+});

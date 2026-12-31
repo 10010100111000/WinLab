@@ -226,13 +226,20 @@
     CachedUnlock: 13
   });
   const LOGON_TYPE_POLICIES = Object.freeze({
-    Interactive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
-    CachedInteractive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
-    Unlock: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
-    CachedUnlock: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight' },
-    Network: { allow: 'SeNetworkLogonRight', deny: 'SeDenyNetworkLogonRight' },
-    NetworkCleartext: { allow: 'SeNetworkLogonRight', deny: 'SeDenyNetworkLogonRight' },
-    Batch: { allow: 'SeBatchLogonRight', deny: 'SeDenyBatchLogonRight' },
+    Interactive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-545'] },
+    CachedInteractive: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-545'] },
+    Unlock: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-545'] },
+    CachedUnlock: { allow: 'SeInteractiveLogonRight', deny: 'SeDenyInteractiveLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-545'] },
+    Network: { allow: 'SeNetworkLogonRight', deny: 'SeDenyNetworkLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-545', 'S-1-1-0'] },
+    NetworkCleartext: { allow: 'SeNetworkLogonRight', deny: 'SeDenyNetworkLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551', 'S-1-5-32-545', 'S-1-1-0'] },
+    Batch: { allow: 'SeBatchLogonRight', deny: 'SeDenyBatchLogonRight',
+      defaultAllowedGroups: [BUILTIN_ADMINISTRATORS_SID, 'S-1-5-32-551'] },
     Service: { allow: 'SeServiceLogonRight', deny: 'SeDenyServiceLogonRight',
       defaultAllowedGroups: ['S-1-5-18', 'S-1-5-19', 'S-1-5-20', 'S-1-5-80-0'] },
     RemoteInteractive: {
@@ -1354,6 +1361,634 @@
   }
 
 
+  /* ---------------- Lab 22 (windows-logon-types) ----------------
+   * One logon-session state machine for every type this lesson can
+   * really create on WS01: Interactive(2), Network(3, loopback SMB),
+   * Batch(4, Password scheduled task), Service(5, dedicated-account
+   * service), NewCredentials(9, runas /netonly) and
+   * RemoteInteractive(10, loopback RDP session). Types 0/7/8/11/12/13
+   * are concept rows in the inspector; no events are fabricated for
+   * them (7 is only written when a disconnected RDP session really
+   * reconnects). Every attempt goes SAM auth -> logon-right check ->
+   * token/session -> structured 4624/4625. Passwords are never put in
+   * audit, contexts or the checker snapshot; stored task/service
+   * credentials live only in this in-memory vault behind a reference. */
+  const logonTypeAudit = [];
+  const logonContexts = [];
+  const smbConnections = [];
+  const rdpSessions = [];
+  const credentialVault = new Map();
+  const smbServerIdentities = new Map(); // connection id -> server-side identity (never published)
+  let logonSeq = 0, smbSeq = 0, rdpSeq = 1;
+  const isLogonTypesLab = () => !!(WS.context && WS.context.labId === 'windows-logon-types');
+  const LOGON_TYPE_ROWS = Object.freeze([
+    [0, 'System', 'System boot / SYSTEM context', false, 'No user credential; not a user logon.'],
+    [2, 'Interactive', 'Console logon, ordinary runas', true, 'Local SAM/domain credential verified locally.'],
+    [3, 'Network', 'SMB share, remote management', false, 'Network authentication; no interactive desktop.'],
+    [4, 'Batch', 'Scheduled task with stored password', false, 'Stored credential used by Task Scheduler.'],
+    [5, 'Service', 'SCM starts a service as its account', false, 'Service logon account credential held by LSA/SCM.'],
+    [7, 'Unlock', 'Workstation unlock / session reconnect', true, 'Reuses the existing logon session.'],
+    [8, 'NetworkCleartext', 'IIS Basic / CredSSP cleartext package', false, 'Package received unhashed credential; transport may still be TLS.'],
+    [9, 'NewCredentials', 'runas /netonly', true, 'Local token cloned; outbound credential differs, unverified at creation.'],
+    [10, 'RemoteInteractive', 'Remote Desktop / Terminal Services', true, 'Remote interactive desktop session.'],
+    [11, 'CachedInteractive', 'Domain logon with cached verifier', true, 'Domain member only; not workgroup SAM logon.'],
+    [12, 'CachedRemoteInteractive', 'Cached remote interactive', true, 'Concept only in this lab.'],
+    [13, 'CachedUnlock', 'Cached unlock', true, 'Concept only in this lab.']
+  ]);
+  function recordLogonType(action, detail, ok, identity, extra = {}) {
+    if (!isLogonTypesLab()) return;
+    logonTypeAudit.push({ action, detail: detail || null, ok: !!ok,
+      at: new Date().toISOString(), ...tokenFacts(identity || WS.session), ...extra });
+    if (logonTypeAudit.length > 800) logonTypeAudit.splice(0, logonTypeAudit.length - 800);
+    publishLogonTypesLab();
+  }
+  function ensureLogonTypesLab() {
+    if (!isLogonTypesLab()) return false;
+    try {
+      if (WS.evt && WS.evt.auditSubcategoryMode && WS.evt.auditSubcategoryMode('Logon') === 0)
+        WS.evt.setAuditSubcategory('Logon', 3);
+      const users = WS.sam && WS.sam.users ? WS.sam.users() : [];
+      const byName = n => users.find(u => u.name.toLowerCase() === n);
+      const batch = byName('batchstudent'), svc = byName('svcreport'), alice = byName('alice');
+      if (!batch || !svc || !alice) return false;
+      const sec = WS.store.machineDomain('security');
+      if (!sec.logonTypesSeeded) {
+        sec.userRights = { ...(sec.userRights || {}) };
+        const seedRight = (name, sid) => {
+          const cur = Array.isArray(sec.userRights[name]) ? sec.userRights[name].slice()
+            : (DEFAULT_LOGON_RIGHT_ASSIGNMENTS[name] || []).slice();
+          if (!cur.some(x => String(x).replace(/^\*/, '').toLowerCase() === sid.toLowerCase()))
+            cur.push('*' + sid);
+          sec.userRights[name] = cur;
+        };
+        seedRight('SeBatchLogonRight', batch.sid);
+        seedRight('SeServiceLogonRight', svc.sid);
+        sec.logonTypesSeeded = true;
+        WS.store.changed('security');
+      }
+      if (!credentialVault.has('task:BatchReport'))
+        credentialVault.set('task:BatchReport', { username: 'batchstudent', password: 'WinLab2026!' });
+      if (!credentialVault.has('service:WinLabReport'))
+        credentialVault.set('service:WinLabReport', { username: 'svcreport', password: 'WinLab2026!' });
+      // Fixture share + report. Share ACL and NTFS DACL both grant
+      // alice Read; Administrators keep Full for management.
+      const system = { loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM',
+        principalSid: 'S-1-5-18', accountAuthority: 'wellknown',
+        tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+        uac: { currentToken: { tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+          denyOnlySids: [], integrityLevel: 'System', isElevated: true } } };
+      const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
+      WS.fs.withIdentity(system, () => {
+        WS.fs.mkdir('C:\\WinLab-Logon', null, { existOk: true });
+        WS.fs.mkdir('C:\\WinLab-Logon\\Reports', null, { existOk: true });
+        if (!WS.fs.exists('C:\\WinLab-Logon\\Reports\\report.txt'))
+          WS.fs.writeFile('C:\\WinLab-Logon\\Reports\\report.txt',
+            'WinLab Lab 22 report\r\nRead through the Reports share to observe a Network (type 3) logon.\r\n');
+        if (!WS.fs.exists('C:\\WinLab-Logon\\batch.log'))
+          WS.fs.writeFile('C:\\WinLab-Logon\\batch.log', '');
+        const aces = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F'), ace(alice.sid, 'R')];
+        WS.fs.setSecurity('C:\\WinLab-Logon\\Reports', null,
+          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces });
+        WS.fs.setSecurity('C:\\WinLab-Logon\\Reports\\report.txt', null,
+          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces });
+        const batchAces = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F'),
+          ace(batch.sid, 'M'), ace(svc.sid, 'RX'), ace('S-1-5-32-545', 'R')];
+        WS.fs.setSecurity('C:\\WinLab-Logon', null,
+          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces: batchAces });
+        WS.fs.setSecurity('C:\\WinLab-Logon\\batch.log', null,
+          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces: batchAces });
+      });
+      if (WS.smb && !WS.smb.get('Reports')) {
+        WS.smb.newShare({ name: 'Reports', path: 'C:\\WinLab-Logon\\Reports',
+          description: 'WinLab Lab 22 read-only reports',
+          access: [{ account: 'WS01\\alice', right: 'Read', type: 'Allow' },
+            { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }] });
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+  function logonEventData(opts) {
+    const caller = tokenFacts(opts.caller || WS.session);
+    const typeName = opts.typeName;
+    return {
+      SubjectUserSid: caller.principalSid || 'S-1-5-18',
+      SubjectUserName: caller.principalName || 'SYSTEM',
+      SubjectDomainName: WS.sys.name,
+      SubjectLogonId: lsaLogonIdText(caller.authenticationId),
+      TargetUserSid: opts.success ? (opts.targetSid || 'S-1-0-0') : 'S-1-0-0',
+      TargetUserName: opts.targetName || '-',
+      TargetDomainName: WS.sys.name,
+      TargetLogonId: opts.success ? lsaLogonIdText(opts.authenticationId) : '0x0',
+      LogonType: String(LOGON_TYPES[typeName]),
+      LogonProcessName: opts.logonProcess || typeName,
+      AuthenticationPackageName: opts.packageName || 'Negotiate',
+      WorkstationName: opts.workstation || WS.sys.name,
+      LogonGuid: '{00000000-0000-0000-0000-000000000000}',
+      TransmittedServices: '-',
+      LmPackageName: '-',
+      KeyLength: '0',
+      ProcessId: '0x0',
+      ProcessName: opts.processName || '-',
+      IpAddress: opts.ipAddress || '-',
+      IpPort: opts.ipPort || '-',
+      ImpersonationLevel: opts.impersonationLevel || '%%1833',
+      RestrictedAdminMode: '-',
+      TargetOutboundUserName: opts.outboundUserName || '-',
+      TargetOutboundDomainName: opts.outboundUserName ? WS.sys.name : '-',
+      VirtualAccount: '%%1843',
+      TargetLinkedLogonId: '0x0',
+      ElevatedToken: opts.elevated ? '%%1842' : '%%1843',
+      Status: opts.status || (opts.success ? '0x0' : '0xC000006D'),
+      SubStatus: opts.subStatus || '0x0',
+      FailureReason: opts.success ? '-' : (opts.failureReason || 'Unknown user name or bad password.')
+    };
+  }
+  function writeLogonEvent(opts) {
+    const data = logonEventData(opts);
+    const fields = [
+      ['Subject', [['Security ID', data.SubjectUserSid], ['Account Name', data.SubjectUserName],
+        ['Account Domain', data.SubjectDomainName], ['Logon ID', data.SubjectLogonId]]],
+      ['Logon Information', [['Logon Type', data.LogonType + ' (' + opts.typeName + ')'],
+        ['Restricted Admin Mode', '-'], ['Virtual Account', 'No'], ['Elevated Token', opts.elevated ? 'Yes' : 'No']]],
+      [opts.success ? 'New Logon' : 'Account For Which Logon Failed', [
+        ['Security ID', data.TargetUserSid], ['Account Name', data.TargetUserName],
+        ['Account Domain', data.TargetDomainName], ['Logon ID', data.TargetLogonId],
+        ['Linked Logon ID', '0x0'], ['Network Account Name', data.TargetOutboundUserName],
+        ['Network Account Domain', data.TargetOutboundDomainName]]],
+      ['Process Information', [['Process ID', data.ProcessId], ['Process Name', data.ProcessName]]],
+      ['Network Information', [['Workstation Name', data.WorkstationName],
+        ['Source Network Address', data.IpAddress], ['Source Port', data.IpPort]]],
+      ['Detailed Authentication Information', [
+        ['Logon Process', data.LogonProcessName],
+        ['Authentication Package', data.AuthenticationPackageName],
+        ['Transited Services', '-'], ['Package Name (NTLM only)', '-'], ['Key Length', '0']]]
+    ];
+    if (!opts.success) fields.push(['Failure Information', [
+      ['Failure Reason', data.FailureReason], ['Status', data.Status], ['Sub Status', data.SubStatus]]]);
+    return WS.evt && WS.evt.audit ? WS.evt.audit(opts.success ? 4624 : 4625, 'Logon',
+      opts.success ? 'An account was successfully logged on.' : 'An account failed to log on.',
+      fields, opts.success ? 'success' : 'failure', data) : null;
+  }
+  function adjustTokenForLogonType(identity, typeName, sessionId) {
+    const interactiveLike = ['Interactive', 'Unlock', 'NewCredentials',
+      'CachedInteractive', 'CachedUnlock'].includes(typeName);
+    for (const token of [identity.uac && identity.uac.currentToken,
+      identity.uac && identity.uac.linkedToken]) {
+      if (!token) continue;
+      token.tokenSids = token.tokenSids.filter(sid =>
+        interactiveLike || !['S-1-5-4', 'S-1-2-1'].includes(sid));
+      for (const sid of (LOGON_GROUP_SIDS[typeName] || []))
+        if (!token.tokenSids.includes(sid)) token.tokenSids.push(sid);
+      token.sessionId = sessionId;
+      token.privileges = resolveTokenPrivileges(token.tokenSids, token.denyOnlySids);
+    }
+    identity.tokenSids = identity.uac.currentToken.tokenSids.slice();
+  }
+  async function logonTypeLogon(opts = {}) {
+    ensureLogonTypesLab();
+    const typeName = logonTypeName(opts.typeName || opts.logonType || 'Interactive');
+    const username = String(opts.username || '').replace(/^.*\\/, '').trim();
+    const caller = opts.caller || WS.session;
+    if (!typeName || !username)
+      return { ok: false, code: 'InvalidLogonType', error: 'A user name and logon type are required.' };
+    let response;
+    try {
+      response = await WS.runtime.requestEngine({ engine: 'auth',
+        operation: 'interactive.logon',
+        arguments: { username: '.\\' + username, password: opts.password || '' } });
+    } catch (e) { response = { ok: false, error: { code: e.code, message: e.message } }; }
+    if (!response.ok) {
+      const code = response.error && response.error.code || 'INVALID_CREDENTIALS';
+      const subStatus = code === 'ACCOUNT_DISABLED' ? '0xC0000072'
+        : code === 'ACCOUNT_LOCKED' ? '0xC0000234' : '0xC000006A';
+      const ev = writeLogonEvent({ success: false, typeName, targetName: username, caller,
+        packageName: opts.packageName, logonProcess: opts.logonProcess,
+        processName: opts.processName, ipAddress: opts.ipAddress, workstation: opts.workstation,
+        status: '0xC000006D', subStatus,
+        failureReason: code === 'ACCOUNT_DISABLED' ? 'Account disabled.' : 'Unknown user name or bad password.' });
+      recordLogonType('logon', typeName, false, caller,
+        { code, targetName: username, logonType: LOGON_TYPES[typeName], logonTypeName: typeName,
+          tokenIssued: false, eventRecord: ev ? ev.record : null, related: opts.related || null });
+      return { ok: false, code, error: response.error && response.error.message || 'Logon failed.' };
+    }
+    const principal = response.result.principal;
+    const identity = { loggedIn: true, principalSid: principal.sid,
+      principalName: principal.username || principal.name,
+      tokenSids: principal.tokenSids, accountAuthority: 'local',
+      user: principal.username || principal.name, domain: null,
+      logonType: LOGON_TYPES[typeName], logonTypeName: typeName,
+      sessionId: opts.sessionId != null ? opts.sessionId : (typeName === 'RemoteInteractive' ? null : 1) };
+    const authz = WS.sec.authorizeLogonType(identity, typeName);
+    if (!authz.ok) {
+      const ev = writeLogonEvent({ success: false, typeName, targetName: identity.principalName,
+        caller, packageName: opts.packageName, logonProcess: opts.logonProcess,
+        processName: opts.processName, ipAddress: opts.ipAddress, workstation: opts.workstation,
+        status: '0xC000015B', subStatus: '0x0',
+        failureReason: 'The requested logon type is not granted.' });
+      recordLogonType('logon', typeName, false, caller,
+        { code: authz.code, userRight: authz.userRight, targetName: identity.principalName,
+          targetSid: identity.principalSid, logonType: LOGON_TYPES[typeName], logonTypeName: typeName,
+          tokenIssued: false, eventRecord: ev ? ev.record : null, related: opts.related || null });
+      return { ok: false, code: authz.code, userRight: authz.userRight,
+        error: 'The requested logon type is not granted.' };
+    }
+    identity.tokenSids = authz.tokenSids;
+    identity.authenticationId = createLogonSessionId();
+    if (identity.sessionId == null) identity.sessionId = ++rdpSeq;
+    identity.uac = createUacTokenPair(identity);
+    adjustTokenForLogonType(identity, typeName, identity.sessionId);
+    const facts = tokenFacts(identity);
+    const context = { id: 'logon-' + (++logonSeq), state: 'Active',
+      machine: WS.sys.name, userName: identity.principalName, userSid: identity.principalSid,
+      logonType: LOGON_TYPES[typeName], logonTypeName: typeName,
+      authenticationId: identity.authenticationId, logonSid: facts.logonSid,
+      targetLogonId: lsaLogonIdText(identity.authenticationId),
+      authenticationPackage: opts.packageName || 'Negotiate',
+      logonProcess: opts.logonProcess || typeName, source: opts.source || typeName,
+      desktop: !!opts.desktop, sessionId: identity.sessionId,
+      tokenType: 'Primary', impersonationLevel: null,
+      tokenSids: facts.tokenSids, denyOnlySids: facts.denyOnlySids,
+      integrityLevel: facts.integrityLevel, isElevated: facts.isElevated,
+      outboundUserName: opts.outboundUserName || null,
+      related: opts.related || null, started: new Date().toISOString(), ended: null };
+    const ev = writeLogonEvent({ success: true, typeName, targetName: identity.principalName,
+      targetSid: identity.principalSid, authenticationId: identity.authenticationId, caller,
+      packageName: opts.packageName, logonProcess: opts.logonProcess,
+      processName: opts.processName, ipAddress: opts.ipAddress, workstation: opts.workstation,
+      outboundUserName: opts.outboundUserName, elevated: facts.isElevated });
+    context.eventRecord = ev ? ev.record : null;
+    logonContexts.push(context);
+    recordLogonType('logon', typeName, true, identity,
+      { targetName: identity.principalName, targetSid: identity.principalSid,
+        logonType: LOGON_TYPES[typeName], logonTypeName: typeName, tokenIssued: true,
+        contextId: context.id, sessionId: identity.sessionId,
+        eventRecord: context.eventRecord, related: opts.related || null,
+        callerName: tokenFacts(caller).principalName,
+        callerAuthenticationId: tokenFacts(caller).authenticationId });
+    return { ok: true, identity, context, facts };
+  }
+  function endLogonContext(context, state = 'Ended') {
+    if (!context || context.state === 'Ended') return;
+    context.state = state;
+    context.ended = new Date().toISOString();
+    publishLogonTypesLab();
+  }
+  function shareAllows(share, identity) {
+    const facts = tokenFacts(identity);
+    const sids = new Set(facts.tokenSids.map(s => s.toLowerCase()));
+    const denyOnly = new Set(facts.denyOnlySids.map(s => s.toLowerCase()));
+    const names = new Set([identity.principalName, WS.sys.name + '\\' + identity.principalName,
+      'Everyone', 'Authenticated Users'].map(s => String(s).toLowerCase()));
+    for (const g of (WS.sam && WS.sam.groups ? WS.sam.groups() : []))
+      if (sids.has(g.sid.toLowerCase()) && !denyOnly.has(g.sid.toLowerCase())) {
+        names.add(g.name.toLowerCase()); names.add(('BUILTIN\\' + g.name).toLowerCase());
+      }
+    let allowed = false;
+    for (const entry of (share.access || [])) {
+      const account = String(entry.account || '');
+      const hit = names.has(account.toLowerCase())
+        || sids.has(account.replace(/^\*/, '').toLowerCase());
+      if (!hit) continue;
+      if (/deny/i.test(entry.type)) return false;
+      if (/read|change|full/i.test(entry.right)) allowed = true;
+    }
+    return allowed;
+  }
+  async function connectSmbShare(opts = {}) {
+    ensureLogonTypesLab();
+    const caller = opts.caller || WS.session;
+    const shareName = opts.share || 'Reports';
+    const username = String(opts.username || '').replace(/^.*\\/, '');
+    const existing = smbConnections.find(c => c.state === 'Connected'
+      && c.shareName.toLowerCase() === shareName.toLowerCase()
+      && c.userName.toLowerCase() === username.toLowerCase()
+      && c.callerAuthenticationId
+      && caller.authenticationId
+      && c.callerAuthenticationId.lowPart === caller.authenticationId.lowPart);
+    if (existing) {
+      recordLogonType('smb-connect', shareName, true, caller,
+        { targetName: username, logonType: 3, logonTypeName: 'Network',
+          smbSessionId: existing.sessionId, contextId: existing.contextId, reused: true });
+      return { ok: true, connection: existing, reused: true,
+        identity: smbServerIdentities.get(existing.id) || null };
+    }
+    const share = WS.smb && WS.smb.get(shareName);
+    if (!share) return { ok: false, code: 'NetName', error: 'The network name cannot be found.' };
+    const logon = await logonTypeLogon({ username, password: opts.password,
+      typeName: 'Network', caller, packageName: 'NTLM', logonProcess: 'NtLmSsp',
+      processName: 'C:\\Windows\\System32\\svchost.exe', ipAddress: '127.0.0.1',
+      workstation: WS.sys.name, sessionId: 0, desktop: false,
+      source: 'SMB loopback \\\\' + WS.sys.name + '\\' + share.name,
+      related: { share: share.name } });
+    if (!logon.ok) {
+      recordLogonType('smb-connect', shareName, false, caller,
+        { code: logon.code, targetName: username, logonType: 3, logonTypeName: 'Network' });
+      return logon;
+    }
+    if (!shareAllows(share, logon.identity)) {
+      endLogonContext(logon.context);
+      recordLogonType('smb-connect', shareName, false, logon.identity,
+        { code: 'AccessDenied', targetName: username, logonType: 3, logonTypeName: 'Network' });
+      return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
+    }
+    let report = null;
+    try {
+      report = await WS.fs.withIdentity(logon.identity,
+        () => WS.fs.readFile(share.path.replace(/\\$/, '') + '\\report.txt'));
+    } catch (e) {
+      endLogonContext(logon.context);
+      recordLogonType('smb-connect', shareName, false, logon.identity,
+        { code: 'AccessDenied', targetName: username, logonType: 3, logonTypeName: 'Network' });
+      return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
+    }
+    const connection = { id: 'smb-' + (++smbSeq), state: 'Connected',
+      serverName: WS.sys.name, shareName: share.name,
+      userName: WS.sys.name + '\\' + logon.identity.principalName,
+      dialect: '3.1.1', sessionId: '0x' + (0x1000 + smbSeq).toString(16),
+      clientComputerName: WS.sys.name, clientUserName: logon.identity.principalName,
+      numOpens: 1, contextId: logon.context.id,
+      targetLogonId: logon.context.targetLogonId,
+      authenticationId: logon.identity.authenticationId,
+      callerAuthenticationId: caller.authenticationId || null,
+      reportRead: typeof report === 'string' && report.length > 0,
+      connected: new Date().toISOString() };
+    smbConnections.push(connection);
+    smbServerIdentities.set(connection.id, logon.identity);
+    logon.context.related = { ...(logon.context.related || {}), smbSessionId: connection.sessionId };
+    recordLogonType('smb-connect', shareName, true, logon.identity,
+      { targetName: logon.identity.principalName, logonType: 3, logonTypeName: 'Network',
+        smbSessionId: connection.sessionId, contextId: logon.context.id,
+        reportRead: connection.reportRead });
+    return { ok: true, connection, identity: logon.identity, context: logon.context };
+  }
+  function closeSmbShare(opts = {}) {
+    const shareName = String(opts.share || 'Reports').toLowerCase();
+    let closed = 0;
+    for (const c of smbConnections) {
+      if (c.state !== 'Connected' || c.shareName.toLowerCase() !== shareName) continue;
+      c.state = 'Closed'; c.numOpens = 0; closed++;
+      smbServerIdentities.delete(c.id);
+      endLogonContext(logonContexts.find(x => x.id === c.contextId));
+    }
+    recordLogonType('smb-close', opts.share || 'Reports', closed > 0, opts.caller || WS.session,
+      { closed });
+    return { ok: closed > 0, closed };
+  }
+  async function accessSmbFromIdentity(identity, unc) {
+    const parts = WS.netuse && WS.netuse.uncParts ? WS.netuse.uncParts(unc) : null;
+    if (!parts || !WS.netuse.isLocalServer(parts.server))
+      return { ok: false, code: 'NetPath', error: 'The network path was not found.' };
+    const outbound = identity && identity.outboundCredential;
+    if (outbound) {
+      const r = await connectSmbShare({ caller: identity, share: parts.share,
+        username: outbound.username, password: outbound.password });
+      if (!r.ok) return r;
+      recordLogonType('netonly-share-access', parts.share, true, identity,
+        { targetName: outbound.username, logonType: 3, logonTypeName: 'Network',
+          smbSessionId: r.connection.sessionId });
+      return r;
+    }
+    const existing = smbConnections.find(c => c.state === 'Connected'
+      && c.shareName.toLowerCase() === parts.share.toLowerCase());
+    return existing ? { ok: true, connection: existing, reused: true,
+        identity: smbServerIdentities.get(existing.id) || null }
+      : { ok: false, code: 'NotConnected', error: 'The network connection could not be found.' };
+  }
+  async function connectRdp(opts = {}) {
+    ensureLogonTypesLab();
+    const caller = opts.caller || WS.session;
+    const username = String(opts.username || '').replace(/^.*\\/, '');
+    const disconnected = rdpSessions.find(s => s.state === 'Disconnected'
+      && s.userName.toLowerCase() === username.toLowerCase());
+    if (disconnected) {
+      // Reconnect authenticates again but reuses the logon session;
+      // the event is Unlock (7) against the same TargetLogonId.
+      let response;
+      try {
+        response = await WS.runtime.requestEngine({ engine: 'auth',
+          operation: 'interactive.logon',
+          arguments: { username: '.\\' + username, password: opts.password || '' } });
+      } catch (e) { response = { ok: false, error: { code: e.code, message: e.message } }; }
+      if (!response.ok) {
+        writeLogonEvent({ success: false, typeName: 'Unlock', targetName: username, caller,
+          packageName: 'Negotiate', logonProcess: 'User32',
+          processName: 'C:\\Windows\\System32\\winlogon.exe', ipAddress: '127.0.0.1',
+          status: '0xC000006D', subStatus: '0xC000006A' });
+        recordLogonType('rdp-reconnect', username, false, caller,
+          { code: 'INVALID_CREDENTIALS', targetName: username, logonType: 7, logonTypeName: 'Unlock' });
+        return { ok: false, code: 'INVALID_CREDENTIALS', error: 'The user name or password is incorrect.' };
+      }
+      disconnected.state = 'Active';
+      const ctx = logonContexts.find(x => x.id === disconnected.contextId);
+      if (ctx) ctx.state = 'Active';
+      const ev = writeLogonEvent({ success: true, typeName: 'Unlock',
+        targetName: disconnected.userName, targetSid: disconnected.userSid,
+        authenticationId: disconnected.authenticationId, caller,
+        packageName: 'Negotiate', logonProcess: 'User32',
+        processName: 'C:\\Windows\\System32\\winlogon.exe', ipAddress: '127.0.0.1' });
+      recordLogonType('rdp-reconnect', username, true, caller,
+        { targetName: disconnected.userName, logonType: 7, logonTypeName: 'Unlock',
+          sessionId: disconnected.sessionId, contextId: disconnected.contextId,
+          eventRecord: ev ? ev.record : null });
+      return { ok: true, session: disconnected, reconnected: true };
+    }
+    const logon = await logonTypeLogon({ username, password: opts.password,
+      typeName: 'RemoteInteractive', caller, packageName: 'Negotiate',
+      logonProcess: 'User32', processName: 'C:\\Windows\\System32\\winlogon.exe',
+      ipAddress: '127.0.0.1', workstation: WS.sys.name, desktop: true,
+      source: 'Remote Desktop loopback to ' + WS.sys.name,
+      related: { computer: opts.computer || WS.sys.name } });
+    if (!logon.ok) {
+      recordLogonType('rdp-connect', username, false, caller,
+        { code: logon.code, targetName: username, logonType: 10, logonTypeName: 'RemoteInteractive' });
+      return logon;
+    }
+    const session = { id: 'rdp-' + logon.context.sessionId, state: 'Active',
+      userName: logon.identity.principalName, userSid: logon.identity.principalSid,
+      sessionName: 'rdp-tcp#' + logon.context.sessionId, sessionId: logon.context.sessionId,
+      contextId: logon.context.id, authenticationId: logon.identity.authenticationId,
+      targetLogonId: logon.context.targetLogonId,
+      logonTime: new Date().toISOString() };
+    rdpSessions.push(session);
+    recordLogonType('rdp-connect', username, true, logon.identity,
+      { targetName: session.userName, logonType: 10, logonTypeName: 'RemoteInteractive',
+        sessionId: session.sessionId, contextId: session.contextId });
+    return { ok: true, session, identity: logon.identity, context: logon.context };
+  }
+  function disconnectRdp(opts = {}) {
+    const s = rdpSessions.find(x => x.state === 'Active'
+      && (!opts.username || x.userName.toLowerCase() === String(opts.username).toLowerCase()));
+    if (!s) return { ok: false, code: 'NotFound' };
+    s.state = 'Disconnected';
+    const ctx = logonContexts.find(x => x.id === s.contextId);
+    if (ctx) ctx.state = 'Disconnected';
+    recordLogonType('rdp-disconnect', s.userName, true, opts.caller || WS.session,
+      { targetName: s.userName, sessionId: s.sessionId, contextId: s.contextId });
+    return { ok: true, session: s };
+  }
+  function logoffRdp(opts = {}) {
+    const s = rdpSessions.find(x => x.state !== 'LoggedOff'
+      && (!opts.username || x.userName.toLowerCase() === String(opts.username).toLowerCase()));
+    if (!s) return { ok: false, code: 'NotFound' };
+    s.state = 'LoggedOff';
+    endLogonContext(logonContexts.find(x => x.id === s.contextId));
+    recordLogonType('rdp-logoff', s.userName, true, opts.caller || WS.session,
+      { targetName: s.userName, sessionId: s.sessionId, contextId: s.contextId });
+    return { ok: true, session: s };
+  }
+  function newCredentialsLogon(opts = {}) {
+    ensureLogonTypesLab();
+    const caller = opts.caller || WS.session;
+    const outboundUser = String(opts.username || '').replace(/^.*\\/, '');
+    // Clone the caller's local token; the outbound credential is NOT
+    // verified here and never enters audit/snapshot.
+    const identity = JSON.parse(JSON.stringify(caller));
+    identity.authenticationId = createLogonSessionId();
+    identity.logonType = 9; identity.logonTypeName = 'NewCredentials';
+    identity.outboundCredential = { username: outboundUser, password: opts.password || '' };
+    identity.outboundUserName = outboundUser;
+    if (identity.uac) {
+      identity.uac = createUacTokenPair({ ...identity, tokenSids: caller.tokenSids });
+      adjustTokenForLogonType(identity, 'NewCredentials', identity.sessionId || 1);
+    }
+    const facts = tokenFacts(identity);
+    const context = { id: 'logon-' + (++logonSeq), state: 'Active', machine: WS.sys.name,
+      userName: identity.principalName, userSid: identity.principalSid,
+      logonType: 9, logonTypeName: 'NewCredentials',
+      authenticationId: identity.authenticationId, logonSid: facts.logonSid,
+      targetLogonId: lsaLogonIdText(identity.authenticationId),
+      authenticationPackage: 'Negotiate', logonProcess: 'seclogon',
+      source: 'runas /netonly', desktop: true, sessionId: identity.sessionId || 1,
+      tokenType: 'Primary', impersonationLevel: null, tokenSids: facts.tokenSids,
+      denyOnlySids: facts.denyOnlySids, integrityLevel: facts.integrityLevel,
+      isElevated: facts.isElevated, outboundUserName: outboundUser,
+      related: { outboundUserName: outboundUser },
+      started: new Date().toISOString(), ended: null };
+    const ev = writeLogonEvent({ success: true, typeName: 'NewCredentials',
+      targetName: identity.principalName, targetSid: identity.principalSid,
+      authenticationId: identity.authenticationId, caller,
+      packageName: 'Negotiate', logonProcess: 'seclogon',
+      processName: 'C:\\Windows\\System32\\svchost.exe',
+      outboundUserName: outboundUser, elevated: facts.isElevated });
+    context.eventRecord = ev ? ev.record : null;
+    logonContexts.push(context);
+    recordLogonType('netonly', outboundUser, true, identity,
+      { targetName: identity.principalName, outboundUserName: outboundUser,
+        logonType: 9, logonTypeName: 'NewCredentials', contextId: context.id,
+        eventRecord: context.eventRecord });
+    return { ok: true, identity, context, facts };
+  }
+  async function batchLogon(task) {
+    ensureLogonTypesLab();
+    const ref = task && task.principal && task.principal.credentialRef;
+    const cred = ref ? credentialVault.get(ref) : null;
+    if (!cred) return { ok: false, code: 'CredentialNotFound',
+      error: 'The stored task credential is unavailable.' };
+    const logon = await logonTypeLogon({ username: cred.username, password: cred.password,
+      typeName: 'Batch', caller: WS.session, packageName: 'MSV1_0',
+      logonProcess: 'Advapi', processName: 'C:\\Windows\\System32\\svchost.exe',
+      sessionId: 0, desktop: false, source: 'Scheduled task ' + (task.path || '') + task.name,
+      related: { task: (task.path || '') + task.name } });
+    recordLogonType('batch-logon', task.name, logon.ok,
+      logon.ok ? logon.identity : WS.session,
+      { code: logon.ok ? null : logon.code, targetName: cred.username,
+        logonType: 4, logonTypeName: 'Batch',
+        contextId: logon.ok ? logon.context.id : null });
+    return logon;
+  }
+  async function serviceLogonStart(service) {
+    ensureLogonTypesLab();
+    const cred = credentialVault.get('service:' + service.name);
+    if (!cred) return { ok: true, skipped: true };
+    const logon = await logonTypeLogon({ username: cred.username, password: cred.password,
+      typeName: 'Service', caller: WS.session, packageName: 'MSV1_0',
+      logonProcess: 'Advapi', processName: 'C:\\Windows\\System32\\services.exe',
+      sessionId: 0, desktop: false, source: 'Service ' + service.name,
+      related: { service: service.name } });
+    recordLogonType('service-logon', service.name, logon.ok,
+      logon.ok ? logon.identity : WS.session,
+      { code: logon.ok ? null : logon.code, targetName: cred.username,
+        logonType: 5, logonTypeName: 'Service',
+        contextId: logon.ok ? logon.context.id : null });
+    if (!logon.ok) return { ok: false, code: 1069,
+      error: 'The service did not start due to a logon failure.' };
+    service._logonContextId = logon.context.id;
+    return { ok: true, context: logon.context, identity: logon.identity };
+  }
+  function serviceLogonStop(service) {
+    const ctx = logonContexts.find(x => x.state === 'Active'
+      && x.related && x.related.service === service.name);
+    if (ctx) endLogonContext(ctx);
+    recordLogonType('service-stop', service.name, true, WS.session,
+      { contextId: ctx ? ctx.id : null });
+    return { ok: true };
+  }
+  function logonTypesState() {
+    ensureLogonTypesLab();
+    const events = WS.evt && WS.evt.list ? WS.evt.list('Security')
+      .filter(e => e.id === 4624 || e.id === 4625)
+      .map(e => ({ record: e.record, id: e.id, time: e.time, level: e.level, data: e.data || {} })) : [];
+    let rightsInf = null, batchLog = null, report = null;
+    // Evidence files may carry admin-only DACLs (secedit ran elevated);
+    // the checker snapshot reads them as SYSTEM, like the fixture seed.
+    const system = { loggedIn: true, user: 'SYSTEM', principalName: 'SYSTEM',
+      principalSid: 'S-1-5-18', accountAuthority: 'wellknown',
+      tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+      uac: { currentToken: { tokenSids: ['S-1-5-18', 'S-1-1-0', 'S-1-5-11', 'S-1-5-6'],
+        denyOnlySids: [], integrityLevel: 'System', isElevated: true } } };
+    const readEvidence = path => {
+      let value = null;
+      try { WS.fs.withIdentity(system, () => { value = WS.fs.readFile(path); }); }
+      catch (e) { value = null; }
+      return value;
+    };
+    rightsInf = readEvidence('C:\\WinLab\\rights.inf');
+    batchLog = readEvidence('C:\\WinLab-Logon\\batch.log');
+    report = readEvidence('C:\\WinLab-Logon\\Reports\\report.txt');
+    let task = null, service = null;
+    try {
+      const t = WS.tasks && WS.tasks.get ? WS.tasks.get('\\WinLab\\', 'BatchReport') : null;
+      if (t) task = { name: t.name, path: t.path, principal: t.principal,
+        state: t.state, lastTaskResult: t.runtime && t.runtime.lastTaskResult,
+        instances: (t.runtime && t.runtime.instances || []).map(i => ({
+          state: i.state, result: i.result, principalName: i.principalName })) };
+    } catch (e) {}
+    try {
+      const s = WS.svc && WS.svc.get ? WS.svc.get('WinLabReport') : null;
+      if (s) service = { name: s.name, status: s.status, startType: s.startType, logon: s.logon };
+    } catch (e) {}
+    const share = WS.smb && WS.smb.get ? WS.smb.get('Reports') : null;
+    return {
+      audit: logonTypeAudit.slice(-800),
+      rows: LOGON_TYPE_ROWS.map(r => ({ type: r[0], name: r[1], source: r[2],
+        desktop: r[3], credentialBoundary: r[4],
+        observed: logonContexts.some(c => c.logonType === r[0]) })),
+      contexts: logonContexts.map(c => ({ ...c })),
+      smbConnections: smbConnections.map(c => ({ ...c })),
+      rdpSessions: rdpSessions.map(s => ({ ...s })),
+      desktop: { ...tokenFacts(WS.session),
+        logonType: WS.session && WS.session.logonType || 2,
+        logonTypeName: WS.session && WS.session.logonTypeName || 'Interactive' },
+      users: WS.sam && WS.sam.users ? WS.sam.users().map(u => ({
+        name: u.name, sid: u.sid, enabled: !!u.enabled })) : [],
+      groups: WS.sam && WS.sam.groups ? WS.sam.groups().map(g => ({
+        name: g.name, sid: g.sid, memberSids: g.memberSids || [] })) : [],
+      userRights: effectiveUserRights(),
+      events, rightsInf, rightsInfPresent: rightsInf != null,
+      batchLog, reportPresent: report != null,
+      share: share ? { name: share.name, path: share.path, access: share.access } : null,
+      task, service
+    };
+  }
+  function publishLogonTypesLab() {
+    try {
+      if (!isLogonTypesLab()) return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      m.setVolatile('lab.logonTypes', logonTypesState());
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  if (WS.store && WS.store.on) WS.store.on('change:fs', publishLogonTypesLab);
+
   WS.sec = {
     LOGON_TYPES, policy, checkPassword, cacheDomainLogon, verifyCachedDomainLogon, memberLogonTokenSids,
     createLogonSessionId, createUacTokenPair, requestElevation, uacPolicy, elevationAudit, tokenPrivileges: resolveTokenPrivileges,
@@ -1362,6 +1997,11 @@
     runBackupDemo, servicePrivilegeContexts, samLogonIdentity,
     PRIVILEGE_LUIDS, PRIVILEGE_DESCRIPTIONS,
     authorizeServicePrimaryToken, recordLsa, publishLsaLab, lsaState, lsaLogon, lsaLaunch, recordLsaLogonEvent, recordTokenQuery, publishTokenLab, runImpersonationDemo, adjustOwnPrivilege, tokenFacts,
+    recordLogonType, ensureLogonTypesLab, logonTypesState, publishLogonTypesLab, logonTypeLogon,
+    connectSmbShare, closeSmbShare, accessSmbFromIdentity, connectRdp, disconnectRdp, logoffRdp,
+    newCredentialsLogon, batchLogon, serviceLogonStart, serviceLogonStop, endLogonContext,
+    smbConnections: () => smbConnections.filter(c => c.state === 'Connected').map(c => ({ ...c })),
+    rdpSessions: () => rdpSessions.filter(s => s.state !== 'LoggedOff').map(s => ({ ...s })),
     createServiceImpersonationToken, authorizeImpersonatedLocalAccess,
     beginServiceThreadImpersonation, endServiceThreadImpersonation,
     currentServiceThreadToken, clearServiceThreadImpersonation, withServiceThreadImpersonation,

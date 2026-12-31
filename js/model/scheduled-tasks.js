@@ -10,8 +10,9 @@
  * History goes to Microsoft-Windows-TaskScheduler/Operational
  * (100/102 task start/finish, 200/201 action start/finish, 203 action
  * failed to start, 111 terminated) only while that log is enabled.
- * Password/S4U logon types are not implemented and registration with
- * them fails explicitly instead of faking a logon. */
+ * Password logon (Lab 22) runs through the LSA Batch (type 4) logon
+ * with a stored-credential reference; S4U is not implemented and
+ * registration with it fails explicitly instead of faking a logon. */
 (function () {
   'use strict';
   const WS = window.WS;
@@ -188,7 +189,8 @@
       });
     } catch (e) { /* checker snapshot is best-effort */ }
   }
-  function changed() { WS.store.changed('scheduledTasks'); publish(); }
+  function changed() { WS.store.changed('scheduledTasks'); publish();
+    if (WS.sec && WS.sec.publishLogonTypesLab) WS.sec.publishLogonTypesLab(); }
 
   /* ---------------- principal identity ---------------- */
   function principalIdentity(task) {
@@ -252,7 +254,7 @@
     const base = exe.replace(/^.*\\/, '').toLowerCase();
     const args = String(action.arguments || '');
     const cwd = action.workingDirectory || 'C:\\Windows\\System32';
-    const sessionId = task.principal.logonType === 'ServiceAccount' ? 0 : 1;
+    const sessionId = ['ServiceAccount', 'Password'].includes(task.principal.logonType) ? 0 : 1;
     const proc = WS.proc && WS.proc.spawn ? WS.proc.spawn({
       image: base || 'cmd.exe', path: exe, cmdLine: (exe + ' ' + args).trim(),
       identity, user: identity.principalName || identity.user, session: sessionId,
@@ -365,8 +367,31 @@
       return { ok: true, instanceId: instance.id };
     }
     event(200, task, `Task Scheduler launched action "${exe}" in instance "${instance.id}" of task "${full}".`);
-    executeAction(task, instance, identity)
-      .then(result => finishInstance(task, instance, result))
+    const launch = async () => {
+      let runIdentity = identity;
+      if (task.principal.logonType === 'Password') {
+        const logon = await WS.sec.batchLogon(task);
+        if (!logon.ok) {
+          instance.logonType = 4;
+          finishInstance(task, instance, 0x80070569, 'Failed');
+          event(101, task, `Task Scheduler failed to start "${full}" task for user "${task.principal.userId}". Additional Data: Error Value: 2147943785.`, 'Error');
+          return;
+        }
+        runIdentity = logon.identity;
+        instance.principalSid = runIdentity.principalSid;
+        instance.principalName = runIdentity.principalName;
+        instance.logonType = 4;
+        instance.authenticationId = runIdentity.authenticationId;
+        try {
+          return await executeAction(task, instance, runIdentity);
+        } finally {
+          if (WS.sec.endLogonContext) WS.sec.endLogonContext(logon.context);
+        }
+      }
+      return executeAction(task, instance, runIdentity);
+    };
+    launch()
+      .then(result => { if (result != null) finishInstance(task, instance, result); })
       .catch(() => finishInstance(task, instance, 1));
     return { ok: true, instanceId: instance.id };
   }
@@ -414,7 +439,8 @@
         userId: isSystem ? 'NT AUTHORITY\\SYSTEM' : userId,
         sid: isSystem ? SYSTEM_SID : (p.sid || (account && account.sid) || (existing && existing.principal.sid) || null),
         logonType: p.logonType || (isSystem ? 'ServiceAccount' : 'Interactive'),
-        runLevel: p.runLevel || 'Limited'
+        runLevel: p.runLevel || 'Limited',
+        credentialRef: p.credentialRef || (existing && existing.principal.credentialRef) || null
       },
       triggers: (def.triggers || (existing && existing.triggers) || []).map(t => ({
         type: t.type || 'Daily', at: t.at || null, enabled: t.enabled !== false
@@ -456,9 +482,12 @@
     }
     const task = normalizeDef(def, existing);
     if (!task.name) return fail('InvalidArgument', 'A task name is required.');
-    if (['Password', 'S4U'].includes(task.principal.logonType)) {
+    if (task.principal.logonType === 'S4U'
+      || (task.principal.logonType === 'Password' && !task.principal.credentialRef)) {
       audit('register', task, false, 'NotSupported'); publish();
-      return fail('NotSupported', `LogonType ${task.principal.logonType} is not supported in WinLab.`);
+      return fail('NotSupported', task.principal.logonType === 'S4U'
+        ? 'LogonType S4U is not supported in WinLab.'
+        : 'LogonType Password requires a stored credential.');
     }
     const id = caller();
     const ownTask = id && task.principal.sid && id.principalSid
@@ -564,6 +593,35 @@
     ensureService();
     if (ensuring) return;
     const st = state();
+    if (WS.context && WS.context.labId === 'windows-logon-types') {
+      if (st.logonTypesSeeded) return;
+      const batch = WS.sam && WS.sam.user ? WS.sam.user('batchstudent') : null;
+      if (!batch) return;
+      ensuring = true;
+      try {
+        if (WS.sec && WS.sec.ensureLogonTypesLab) WS.sec.ensureLogonTypesLab();
+        const task = normalizeDef({
+          name: 'BatchReport', path: '\\WinLab\\', author: 'WS01\\labadmin',
+          description: 'Lab 22 batch logon report (Password principal).',
+          principal: { userId: 'WS01\\batchstudent', sid: batch.sid,
+            logonType: 'Password', runLevel: 'Limited', credentialRef: 'task:BatchReport' },
+          triggers: [{ type: 'Daily', at: '06:00', enabled: true }],
+          actions: [{ execute: 'C:\\Windows\\System32\\cmd.exe',
+            arguments: '/d /c "echo %DATE% %TIME% batchstudent >> C:\\WinLab-Logon\\batch.log"',
+            workingDirectory: 'C:\\WinLab-Logon' }],
+          settings: { enabled: true, allowDemandStart: true, multipleInstances: 'IgnoreNew' }
+        });
+        task.security = defaultSecurity(batch.sid);
+        // Teaching task: the filtered desktop token may start it;
+        // the batch logon itself is still rights-checked as batchstudent.
+        task.security.aces.push({ sid: USERS_SID, type: 'allow', rights: ['Read', 'Run'] });
+        st.tasks[keyOf(task.path, task.name)] = task;
+        st.logonTypesSeeded = true;
+        changed();
+        if (WS.sec && WS.sec.publishLogonTypesLab) WS.sec.publishLogonTypesLab();
+      } catch (e) { /* retry on next access */ } finally { ensuring = false; }
+      return;
+    }
     if (!WS.context || WS.context.labId !== 'windows-scheduled-tasks' || st.seeded) return;
     const labadmin = WS.sam && WS.sam.user ? WS.sam.user('labadmin') : null;
     const alice = WS.sam && WS.sam.user ? WS.sam.user('alice') : null;

@@ -273,10 +273,18 @@ function seedPresetGroups(sam: LocalSamState, machineId: MachineId, groups: Pres
   let created = false;
   for (const preset of groups) {
     const name = validateName(preset.name);
-    if (findGroupEntry(sam, name) || findUserEntry(sam, name)) continue;
     const memberSids = (preset.members ?? [])
       .map(member => findUserEntry(sam, member)?.[1].sid)
       .filter((sid): sid is string => !!sid);
+    const existing = findGroupEntry(sam, name)?.[1];
+    if (existing) {
+      // Preset membership in a built-in group (e.g. alice in Remote
+      // Desktop Users, Lab 22) merges into the existing group.
+      for (const sid of memberSids)
+        if (!existing.members.includes(sid)) { existing.members.push(sid); created = true; }
+      continue;
+    }
+    if (findUserEntry(sam, name)) continue;
     const rid = sam.nextRid++;
     sam.groups[name.toLowerCase()] = {
       id: `sam-group-${machineId}-${rid}`, sid: `${sam.machineSid}-${rid}`,

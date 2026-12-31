@@ -88,6 +88,12 @@
       serviceType: 'share', initialStatus: 'running',
       description: 'Provides a common interface and object model to access management information about operating system, devices, applications and services.' }
   ];
+  const LOGON_TYPES_SERVICES = [
+    { name: 'WinLabReport', displayName: 'WinLab 报告服务', defaultStartupType: 'manual',
+      logonAccount: 'WS01\\svcreport', binaryPath: 'C:\\WinLab\\Service\\WinLabReport.exe',
+      serviceType: 'own', initialStatus: 'stopped',
+      description: 'WinLab Lab 22 dedicated-account service (Service logon, type 5).' }
+  ];
   let labSeededFor = null;
   let coreSeededFor = null;
   function syncRegistry(view) {
@@ -102,7 +108,9 @@
       WS.registry.setValue(key, 'DisplayName', 'REG_SZ', view.display);
       WS.registry.setValue(key, 'Description', 'REG_SZ', view.description || '');
       WS.registry.setValue(key, 'ObjectName', 'REG_SZ',
-        view.logon === 'Local System' ? 'LocalSystem' : 'NT AUTHORITY\\' + view.logon.replace(/ /g, ''));
+        view.logon === 'Local System' ? 'LocalSystem'
+          : view.logon.includes('\\') ? view.logon
+          : 'NT AUTHORITY\\' + view.logon.replace(/ /g, ''));
       if (view.dependsOn && view.dependsOn.length)
         WS.registry.setValue(key, 'DependOnService', 'REG_MULTI_SZ', view.dependsOn);
       else WS.registry.deleteValue(key, 'DependOnService');
@@ -138,6 +146,10 @@
     if (WS.context && (WS.context.labId === 'windows-services' || WS.context.labId === 'windows-security-descriptor' || WS.context.labId === 'windows-dacl') && labSeededFor !== machine) {
       labSeededFor = machine; defs.push(...LAB_SERVICES);
     }
+    if (WS.context && WS.context.labId === 'windows-logon-types' && labSeededFor !== machine) {
+      labSeededFor = machine; defs.push(...LOGON_TYPES_SERVICES);
+      if (WS.sec && WS.sec.ensureLogonTypesLab) WS.sec.ensureLogonTypesLab();
+    }
     if (!defs.length) return;
     for (const def of defs) {
       if (!manager().has(def.name)) {
@@ -168,10 +180,24 @@
   }
   async function changeKernelService(name, action, opts = {}) {
     ensureLabServices();
+    // Lab 22: a dedicated-account service start is a Service (type 5)
+    // logon; a denied logon right fails the start with 1069.
+    if (WS.context && WS.context.labId === 'windows-logon-types'
+      && action === 'start' && WS.sec && WS.sec.serviceLogonStart) {
+      const current = manager().get(name);
+      if (current && current.status !== 'running') {
+        const logon = await WS.sec.serviceLogonStart({ name });
+        if (!logon.ok) return { ok: false, code: logon.code, error: logon.error, detail: logon.error };
+      }
+    }
     try {
       const service = await manager()[action](name, { ...opts, caller: opts.system ? undefined : callerToken() });
       syncRegistry(kernelView(service)); publish();
       const status = kernelView(service).status;
+      if (WS.context && WS.context.labId === 'windows-logon-types'
+        && action === 'stop' && WS.sec && WS.sec.serviceLogonStop)
+        WS.sec.serviceLogonStop({ name: service.name });
+      if (WS.sec && WS.sec.publishLogonTypesLab) WS.sec.publishLogonTypesLab();
       WS.store.changed('services');
       for (const hook of statusHooks) hook(service.name, status);
       return { ok: true, changed: true };

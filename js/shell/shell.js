@@ -269,9 +269,25 @@
           ['Status', failureReason === 'The requested logon type is not granted.' ? '0xC000015B' : '0xC000006D'],
           ['Sub Status', '0x00000000']
         ]]);
+        const data = {
+          SubjectUserSid: 'S-1-5-18', SubjectUserName: WS.sys.name + '$',
+          SubjectDomainName: 'WORKGROUP', SubjectLogonId: '0x3e7',
+          TargetUserSid: id === 4624 ? (identity && identity.principalSid || 'S-1-0-0') : 'S-1-0-0',
+          TargetUserName: account || '-', TargetDomainName: accountDomain || WS.sys.name,
+          TargetLogonId: id === 4624 ? logonId : '0x0',
+          LogonType: String(type), LogonProcessName: authProcess,
+          AuthenticationPackageName: authPackage, WorkstationName: WS.sys.name,
+          LmPackageName: '-', KeyLength: '0', ProcessId: '0x0',
+          ProcessName: 'C:\\Windows\\System32\\winlogon.exe',
+          IpAddress: '-', IpPort: '-', TargetOutboundUserName: '-',
+          TargetOutboundDomainName: '-', ElevatedToken: '%%1843',
+          Status: failureReason === 'The requested logon type is not granted.' ? '0xC000015B'
+            : id === 4625 ? '0xC000006D' : '0x0',
+          SubStatus: '0x0', FailureReason: failureReason || '-'
+        };
         return WS.evt.audit(id, 'Logon',
           id === 4624 ? 'An account was successfully logged on.' : 'An account failed to log on.',
-          fields, id === 4625 ? 'failure' : 'success');
+          fields, id === 4625 ? 'failure' : 'success', data);
       };
       const genericFailure = () => {
         revealLogin();

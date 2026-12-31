@@ -534,7 +534,9 @@
         settings, registry: [], groups: []
       };
       if (side === 'computer') {
-        applyComputer(record);
+        // Local policy edits one setting at a time; unspecified user
+        // rights (including lab-seeded assignments) must survive.
+        applyComputer(record, true);
         applied.computer = record;
       } else if (sid) {
         ensureHostedUserRecords(applied)[sid] = record;

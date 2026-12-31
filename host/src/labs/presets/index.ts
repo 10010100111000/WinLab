@@ -19,6 +19,7 @@ import { WINDOWS_INHERITANCE_LAB } from './windows-inheritance';
 import { WINDOWS_MIC_LAB } from './windows-mic';
 import { WINDOWS_SAM_LAB } from './windows-sam';
 import { WINDOWS_LSA_LAB } from './windows-lsa';
+import { WINDOWS_LOGON_TYPES_LAB } from './windows-logon-types';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -46,7 +47,8 @@ export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_INHERITANCE_LAB,
   WINDOWS_MIC_LAB,
   WINDOWS_SAM_LAB,
-  WINDOWS_LSA_LAB
+  WINDOWS_LSA_LAB,
+  WINDOWS_LOGON_TYPES_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;
