@@ -1016,6 +1016,9 @@
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('whoami', argv.join(' ') || '(none)', identity);
     if (WS.sec && WS.sec.recordPrivilegeQuery) WS.sec.recordPrivilegeQuery('whoami', argv.join(' ') || '(none)', identity);
     if (WS.fs && WS.fs.recordMic) WS.fs.recordMic('whoami', argv.join(' ') || '(none)', true);
+    if (WS.sam && WS.sam.note) WS.sam.note('whoami', argv.join(' ') || '(none)', true,
+      { principalName: identity.principalName || identity.user || null,
+        principalSid: identity.principalSid || null });
     const writePrivilegeBlock = token => {
       if (!token || !Array.isArray(token.privileges)) {
         io.writeLine('ERROR: The current logon token privilege list is unavailable.');
@@ -1312,10 +1315,17 @@
       });
     } catch (e) { response = { ok: false, error: { message: e.message } }; }
     if (!response.ok) {
+      const disabled = response.error && response.error.code === 'ACCOUNT_DISABLED';
+      if (WS.sam && WS.sam.note) WS.sam.note('runas', name, false,
+        { code: disabled ? 'ACCOUNT_DISABLED' : 'INVALID_CREDENTIALS' });
       io.writeLine(`RUNAS ERROR: Unable to run - ${program}`);
-      io.writeLine('1326: The user name or password is incorrect.');
+      io.writeLine(disabled
+        ? '1331: This user can\'t sign in because this account is currently disabled.'
+        : '1326: The user name or password is incorrect.');
       return 1;
     }
+    if (WS.sam && WS.sam.note) WS.sam.note('runas', name, true,
+      { targetSid: response.result.principal.sid });
     const { principal } = response.result;
     const identity = {
       loggedIn: true, principalSid: principal.sid, principalName: principal.username || principal.name,
@@ -1684,6 +1694,8 @@
     }
     if (active || args[1]) return netOk(io);
     // details
+    if (WS.sam.note) WS.sam.note('net-user', u.name, true,
+      { targetSid: u.sid, targetEnabled: !!u.enabled });
     const sam = u.name;
     const groups = WS.sam.groupsOf(u.name).map(n => ({ name: n, builtin: true }));
     const local = groups.filter(g => g.builtin).map(g => '*' + g.name);
@@ -3248,7 +3260,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],

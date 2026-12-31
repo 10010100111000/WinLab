@@ -13,6 +13,50 @@
   let view = { users: [], groups: [] };
   let pending = Promise.resolve();
 
+  /* Lab 20 (windows-sam): operation audit + real SAM snapshot
+   * published as lab.sam for the checker. Entries record the caller
+   * identity/elevation and the target account's SID/enabled state at
+   * the time — never passwords or credential material. */
+  const samAudit = [];
+  const isSamLab = () => !!(WS.context && WS.context.labId === 'windows-sam');
+  function callerFacts() {
+    const id = (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session || {};
+    const token = id.uac && id.uac.currentToken;
+    const sids = ((token && token.tokenSids) || id.tokenSids || []).map(s => String(s).toUpperCase());
+    const denyOnly = ((token && token.denyOnlySids) || []).map(s => String(s).toUpperCase());
+    return {
+      principalName: id.principalName || id.user || null,
+      principalSid: id.principalSid || null,
+      isElevated: !!(token && token.isElevated)
+        || (sids.includes('S-1-5-32-544') && !denyOnly.includes('S-1-5-32-544'))
+    };
+  }
+  function publishSamLab() {
+    if (!isSamLab()) return;
+    try {
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      m.setVolatile('lab.sam', {
+        audit: samAudit.slice(-400),
+        users: view.users.map(u => ({
+          name: u.name, sid: u.sid, enabled: !!u.enabled,
+          fullName: u.fullName || '', description: u.description || '',
+          passwordLastSet: u.passwordLastSet || null,
+          lastLogon: u.lastLogon || null, hasPassword: !!u.hasPassword
+        })),
+        groups: view.groups.map(g => ({
+          name: g.name, sid: g.sid, memberSids: [...(g.memberSids || [])]
+        }))
+      });
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  function note(action, detail, ok, extra) {
+    if (!isSamLab()) return;
+    samAudit.push({ action, detail: detail || null, ok: !!ok,
+      at: new Date().toISOString(), ...callerFacts(), ...(extra || {}) });
+    if (samAudit.length > 600) samAudit.splice(0, samAudit.length - 600);
+    publishSamLab();
+  }
+
   function localName(name) {
     const value = String(name ?? '').trim();
     const index = value.indexOf('\\');
@@ -48,15 +92,33 @@
 
   function request(operation, args = {}, afterApply) {
     const task = pending.then(async () => {
+      const targetName = args.username || args.name || args.group || null;
+      const beforeUser = targetName ? lookup(view.users, targetName) : null;
       let reply;
       try {
         reply = await WS.runtime.requestEngine({ engine: 'machine', operation: 'machine.sam.' + operation, arguments: args });
       } catch (error) {
+        note('sam-' + operation, targetName, false, { code: error.code || null });
         return { ok: false, code: error.code, error: error.message };
       }
-      if (!reply.ok) return { ok: false, code: reply.error.code, error: reply.error.message };
+      if (!reply.ok) {
+        note('sam-' + operation, targetName, false, { code: reply.error.code });
+        return { ok: false, code: reply.error.code, error: reply.error.message };
+      }
       const before = view;
       show(reply.result);
+      if (operation !== 'list') {
+        const afterUser = lookup(view.users, args.name && operation === 'user.rename' ? args.name : targetName || '');
+        note('sam-' + operation,
+          operation === 'user.rename'
+            ? `${beforeUser ? beforeUser.name : targetName} -> ${args.name}`
+            : (beforeUser ? beforeUser.name : targetName), true, {
+            targetSid: (afterUser || beforeUser || {}).sid || null,
+            targetEnabled: afterUser ? !!afterUser.enabled : null,
+            passwordLastSetBefore: beforeUser ? beforeUser.passwordLastSet || null : null,
+            passwordLastSetAfter: afterUser ? afterUser.passwordLastSet || null : null
+          });
+      } else publishSamLab();
       const extra = afterApply?.(before);
       if (operation !== 'list') WS.store.changed('local');
       return { ok: true, ...extra };
@@ -97,7 +159,7 @@
   async function setPassword(name, password) {
     const account = user(name);
     const bad = WS.sec.checkPassword(password, { sam: account?.name || name, displayName: account?.fullName });
-    if (bad) return passwordError(bad);
+    if (bad) { note('password-policy-reject', account?.name || name, false); return passwordError(bad); }
     return request('user.set-password', { username: localName(name), password }, () => {
       userAudit(4724, "An attempt was made to reset an account's password.", name);
     });
@@ -144,7 +206,7 @@
   }
 
   WS.sam = {
-    refresh, available: () => !WS.sys.isDC(),
+    refresh, note, available: () => !WS.sys.isDC(),
     users: () => view.users.slice(), groups: () => view.groups.slice(), user, group,
     groupsOf: name => {
       const account = user(name);

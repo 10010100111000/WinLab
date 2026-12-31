@@ -103,8 +103,21 @@ loopback                 127
     D('Pictures'), D('Saved Games'), D('Searches'), D('Videos'), F('NTUSER.DAT', 786432, 'H'));
 
   function defaultC() {
+    // Registry hive files: SYSTEM/Administrators Full control only,
+    // held open by the running system (readFile refuses with a
+    // sharing violation) — metadata is visible, contents are not.
+    const hive = (name, size) => {
+      const f = F(name, size, 'HS');
+      f.security = { owner: 'S-1-5-18', protected: true, aces: [
+        { sid: 'S-1-5-18', type: 'allow', rights: 'F' },
+        { sid: 'S-1-5-32-544', type: 'allow', rights: 'F' }] };
+      return f;
+    };
     const sys32 = D('System32',
-      D('config', D('systemprofile', 'H')), D('drivers', D('etc', F('hosts', HOSTS), F('lmhosts.sam', LMHOSTS), F('networks', NETWORKS),
+      D('config', D('systemprofile', 'H'),
+        hive('SAM', 262144), hive('SECURITY', 32768), hive('SYSTEM', 15728640),
+        hive('SOFTWARE', 67108864), hive('DEFAULT', 524288)),
+      D('drivers', D('etc', F('hosts', HOSTS), F('lmhosts.sam', LMHOSTS), F('networks', NETWORKS),
         F('protocol', '# Copyright (c) 1993-2006 Microsoft Corp.\r\n#\r\n# This file contains the Internet protocols as defined by RFC 1700\r\n# (Assigned Numbers).\r\n\r\nip       0     IP       # Internet protocol\r\nicmp     1     ICMP     # Internet control message protocol\r\ntcp      6     TCP      # Transmission control protocol\r\nudp      17    UDP      # User datagram protocol\r\n'),
         F('services', '# Copyright (c) 1993-2004 Microsoft Corp.\r\n#\r\n# This file contains port numbers for well-known services defined by IANA\r\n\r\nftp-data          20/tcp                           #FTP, data\r\nftp               21/tcp                           #FTP. control\r\nssh               22/tcp                           #SSH Remote Login Protocol\r\ntelnet            23/tcp\r\nsmtp              25/tcp    mail                   #Simple Mail Transfer Protocol\r\ndomain            53/tcp                           #Domain Name Server\r\ndomain            53/udp                           #Domain Name Server\r\nbootps            67/udp    dhcps                  #Bootstrap Protocol Server\r\nbootpc            68/udp    dhcpc                  #Bootstrap Protocol Client\r\nhttp              80/tcp    www www-http           #World Wide Web\r\nkerberos          88/tcp    krb5 kerberos-sec      #Kerberos\r\nldap             389/tcp                           #Lightweight Directory Access Protocol\r\nhttps            443/tcp    MCom                   #HTTP over TLS/SSL\r\nmicrosoft-ds     445/tcp\r\nms-wbt-server   3389/tcp                           #MS WBT Server\r\n'))),
       D('en-US'), D('GroupPolicy', 'H'), D('LogFiles'), D('spool', D('PRINTERS'), D('drivers')), D('Tasks'), D('wbem'),
@@ -1871,6 +1884,13 @@ loopback                 127
     if (!backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
       saclAccessHook(fmt(w.p), 'read', false, w.node);
     if (!backupIntentAllowed('read', opts)) requireAccess(w.node, 'read', w.p);
+    // Running-system hive files are held open exclusively: even an
+    // administrator who passes the DACL cannot read the contents.
+    if (/^c:\\windows\\system32\\config\\(sam|security|system|software|default)$/i.test(fmt(w.p))) {
+      if (WS.sam && WS.sam.note) WS.sam.note('hive-file-read', fmt(w.p), false);
+      throw new FsError('SharingViolation',
+        `The process cannot access the file '${fmt(w.p)}' because it is being used by another process.`, fmt(w.p));
+    }
     if (!opts.handle) requireSharing(path, cwd, 'read');
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
     let text;

@@ -248,6 +248,16 @@ function insertUser(sam: LocalSamState, machineId: MachineId, name: string, prop
   return user;
 }
 
+export interface PresetLocalUser {
+  username: string;
+  password: string;
+  administrator?: boolean;
+  fullName?: string;
+  description?: string;
+  enabled?: boolean;
+  builtInRid?: number;
+}
+
 export interface PresetLocalGroup {
   name: string;
   description?: string;
@@ -308,8 +318,8 @@ export class MachineSamEngine {
   async ensureDefaultSam(
     labId: string,
     machineId: MachineId,
-    credential?: { username: string; password: string },
-    extraUsers: Array<{ username: string; password: string }> = [],
+    credential?: PresetLocalUser,
+    extraUsers: PresetLocalUser[] = [],
     presetGroups: PresetLocalGroup[] = []
   ): Promise<LocalSamProjection> {
     const existing = (await this.repository.getLab(labId)).runtimeState.machines[machineId]?.localSam;
@@ -354,9 +364,9 @@ export class MachineSamEngine {
 
     const name = credential ? validateName(credential.username) : undefined;
     const credentialRef = await this.storePassword(labId, machineId, credential?.password);
-    const extraRefs: Array<{ name: string; ref?: Awaited<ReturnType<MachineSamEngine['storePassword']>> }> = [];
+    const extraRefs: Array<{ preset: PresetLocalUser; name: string; ref?: Awaited<ReturnType<MachineSamEngine['storePassword']>> }> = [];
     for (const extra of extraUsers) {
-      extraRefs.push({ name: validateName(extra.username), ref: await this.storePassword(labId, machineId, extra.password) });
+      extraRefs.push({ preset: extra, name: validateName(extra.username), ref: await this.storePassword(labId, machineId, extra.password) });
     }
     try {
       const { projection, seeded } = await this.repository.mutateLab(labId, lab => {
@@ -378,11 +388,30 @@ export class MachineSamEngine {
             user.passwordLastSet = new Date().toISOString();
           }
         }
-        // Preset ordinary users (Lab 02 alice/bob): enabled, Users group
-        // only (insertUser), never Administrators.
+        // Preset users (Lab 02 alice/bob ordinary; Lab 20 fixtures may
+        // be disabled, carry full name/description, sit in
+        // Administrators under an ordinary name, or rename a built-in
+        // account by RID — the SID never changes).
         for (const extra of extraRefs) {
-          const user = findUserEntry(sam, extra.name)?.[1] ?? insertUser(sam, machineId, extra.name, {});
-          user.enabled = true;
+          let user: LocalSamUserRecord;
+          if (extra.preset.builtInRid) {
+            const entry = Object.entries(sam.users)
+              .find(([, u]) => u.sid.endsWith(`-${extra.preset.builtInRid}`));
+            if (!entry) continue;
+            delete sam.users[entry[0]];
+            user = entry[1];
+            user.name = extra.name;
+            sam.users[extra.name.toLowerCase()] = user;
+          } else {
+            user = findUserEntry(sam, extra.name)?.[1] ?? insertUser(sam, machineId, extra.name, {});
+          }
+          user.enabled = extra.preset.enabled ?? true;
+          if (extra.preset.fullName !== undefined) user.fullName = extra.preset.fullName;
+          if (extra.preset.description !== undefined) user.description = extra.preset.description;
+          if (extra.preset.administrator) {
+            const admins = findGroupEntry(sam, 'S-1-5-32-544')?.[1];
+            if (admins && !admins.members.includes(user.sid)) admins.members.push(user.sid);
+          }
           if (extra.ref) {
             user.credentialRef = extra.ref;
             user.passwordLastSet = new Date().toISOString();
