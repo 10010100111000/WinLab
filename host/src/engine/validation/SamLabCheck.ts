@@ -86,14 +86,19 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
     item('SamStudent queried through net user (same logical account)',
       did('net-user', 'SamStudent', true, a => same(a.targetSid, studentSid)),
       'Run net user SamStudent and compare with the cmdlet output.');
-    item('SamStudent enabled, in Users, not in Administrators',
+    item('lusrmgr.msc opened (GUI view of the same SAM records)',
+      did('lusrmgr', 'open', true),
+      'Open lusrmgr.msc and view SamStudent.');
+    item('guard: SamStudent enabled, in Users, not in Administrators',
       !!student && student.enabled && inGroup(student, USERS) && !inGroup(student, ADMIN),
       'SamStudent should be an enabled ordinary account.');
   } else if (mode === 'hive') {
-    item('HKLM\\SAM enumeration denied (protected hive)',
+    item('HKLM\\SAM enumeration denied in normal and elevated windows (protected hive)',
       did('registry-hive-denied', null, false,
-        a => /\\SAM(\\|$)/i.test(a.detail || '')),
-      'Run reg query HKLM\\SAM (or expand it in regedit) — access should be denied.');
+        a => /\\SAM(\\|$)/i.test(a.detail || '') && !a.isElevated)
+      && did('registry-hive-denied', null, false,
+        a => /\\SAM(\\|$)/i.test(a.detail || '') && a.isElevated),
+      'Run reg query HKLM\\SAM in a normal window and again elevated — both denied.');
     item('config\\SAM hive file metadata observed',
       did('hive-file-metadata', null, true,
         a => /config\\SAM$/i.test(a.detail || '')),
@@ -103,13 +108,21 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
       'Enumerate accounts with Get-LocalUser or net user.');
   } else if (mode === 'rid-rename') {
     const renames = audit.filter(a => a.action === 'sam-user.rename' && a.ok);
+    const toIdx = renames.findIndex(a => same(a.detail, 'SamStudent -> SamStudent2')
+      && same(a.targetSid, studentSid));
     item('SamStudent renamed to SamStudent2 and back, SID unchanged',
-      renames.some(a => same(a.detail, 'SamStudent -> SamStudent2') && same(a.targetSid, studentSid))
-      && renames.some(a => same(a.detail, 'SamStudent2 -> SamStudent') && same(a.targetSid, studentSid)),
+      toIdx >= 0
+      && renames.some((a, i) => i > toIdx
+        && same(a.detail, 'SamStudent2 -> SamStudent') && same(a.targetSid, studentSid)),
       'Rename-LocalUser SamStudent -> SamStudent2, compare SID, then rename back.');
-    item('RID 500 and 501 built-in accounts present',
-      !!byRid(500) && !!byRid(501),
-      'Find the RID 500/501 accounts with Get-LocalUser.');
+    item('RID 500 and 501 built-in accounts observed via Get-LocalUser enumeration',
+      !!byRid(500) && !!byRid(501)
+      && did('get-localuser', byRid(500)!.name, true, a => same(a.targetSid, byRid(500)!.sid))
+      && did('get-localuser', byRid(501)!.name, true, a => same(a.targetSid, byRid(501)!.sid)),
+      'Run Get-LocalUser and find the RID 500/501 accounts by SID.');
+    item('local groups enumerated (Get-LocalGroup)',
+      did('get-localgroup', 'Administrators', true, a => same(a.targetSid, ADMIN)),
+      'Run Get-LocalGroup.');
     item('Administrators queried by SID S-1-5-32-544',
       did('get-localgroupmember', 'Administrators', true, a => !!a.bySid),
       "Run Get-LocalGroupMember -SID 'S-1-5-32-544'.");
@@ -117,15 +130,16 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
     item('SAM Inspector viewed (no credential material shown)',
       did('sam-inspector', 'open', true),
       'Open sam-inspector and observe CredentialPresent without any hash.');
-    item('password reset: SID unchanged, PasswordLastSet updated',
-      audit.some(a => a.action === 'sam-user.set-password' && a.ok
-        && same(a.targetSid, studentSid)
-        && !!a.passwordLastSetAfter
-        && a.passwordLastSetAfter !== a.passwordLastSetBefore),
-      'Reset SamStudent password with Set-LocalUser in an elevated window.');
-    item('weak password rejected by policy, account unchanged',
-      did('password-policy-reject', 'SamStudent', false),
-      'Try a weak password first and record the policy rejection.');
+    item('weak password rejected first, then reset succeeds (SID unchanged, PasswordLastSet updated)',
+      (() => {
+        const rejectAt = idx('password-policy-reject', 'SamStudent', false);
+        return rejectAt >= 0 && audit.some((a, i) => i > rejectAt
+          && a.action === 'sam-user.set-password' && a.ok
+          && same(a.targetSid, studentSid)
+          && !!a.passwordLastSetAfter
+          && a.passwordLastSetAfter !== a.passwordLastSetBefore);
+      })(),
+      'Elevated: weak password first (rejected), then Set-LocalUser with a compliant password. Record the new password for Tasks 5-6.');
     item('SamStudent still enabled with credential present',
       !!student && student.enabled && student.hasPassword,
       'SamStudent should remain enabled after the reset.');
@@ -136,7 +150,8 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
       && a.action === 'runas' && !a.ok && same(a.detail, 'SamStudent')
       && a.code === 'ACCOUNT_DISABLED');
     const enableAt = audit.findIndex((a, i) => i > runasFailAt
-      && a.action === 'sam-user.update' && a.ok && a.targetEnabled === true);
+      && a.action === 'sam-user.update' && a.ok && same(a.detail, 'SamStudent')
+      && a.targetEnabled === true);
     const runasOkAt = audit.findIndex((a, i) => i > enableAt
       && a.action === 'runas' && a.ok && same(a.detail, 'SamStudent'));
     item('disabled account: new runas logon fails as ACCOUNT_DISABLED',
@@ -157,13 +172,15 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
     const runasOk = seq.find(({ a }) => a.action === 'runas' && a.ok
       && same(a.detail, 'SamStudent'));
     const disable = runasOk && seq.find(({ a, i }) => i > runasOk.i
-      && a.action === 'sam-user.update' && a.ok && a.targetEnabled === false);
+      && a.action === 'sam-user.update' && a.ok && same(a.detail, 'SamStudent')
+      && a.targetEnabled === false);
     const whoamiAfter = disable && seq.find(({ a, i }) => i > disable.i
       && a.action === 'whoami' && same(a.principalName, 'SamStudent'));
     const runasFail = whoamiAfter && seq.find(({ a, i }) => i > whoamiAfter.i
       && a.action === 'runas' && !a.ok && a.code === 'ACCOUNT_DISABLED');
     const enable = runasFail && seq.find(({ a, i }) => i > runasFail.i
-      && a.action === 'sam-user.update' && a.ok && a.targetEnabled === true);
+      && a.action === 'sam-user.update' && a.ok && same(a.detail, 'SamStudent')
+      && a.targetEnabled === true);
     item('existing SamStudent token survives disable (whoami still SamStudent)',
       !!whoamiAfter,
       'Keep the SamStudent window open, disable the account, run whoami /user there.');
@@ -174,9 +191,10 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
     item('Win32_ComputerSystem: workgroup member (PartOfDomain false)',
       did('cim-computersystem', null, true, a => a.partOfDomain === false),
       'Get-CimInstance Win32_ComputerSystem | Select Name,Domain,PartOfDomain,DomainRole.');
-    item('local account namespace: SamStudent SID under machine account domain',
-      !!student && /^S-1-5-21-\d+-\d+-\d+-\d+$/.test(student.sid),
-      'SamStudent SID should be machine-domain SID + RID.');
+    item('local account namespace: SamStudent queried, SID under machine account domain',
+      !!student && /^S-1-5-21-\d+-\d+-\d+-\d+$/.test(student.sid)
+      && did('get-localuser', 'SamStudent', true, a => same(a.targetSid, student.sid)),
+      'Get-LocalUser -Name SamStudent; SID is machine-domain SID + RID.');
     item('Administrators direct members read by SID',
       did('get-localgroupmember', 'Administrators', true, a => !!a.bySid),
       "Run Get-LocalGroupMember -SID 'S-1-5-32-544'.");
@@ -198,12 +216,29 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
     item('enabled ordinary maintenance account is not an administrator',
       !!maintSvc && maintSvc.enabled && !inGroup(maintSvc, ADMIN),
       'MaintSvc should be enabled and outside Administrators.');
-    item('evidence from two interfaces (cmdlet + net user / group by SID)',
-      did('get-localuser', null, true)
-      && (did('net-user', null, true)
-        || did('get-localgroupmember', 'Administrators', true, a => !!a.bySid)),
-      'Query with Get-LocalUser and net user / Get-LocalGroupMember -SID.');
+    item('each fixture account queried by name/SID (Get-LocalUser target-bound)',
+      [maintAdmin, oldMaint, helpDesk, maintSvc].every(u => !!u
+        && did('get-localuser', u!.name, true, a => same(a.targetSid, u!.sid)
+          && a.targetEnabled === u!.enabled)),
+      'Get-LocalUser enumeration must cover MaintAdmin/OldMaint/HelpDesk/MaintSvc.');
+    item('second interface on the targets (net user OldMaint + HelpDesk, group by SID)',
+      did('net-user', 'OldMaint', true, a => same(a.targetSid, oldMaint?.sid))
+      && did('net-user', 'HelpDesk', true, a => same(a.targetSid, helpDesk?.sid))
+      && did('get-localgroupmember', 'Administrators', true,
+        a => !!a.bySid && (a.memberSids ?? []).some(m => same(m, helpDesk?.sid))
+          && !(a.memberSids ?? []).some(m => same(m, maintSvc?.sid))),
+      'net user OldMaint; net user HelpDesk; Get-LocalGroupMember -SID S-1-5-32-544.');
   } else if (mode === 'restore') {
+    item('preset password restored (second reset) and SamStudent re-queried after it',
+      (() => {
+        const resets = audit.map((a, i) => ({ a, i })).filter(({ a }) =>
+          a.action === 'sam-user.set-password' && a.ok && same(a.targetSid, studentSid));
+        if (resets.length < 2) return false;
+        const last = resets[resets.length - 1].i;
+        return audit.some((a, i) => i > last && a.action === 'get-localuser'
+          && a.ok && same(a.detail, 'SamStudent'));
+      })(),
+      'Elevated: Set-LocalUser SamStudent back to the preset password, then Get-LocalUser -Name SamStudent.');
     item('SamStudent restored: name, enabled, credential present',
       !!student && student.enabled && student.hasPassword && inGroup(student, USERS),
       'Restore SamStudent name/enabled state and preset password.');

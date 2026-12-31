@@ -399,7 +399,7 @@ loopback                 127
   // READ_CONTROL (Read permissions); only Full control carries
   // WRITE_DAC (Change permissions) and WRITE_OWNER. Modify is not
   // Full control precisely because it lacks those two.
-  const RIGHTS_COVER = { F: ['read', 'write', 'execute', 'delete', 'readControl', 'writeDac'],
+  const RIGHTS_COVER = { F: ['read', 'write', 'execute', 'delete', 'readControl', 'writeDac', 'writeOwner'],
     M: ['read', 'write', 'execute', 'delete', 'readControl'],
     RX: ['read', 'execute', 'readControl'], R: ['read', 'readControl'], W: ['write', 'readControl'] };
   // Special (advanced) permission codes, as icacls names them. An ACE
@@ -411,7 +411,7 @@ loopback                 127
   // denying WD,AD does not deny Read.
   const SPECIAL_COVER = { RD: 'read', REA: 'read', RA: 'read', X: 'execute',
     WD: 'write', AD: 'write', WEA: 'write', WA: 'write',
-    DE: 'delete', DC: 'delete', RC: 'readControl', WDAC: 'writeDac', WO: 'writeDac' };
+    DE: 'delete', DC: 'delete', RC: 'readControl', WDAC: 'writeDac', WO: 'writeOwner' };
   const isSpecialRights = rights => typeof rights === 'string' && rights.includes(',');
   const coverOf = rights => isSpecialRights(rights)
     ? [...new Set(rights.split(',').map(code => SPECIAL_COVER[code]).filter(Boolean))]
@@ -423,7 +423,7 @@ loopback                 127
    * caller's token is the host-issued projection on the identity;
    * there is no fallback to claimed identity SIDs. */
   const RIGHT_MASK = { read: 0x1, write: 0x2, execute: 0x20, delete: 0x10000,
-    readControl: 0x20000, writeDac: 0x40000 };
+    readControl: 0x20000, writeDac: 0x40000, writeOwner: 0x80000 };
   const IL_RID = { Untrusted: 0, Low: 4096, Medium: 8192, High: 12288, System: 16384 };
   function srmDescriptor(sec) {
     return {
@@ -1149,6 +1149,7 @@ loopback                 127
   const micAudit = [];
   let micDemos = {};
   const isMicPath = path => /^C:\\WinLab-MIC\\/i.test(String(path || ''));
+  const isImpersonationPath = path => /^C:\\WinLab-Impersonation\\/i.test(String(path || ''));
   function publishMicLab() {
     try {
       if (!WS.context || WS.context.labId !== 'windows-mic') return;
@@ -1351,13 +1352,23 @@ loopback                 127
       if (!entry.junction) propagateInheritance(child);
     }
   }
-  /** icacls mutations. Each requires WRITE_DAC on the object. */
-  function modifySecurity(path, cwd, change) {
+  /** icacls mutations. DACL/SACL edits require WRITE_DAC on the
+   *  object; writing the mandatory label requires WRITE_OWNER
+   *  (real Windows: the label is part of the SACL, but the access
+   *  check for setting it asks for WRITE_OWNER, so Modify — which
+   *  carries neither — cannot relabel). Denied attempts are audited
+   *  with the required right and the caller's captured token. */
+  function modifySecurity(path, cwd, change, requiredRight = 'writeDac') {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (!w.node.security) w.node.security = securityOf(path, cwd).security;
-    try { requireAccess(w.node, 'writeDac', w.p); }
-    catch (e) { recordFileOp('security-edit', fmt(w.p), false, { right: 'writeDac' }); throw e; }
+    try { requireAccess(w.node, requiredRight, w.p); }
+    catch (e) {
+      recordFileOp('security-edit', fmt(w.p), false, { right: requiredRight });
+      if (isMicPath(fmt(w.p))) recordMic('security-edit', fmt(w.p), false,
+        { right: requiredRight === 'writeOwner' ? 'WRITE_OWNER' : 'WRITE_DAC' });
+      throw e;
+    }
     const oldSddl = sddlOf(w.node.security);
     const oldDacl = JSON.stringify({ owner: w.node.security.owner,
       protected: w.node.security.protected, aces: w.node.security.aces });
@@ -2041,6 +2052,8 @@ loopback                 127
           if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
           if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
           if (isMicPath(r.path)) recordMic(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+          if (isImpersonationPath(r.path) && WS.sec.recordImpersonation)
+            WS.sec.recordImpersonation('get-acl', r.path, false, currentIdentity());
           recordTokenPrivPath(r.path, wantAudit ? 'get-acl-audit' : 'get-acl', false);
         }
         throw e;
@@ -2052,6 +2065,8 @@ loopback                 127
         if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
         if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
         if (isMicPath(r.path)) recordMic(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+        if (isImpersonationPath(r.path) && WS.sec.recordImpersonation)
+          WS.sec.recordImpersonation('get-acl', r.path, true, currentIdentity());
         recordTokenPrivPath(r.path, wantAudit ? 'get-acl-audit' : 'get-acl', true);
       }
       const out = { path: r.path, ...r.security };
@@ -2149,8 +2164,8 @@ loopback                 127
     }),
     /** icacls /setintegritylevel [(OI)(CI)]L|M|H — writes the
      *  SYSTEM_MANDATORY_LABEL_ACE, not the DACL; icacls can only set
-     *  the NW policy. Requires WRITE_DAC (via modifySecurity, whose
-     *  MIC check also blocks a below-label caller), and assigning a
+     *  the NW policy. Requires WRITE_OWNER (via modifySecurity,
+     *  whose MIC check also blocks a below-label caller), and assigning a
      *  label above the caller's own integrity level needs the
      *  relabel privilege. (OI)/(CI) propagate the label to child
      *  files/containers. */
@@ -2159,9 +2174,12 @@ loopback                 127
       const id = currentIdentity() || {};
       const tokenIl = WS.sec.accessToken(id)?.integrityLevel || 'Medium';
       if ((rank[level] || 2) > (rank[tokenIl] || 2)
-        && !WS.sec.usePrivilege(id, 'SeRelabelPrivilege'))
+        && !WS.sec.usePrivilege(id, 'SeRelabelPrivilege')) {
+        if (isMicPath(full(path, cwd))) recordMic('security-edit', full(path, cwd),
+          false, { right: 'SeRelabelPrivilege' });
         throw new FsError('AccessDenied',
           `Access to the path '${full(path, cwd)}' is denied.`, full(path, cwd));
+      }
       return modifySecurity(path, cwd, node => {
         node.security.integrity = level;
         node.security.integrityPolicy = 1;
@@ -2180,7 +2198,7 @@ loopback                 127
           };
           apply(node);
         }
-      });
+      }, 'writeOwner');
     },
     /** icacls /reset — drop explicit ACEs and re-inherit from the parent. */
     resetSecurity: (path, cwd) => modifySecurity(path, cwd, (node, w) => {

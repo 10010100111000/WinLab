@@ -1,6 +1,7 @@
 # Lab 23：Windows 登录会话（Logon Session）
 
 > 模块四：Windows 身份验证 | 建议时间：120–150 分钟 | 前置：Lab 13、20–22
+> 验收说明：各 task 以实际操作证据（查询、访问结果、事件、状态改变）验收；文中练习/思考及完成条件中的解释部分为自查，不提交报告、不计验收。
 
 ## 实验环境
 
@@ -39,7 +40,7 @@ runas /user:WS01\alice "cmd.exe /d /k title SessionAliceIndependent"
 
 在新窗口重复查询。预期用户 SID 相同，而登录 SID 不同。若启动失败，检查账户状态、登录权利和服务状态，不要将失败当成新的成功会话。
 
-**练习：**记录原始窗口、两个子窗口和独立窗口的用户 SID、登录 SID、PID。哪些窗口属于同一次登录？为什么不能用用户名或窗口数量回答这个问题？
+**练习（自查，不计验收）：**记录原始窗口、两个子窗口和独立窗口的用户 SID、登录 SID、PID。哪些窗口属于同一次登录？为什么不能用用户名或窗口数量回答这个问题？
 
 ## Task 2：认识 LUID 与 AuthenticationId
 
@@ -68,7 +69,7 @@ LSA 为登录会话分配本地唯一标识符（Locally Unique Identifier，LUI
 
 原生 API 对应关系：`OpenProcessToken` 打开进程令牌；`GetTokenInformation(TokenStatistics)` 查询统计字段；查询通常需要 `TOKEN_QUERY`。`LsaGetLogonSessionData` 根据登录 LUID 查询适用会话信息，调用者需要满足相应访问条件。
 
-**练习：**如果两个令牌的 TokenId 不同而 AuthenticationId 相同，能否证明它们权限完全相同？不能。组属性、特权状态、限制 SID 等仍需分别检查。
+**练习（自查，不计验收）：**如果两个令牌的 TokenId 不同而 AuthenticationId 相同，能否证明它们权限完全相同？不能。组属性、特权状态、限制 SID 等仍需分别检查。
 
 ## Task 3：Logon SID 与登录会话的访问控制
 
@@ -85,7 +86,7 @@ whoami /logonid
 
 ### 对照实验
 
-教学文件 `C:\WinLab-Session\UserScope.txt` 的 DACL 向 alice 用户 SID 授予读取；`LogonScope.txt` 仅向 alice 原始登录的 Logon SID 授予读取。管理员保留维护权限，其他授权不影响本实验。
+教学文件 `C:\WinLab-Session\UserScope.txt` 的 DACL 向 alice 用户 SID 授予读取；`LogonScope.txt` 仅向 alice 原始登录的 Logon SID 授予读取。管理员保留维护权限，其他授权不影响本实验。原始登录的窗口或其子窗口必须还活着；若已全部关闭，重新 `runas` alice 后 LogonScope 会重新绑定新登录，按新原始窗口重做 Task 1 的子窗口与独立窗口即可恢复，不需要重置实验。
 
 分别从两个 alice 登录上下文执行 `type C:\WinLab-Session\UserScope.txt` 与 `type C:\WinLab-Session\LogonScope.txt`。预期 UserScope 两者均可读，LogonScope 仅原始登录可读。检查访问失败原因是 SID 匹配，而不是密码错误或账户被禁用。
 
@@ -131,7 +132,7 @@ Get-CimAssociatedInstance -InputObject $s -Association Win32_LoggedOnUser
 
 `-Filter` 使用 WQL 条件，实际操作应替换为当前观察到的 ID；`-InputObject` 指定源实例；`-Association` 限定关联类。关联结果可能受提供程序和权限影响，不能把缺失记录直接解释为账户不存在。
 
-**练习：**找出两个 Alice 登录，记录登录类型、开始时间、身份验证包。为什么仅枚举本地账户无法得到这些信息？
+**练习（自查，不计验收）：**找出两个 Alice 登录，记录登录类型、开始时间、身份验证包。为什么仅枚举本地账户无法得到这些信息？
 
 ## Task 5：登录会话不是终端服务会话
 
@@ -174,7 +175,7 @@ Get-Process -Id $PID | Select-Object Id, ProcessName, SessionId
 
 注意不要注销唯一管理员恢复会话。不要结束 LSASS 或其他系统进程来验证生命周期。
 
-**练习：**解释为什么管理员禁用 Alice 后，仍可能看到 Alice 的已有进程。账户状态、登录会话和令牌分别发生了什么变化？
+**练习（自查，不计验收）：**解释为什么管理员禁用 Alice 后，仍可能看到 Alice 的已有进程。账户状态、登录会话和令牌分别发生了什么变化？
 
 ## Task 7：用安全日志还原登录会话
 

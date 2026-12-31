@@ -1441,6 +1441,10 @@
         recordQuery(ctx, 'get-service', s.name
           + (p.DependentServices ? '|DependentServices' : '')
           + (p.RequiredServices ? '|RequiredServices' : ''));
+        if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-service',
+          s.name + '|' + s.status, true, ctx.session.identity || WS.session);
+        if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-service',
+          s.name + '|' + s.status, true, ctx.session.identity || WS.session, {});
         if (p.Exclude && p.Exclude.some(x => wild(x, s.name))) continue;
         if (p.DependentServices) { WS.svc.dependents(s.name).forEach(d => ctx.out(svcObj(d))); continue; }
         if (p.RequiredServices) { s.dependsOn.map(n => WS.svc.get(n)).filter(Boolean).forEach(d => ctx.out(svcObj(d))); continue; }
@@ -1614,12 +1618,17 @@
   cmdlet({ name: 'Get-ScheduledTask', module: TASKMOD, synopsis: 'Gets the task definition object of a scheduled task that is registered on a local computer.',
     params: taskParams,
     process(ctx, p) { for (const t of taskTargets(ctx, p, 'GetScheduledTask')) {
-      recordQuery(ctx, 'get-scheduledtask', t.path + t.name); ctx.out(taskObj(t)); } } });
+      recordQuery(ctx, 'get-scheduledtask', t.path + t.name);
+      if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-scheduledtask',
+        t.path + t.name, true, ctx.session.identity || WS.session, {});
+      ctx.out(taskObj(t)); } } });
   cmdlet({ name: 'Get-ScheduledTaskInfo', module: TASKMOD, synopsis: 'Gets the run-time information for a scheduled task.',
     params: taskParams,
     process(ctx, p) {
       for (const t of taskTargets(ctx, p, 'GetScheduledTaskInfo')) {
         recordQuery(ctx, 'get-scheduledtaskinfo', t.path + t.name);
+        if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-scheduledtaskinfo',
+          t.path + t.name, true, ctx.session.identity || WS.session, {});
         ctx.out(psobj('MSFT_TaskInfo', {
         LastRunTime: t.lastRunTime ? new Date(t.lastRunTime) : new Date(1999, 10, 30),
         LastTaskResult: t.lastTaskResult,
@@ -2109,6 +2118,9 @@
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-process',
         picked.map(q => q.image).join(','), picked.length > 0, ctx.session.identity || WS.session,
         { processes: picked.map(q => ({ pid: q.pid, image: q.image, user: q.user, sessionId: q.session })) });
+      if (WS.fs && WS.fs.recordMic) WS.fs.recordMic('get-process',
+        picked.map(q => q.image).join(','), picked.length > 0,
+        { processes: picked.map(q => ({ pid: q.pid, image: q.image, user: q.user, sessionId: q.session })) });
       for (const q of picked) {
         if (p.FileVersionInfo || p.Module) {
           if (q.protected || !q.path) { ctx.error({ message: `Cannot enumerate the modules of the "${q.name}" process.`, category: 'PermissionDenied', target: `System.Diagnostics.Process (${q.name})`, targetType: 'Process', exception: 'ProcessCommandException', id: 'CouldNotEnumerateModules,Microsoft.PowerShell.Commands.GetProcessCommand' }); continue; }
@@ -2304,6 +2316,8 @@
       if (WS.sec && WS.sec.recordImpersonation) WS.sec.recordImpersonation('get-ciminstance',
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('get-ciminstance',
+        p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
+      if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-ciminstance',
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       let items = f();
       if (p.Filter) { const m = p.Filter.match(/^\s*(\w+)\s*=\s*['"]?([^'"]*)['"]?\s*$/); if (m) items = items.filter(o => toStr(getProp(o, m[1])).toLowerCase() === m[2].toLowerCase()); }

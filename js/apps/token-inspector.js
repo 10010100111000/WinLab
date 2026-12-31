@@ -13,6 +13,7 @@
     const identity = (args && args.identity) || WS.session;
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('token-inspector', 'open', identity);
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('token-inspector', 'open', true, identity);
+    if (WS.fs && WS.fs.recordMic) WS.fs.recordMic('token-inspector', 'open', true);
     const f = WS.sec.tokenFacts(identity);
     const win = WS.wm.create({ app: 'tokeninspector', title: 'Token Inspector (WinLab teaching tool)', icon: ICON, width: 860, height: 600 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });

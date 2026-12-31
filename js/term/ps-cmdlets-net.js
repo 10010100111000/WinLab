@@ -1183,6 +1183,9 @@
         if (!hits.length && !hasWild(n)) laErr(ctx, { code: 'UserNotFound', error: `User ${n} was not found.` }, n);
         if (WS.sam.note) hits.forEach(u => WS.sam.note('get-localuser', u.name, true,
           { targetSid: u.sid, targetEnabled: !!u.enabled }));
+        if (WS.sec && WS.sec.recordLsa) hits.forEach(u => WS.sec.recordLsa(
+          'get-localuser', u.name, true, ctx.session.identity || WS.session,
+          { targetName: u.name, targetSid: u.sid }));
         hits.forEach(u => ctx.out(userObj(u)));
       }
     } });
@@ -1227,6 +1230,8 @@
       for (const n of p.Name || ['*']) {
         const hits = WS.sam.groups().filter(g => wild(n, g.name));
         if (!hits.length && !hasWild(n)) laErr(ctx, { code: 'GroupNotFound', error: `Group ${n} was not found.` }, n);
+        if (WS.sam.note) hits.forEach(g => WS.sam.note('get-localgroup', g.name, true,
+          { targetSid: g.sid, memberSids: [...(g.memberSids || [])] }));
         hits.forEach(g => ctx.out(groupObj(g)));
       }
     } });

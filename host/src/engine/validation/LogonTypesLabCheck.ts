@@ -105,7 +105,8 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
       && did('runas', true, a => same(a.targetName, 'alice') && a.logonType === 2),
       'runas /user:WS01\\alice cmd.exe, then whoami there.');
     item('alice window queried hostname/whoami /user /logonid',
-      did('whoami', true, a => same(a.principalName, 'alice') && /\/user/.test(a.detail || ''))
+      did('hostname', true, a => same(a.principalName, 'alice'))
+      && did('whoami', true, a => same(a.principalName, 'alice') && /\/user/.test(a.detail || ''))
       && did('whoami', true, a => same(a.principalName, 'alice') && /\/logonid/.test(a.detail || '')),
       'In the alice window: hostname, whoami, whoami /user, whoami /logonid.');
     item('4624 type 2 for alice matches the context TargetLogonId; desktop stays labadmin',
@@ -118,6 +119,7 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
   } else if (mode === 'structured-events') {
     item('Get-WinEvent queried Security 4624/4625 with structured fields',
       did('get-winevent', true, a => (a.eventIds ?? []).includes(4624)
+        && (a.eventIds ?? []).includes(4625)
         && (a.eventData ?? []).some(d => d.LogonType === '2'
           && same(d.TargetUserName, 'alice'))),
       'Get-WinEvent -FilterHashtable @{LogName=\'Security\';Id=4624,4625;StartTime=$start} and read ToXml().');
@@ -174,10 +176,14 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
       && ctxOf(10, 'bob').length === 0,
       'Try mstsc as WS01\\bob; correct password, missing logon right.');
     item('disconnect kept the session, reconnect reused it, query user observed it',
-      did('rdp-disconnect', true) && did('rdp-reconnect', true)
+      (() => {
+        const discAt = audit.findIndex(a => a.action === 'rdp-disconnect' && a.ok);
+        return discAt >= 0
+          && audit.some((a, i) => i > discAt && a.action === 'rdp-reconnect' && a.ok);
+      })()
       && did('query-user', true, a => (a.sessions ?? [])
         .some(s => same(s.user, 'alice') && /^rdp-tcp#/.test(s.sessionName))),
-      'Disconnect in mstsc, query user, reconnect, query user again.');
+      'Disconnect in mstsc, query user, reconnect, query user again. Log off only in Task 10.');
   } else if (mode === 'batch-service') {
     const batchCtx = ctxOf(4, 'batchstudent')[0];
     const svcCtx = ctxOf(5, 'svcreport')[0];
@@ -193,6 +199,12 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
         .some(e => e.data.TargetLogonId === batchCtx.targetLogonId)
       && /batchstudent/.test(snap.batchLog || ''),
       'Start-ScheduledTask BatchReport, then Get-ScheduledTaskInfo and read batch.log.');
+    item('task and service definitions observed (Get-ScheduledTask/Info, CIM Win32_Service)',
+      did('get-scheduledtask', true, a => /BatchReport/i.test(a.detail || ''))
+      && did('get-scheduledtaskinfo', true, a => /BatchReport/i.test(a.detail || ''))
+      && did('get-ciminstance', true, a => /Win32_Service/i.test(a.detail || '')
+        && /WinLabReport/i.test(a.detail || '')),
+      'Get-ScheduledTask, Get-ScheduledTaskInfo and Get-CimInstance Win32_Service for WinLabReport.');
     item('WinLabReport service runs as svcreport (Service, type 5), not admin',
       !!snap.service && same(snap.service.logon, 'WS01\\svcreport')
       && snap.service.status === 'Running'
@@ -209,9 +221,13 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
     const okAfter = failIdx >= 0
       && seq.slice(failIdx + 1).some(x => x.a.ok);
     item('five allow/deny logon-right pairs exist in effective policy',
-      ['SeInteractiveLogonRight', 'SeNetworkLogonRight', 'SeBatchLogonRight',
-        'SeServiceLogonRight', 'SeRemoteInteractiveLogonRight',
-        'SeDenyBatchLogonRight'].every(k => Array.isArray(rights[k])),
+      ['SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight',
+        'SeNetworkLogonRight', 'SeDenyNetworkLogonRight',
+        'SeBatchLogonRight', 'SeDenyBatchLogonRight',
+        'SeServiceLogonRight', 'SeDenyServiceLogonRight',
+        'SeRemoteInteractiveLogonRight', 'SeDenyRemoteInteractiveLogonRight']
+        .every(k => Array.isArray(rights[k]))
+      && did('secpol', true),
       'secpol.msc → User Rights Assignment; compare with logon-inspector.');
     item('Deny batch right made the task fail with 4625 type 4 / 0xC000015B',
       failIdx >= 0
@@ -257,8 +273,8 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
       && [0, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13]
         .every(t => rows.some(r => r.type === t)),
       'Open logon-inspector and read the type table.');
-    item('types 8/11/12/13 are concept-only (no fabricated contexts or events)',
-      [8, 11, 12, 13].every(t => !contexts.some(c => c.logonType === t)
+    item('types 0/7/8/11/12/13 are concept-only (no fabricated contexts or events)',
+      [0, 7, 8, 11, 12, 13].every(t => !contexts.some(c => c.logonType === t)
         && !events.some(e => e.data.LogonType === String(t))),
       'Type 8 is not proof of cleartext on the wire; 11 is cached domain logon, not workgroup SAM.');
     item('observed contexts keep logon type distinct from token type',
@@ -278,6 +294,9 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
         .every(c => same(c.userSid, alice.sid)))
       && new Set([2, 3, 10].flatMap(t => ctxOf(t, 'alice').map(c => c.targetLogonId))).size >= 3,
       'One SID can own many logon sessions; missing fields stay "not recorded".');
+    item('investigation tools used (logon-inspector + query user)',
+      did('logon-inspector', true) && did('query-user', true),
+      'Open logon-inspector and run query user.');
     item('desktop identity is still labadmin; bob never got a remote session',
       same(desktopName, 'labadmin') && ctxOf(10, 'bob').length === 0 && !!bob?.enabled,
       'whoami on the desktop; bob\'s 4625 is not a session.');

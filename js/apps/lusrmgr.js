@@ -305,6 +305,7 @@
     return { node };
   }
   function launch() {
+    if (WS.sam && WS.sam.note) WS.sam.note('lusrmgr', 'open', true);
     const snap = snapin({ label: 'Local Users and Groups (Local)', expanded: true });
     const mmc = WS.mmc.create({ app: 'lusrmgr', title: 'lusrmgr - [Local Users and Groups (Local)]', icon: ICON.root, width: 900, height: 560, topics: ['local', 'system'], nodes: [snap.node] });
     return mmc.win;

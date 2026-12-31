@@ -20,11 +20,22 @@ const user = (name: string, rid: number, enabled: boolean) => ({
 });
 const base = {
   audit: [
+    entry('lusrmgr', 'open', true),
     entry('get-localuser', 'SamStudent', true, { targetSid: STUDENT, targetEnabled: true }),
+    entry('get-localuser', 'MaintAdmin', true, { targetSid: `${M}-500`, targetEnabled: false }),
+    entry('get-localuser', 'Guest', true, { targetSid: `${M}-501`, targetEnabled: false }),
+    entry('get-localuser', 'MaintSvc', true, { targetSid: `${M}-1006`, targetEnabled: true }),
+    entry('get-localuser', 'OldMaint', true, { targetSid: `${M}-1007`, targetEnabled: false }),
+    entry('get-localuser', 'HelpDesk', true, { targetSid: `${M}-1008`, targetEnabled: true }),
+    entry('get-localgroup', 'Administrators', true, { targetSid: 'S-1-5-32-544' }),
+    entry('net-user', 'OldMaint', true, { targetSid: `${M}-1007`, targetEnabled: false }),
+    entry('net-user', 'HelpDesk', true, { targetSid: `${M}-1008`, targetEnabled: true }),
     entry('net-user', 'SamStudent', true, { targetSid: STUDENT, targetEnabled: true }),
-    entry('registry-hive-denied', 'HKLM\\SAM', false),
+    entry('registry-hive-denied', 'HKLM\\SAM', false, { isElevated: false }),
+    entry('registry-hive-denied', 'HKLM\\SAM', false, { isElevated: true }),
     entry('hive-file-metadata', 'C:\\Windows\\System32\\config\\SAM', true),
-    entry('get-localgroupmember', 'Administrators', true, { bySid: true }),
+    entry('get-localgroupmember', 'Administrators', true,
+      { bySid: true, memberSids: [`${M}-500`, `${M}-1002`, `${M}-1008`] }),
     entry('sam-user.rename', 'SamStudent -> SamStudent2', true, { targetSid: STUDENT }),
     entry('sam-user.rename', 'SamStudent2 -> SamStudent', true, { targetSid: STUDENT }),
     entry('sam-inspector', 'open', true),
@@ -43,7 +54,13 @@ const base = {
     entry('whoami', '/user', true, { principalName: 'SamStudent', principalSid: STUDENT }),
     entry('runas', 'SamStudent', false, { code: 'ACCOUNT_DISABLED' }),
     entry('sam-user.update', 'SamStudent', true, { targetSid: STUDENT, targetEnabled: true }),
-    entry('cim-computersystem', 'WS01', true, { partOfDomain: false })
+    entry('cim-computersystem', 'WS01', true, { partOfDomain: false }),
+    entry('sam-user.set-password', 'SamStudent', true, {
+      targetSid: STUDENT,
+      passwordLastSetBefore: '2026-01-02T00:00:00.000Z',
+      passwordLastSetAfter: '2026-01-03T00:00:00.000Z'
+    }),
+    entry('get-localuser', 'SamStudent', true, { targetSid: STUDENT, targetEnabled: true })
   ] as unknown[],
   users: [
     user('labadmin', 1002, true), user('alice', 1003, true), user('bob', 1004, true),
@@ -85,6 +102,19 @@ describe('SamLabCheck', () => {
   });
   it('investigate passes for fixture accounts', async () => {
     expect((await checkMode('investigate', base)).passed).toBe(true);
+  });
+  it('passes every mode on the completed snapshot', async () => {
+    for (const mode of ['account-query', 'hive', 'rid-rename', 'password',
+      'disable-enable', 'token-persistence', 'boundary', 'investigate', 'restore']) {
+      const result = await checkMode(mode, structuredClone(base));
+      expect(result.passed, `${mode}: ${JSON.stringify(result.items)}`).toBe(true);
+    }
+  });
+  it('investigate fails when only SamStudent was queried (history reuse)', async () => {
+    const broken = structuredClone(base);
+    broken.audit = broken.audit.filter((a: any) =>
+      !['OldMaint', 'HelpDesk', 'MaintAdmin', 'MaintSvc'].includes(a.detail));
+    expect((await checkMode('investigate', broken)).passed).toBe(false);
   });
   it('investigate fails when HelpDesk leaves Administrators', async () => {
     const broken = { ...base, groups: [

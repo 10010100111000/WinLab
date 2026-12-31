@@ -18,6 +18,8 @@ const base = {
     entry('get-process', 'lsass.exe', true, { processes: [{ pid: 768, image: 'lsass.exe', user: 'SYSTEM', sessionId: 0 }] }),
     entry('get-process', 'powershell.exe', true, { processes: [{ pid: 4120, image: 'powershell.exe', user: 'labadmin', sessionId: 1 }] }),
     entry('get-ciminstance', "Win32_Process|Name='lsass.exe'", true),
+    entry('secpol', 'open', true),
+    entry('whoami', '/priv', true),
     entry('secedit-export', 'C:\\WinLab-LSA\\rights.inf', true),
     entry('whoami', '/user', true), entry('whoami', '/groups', true), entry('whoami', '/logonid', true),
     entry('lsa-inspector', 'open', true),
@@ -34,8 +36,12 @@ const base = {
       callerAuthenticationId: { highPart: 7, lowPart: 3 } }),
     entry('whoami', '/user', true, { principalName: 'alice', principalSid: ALICE }),
     entry('runas', 'alice', false, { targetName: 'alice', tokenIssued: false }),
+    entry('get-service', 'seclogon|Running', true),
+    entry('get-localuser', 'alice', true, { targetName: 'alice', targetSid: ALICE }),
+    entry('get-localuser', 'bob', true, { targetName: 'bob', targetSid: `${M}-1004` }),
     entry('get-winevent', '4624,4625', true, { eventIds: [4624, 4625] }),
-    entry('deviceguard-query', 'Win32_DeviceGuard', true)
+    entry('deviceguard-query', 'Win32_DeviceGuard', true),
+    entry('msinfo32', 'Microsoft Windows 11 Pro', true)
   ] as unknown[],
   lsass: { pid: 768, image: 'lsass.exe', user: 'SYSTEM', sessionId: 0 },
   desktop: { principalName: 'labadmin', principalSid: `${M}-1002`,
@@ -57,10 +63,12 @@ const base = {
     { record: 10, id: 4624, data: { TargetUserName: 'alice', LogonType: '2',
       AuthenticationPackageName: 'Negotiate', TargetLogonId: '0xa' } },
     { record: 11, id: 4625, data: { TargetUserName: 'alice', LogonType: '2',
+      AuthenticationPackageName: 'Negotiate', TargetLogonId: '0x0', Status: '0xC000006D' } },
+    { record: 12, id: 4625, data: { TargetUserName: 'bob', LogonType: '2',
       AuthenticationPackageName: 'Negotiate', TargetLogonId: '0x0', Status: '0xC000006D' } }
   ],
   rightsInfPresent: true,
-  rightsInf: 'SeInteractiveLogonRight = *S-1-5-32-544\nSeServiceLogonRight = *S-1-5-80-0\n',
+  rightsInf: 'SeInteractiveLogonRight = *S-1-5-32-544\nSeDenyInteractiveLogonRight =\nSeServiceLogonRight = *S-1-5-80-0\n',
   seclogon: { status: 'Running', startType: 'Manual' },
   protection: { lsaProtectionRunning: 'NotImplemented',
     credentialGuardConfigured: [0], credentialGuardRunning: [0],
@@ -94,6 +102,12 @@ describe('LsaLabCheck', () => {
   it('investigate fails while rights.inf remains', async () => {
     expect((await checkMode('investigate', base)).passed).toBe(false);
     expect((await checkMode('investigate', { ...base, rightsInfPresent: false })).passed).toBe(true);
+  });
+  it('passes rights/packages/protection on the completed snapshot', async () => {
+    for (const mode of ['rights', 'token-session', 'packages', 'protection']) {
+      const result = await checkMode(mode, structuredClone(base));
+      expect(result.passed, `${mode}: ${JSON.stringify(result.items)}`).toBe(true);
+    }
   });
   it('events fails when failure event fabricates a LogonId', async () => {
     const broken = { ...base, events: [base.events[0],

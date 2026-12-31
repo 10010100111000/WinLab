@@ -1,6 +1,7 @@
 # Lab 19：Windows 强制完整性控制（MIC）
 
 **模块：** Windows 安全模型　**预计时间：** 120–150 分钟
+> 验收说明：各 task 以实际操作证据（查询、访问结果、事件、状态改变）验收；文中练习/思考及完成条件中的解释部分为自查，不提交报告、不计验收。
 
 ## 实验介绍
 
@@ -63,7 +64,7 @@ Mandatory Label\Medium Mandatory Level   S-1-16-8192
 
 最后一项是完整性 RID 常量，不代表只要具有该 RID 就成为受保护进程；进程保护机制另有独立属性和限制。
 
-**练习：** 记录两个窗口的用户 SID、完整性 SID 和 Administrators 组属性（普通窗口 Administrators 为 deny-only）。回答：仅凭 High 标签能否证明进程以 SYSTEM 身份运行？不能，SYSTEM 的用户 SID 为 S-1-5-18，身份和完整性级别是不同字段。
+**练习（自查，不计验收）：** 记录两个窗口的用户 SID、完整性 SID 和 Administrators 组属性（普通窗口 Administrators 为 deny-only）。回答：仅凭 High 标签能否证明进程以 SYSTEM 身份运行？不能，SYSTEM 的用户 SID 为 S-1-5-18，身份和完整性级别是不同字段。
 
 ## Task 2：从进程列表观察完整性级别
 
@@ -86,7 +87,7 @@ Get-Process -Id $PID | Select-Object Id,ProcessName,SessionId
 
 观察器应展示 TokenIntegrityLevel 返回的 TOKEN_MANDATORY_LABEL，其中 Label 是 SID_AND_ATTRIBUTES；常见属性包括 SE_GROUP_INTEGRITY 和 SE_GROUP_INTEGRITY_ENABLED。TokenMandatoryPolicy 则是另一个独立字段。
 
-**练习：** 找出 labadmin 的普通进程、提升进程和 MIC Probe 预置的 alice 低完整性教学进程。记录各自 PID（教学进程记录用户 SID 与完整性 RID）、用户 SID、完整性 RID。不要因为用户名相同而将令牌视为同一个对象。
+**练习（自查，不计验收）：** 找出 labadmin 的普通进程、提升进程和 MIC Probe 预置的 alice 低完整性教学进程。记录各自 PID（教学进程记录用户 SID 与完整性 RID）、用户 SID、完整性 RID。不要因为用户名相同而将令牌视为同一个对象。
 
 ## Task 3：对象的完整性标签保存在哪里
 
@@ -120,7 +121,7 @@ S:(ML;;NW;;;HI)
 
 其他常见别名为 LW（Low）、ME（Medium）、SI（System）。无显式标签的对象通常按 Medium 完整性处理，不能当成 Untrusted。
 
-**练习：** 查询五个教学文件（icacls 逐个查看，或打开 `mic-probe` 看描述符表），分别记录 DACL 中 alice 的授权和标签。找出 DACL 相同但完整性级别不同的文件。
+**练习（自查）：** 用 icacls 逐个查询五个教学文件，分别记录 DACL 中 alice 的授权和标签（`mic-probe` 描述符表只作对照）。找出 DACL 相同但完整性级别不同的文件。
 
 ## Task 4：No Write Up 实际限制了什么
 
@@ -149,7 +150,7 @@ Add-Content -LiteralPath 'C:\WinLab-MIC\high.txt' -Value 'medium test'
 
 表格假定 DACL 允许、默认令牌强制策略有效、对象为 NW 标签且无其他限制。No Write Up 是禁止低完整性主体向更高完整性对象执行受限制的写访问，并不是禁止高完整性主体写入低完整性对象。
 
-**思考：** 如果低完整性进程能够读取高完整性文件，是否说明 MIC 失效？不是。默认 NW 主要限制写入，并不自动禁止读取。
+**思考（自查，不计验收）：** 如果低完整性进程能够读取高完整性文件，是否说明 MIC 失效？不是。默认 NW 主要限制写入，并不自动禁止读取。
 
 ## Task 5：No Read Up 与 No Execute Up
 
@@ -173,11 +174,11 @@ MIC Probe 提供一个 High 标签的虚构教学映像对象（alice DACL 授�
 
 注意：对象标签策略掩码与 TOKEN_MANDATORY_POLICY 的常量不是同一套字段。后者包括 TOKEN_MANDATORY_POLICY_NO_WRITE_UP（0x1）和 TOKEN_MANDATORY_POLICY_NEW_PROCESS_MIN（0x2），不能把后者的 0x2 解释为 No Read Up。
 
-**练习：** 解释为什么两个 High 文件对同一个 Medium 进程的读取结果可以不同。
+**练习（自查，不计验收）：** 解释为什么两个 High 文件对同一个 Medium 进程的读取结果可以不同。
 
 ## Task 6：使用原生工具调整教学文件标签
 
-在提升后的 PowerShell 中，只对预置的可恢复文件执行：
+先在 alice 的 PowerShell 中尝试同一修改，预期被拒绝（见下文 WRITE_OWNER 说明）；再在提升后的 PowerShell 中，只对预置的可恢复文件执行：
 
 ```powershell
 icacls.exe 'C:\WinLab-MIC\medium.txt' /setintegritylevel L
@@ -187,7 +188,7 @@ icacls.exe 'C:\WinLab-MIC\medium.txt'
 - `/setintegritylevel`：设置文件完整性级别。
 - `L`：Low；`M`：Medium；`H`：High。
 
-先记录原始标签（icacls 输出），再执行修改。预期 medium.txt 变为 Low 标签，DACL 中 alice 的 Modify ACE 不变。在 MIC Probe 重新点击「Run alice Low probe」，低完整性教学进程追加 medium.txt 预期成功。alice 本人尝试 `icacls ... /setintegritylevel L` 应被拒绝：Modify 不含 WRITE_DAC。
+先记录原始标签（icacls 输出），再执行修改。预期 medium.txt 变为 Low 标签，DACL 中 alice 的 Modify ACE 不变。在 MIC Probe 重新点击「Run alice Low probe」，低完整性教学进程追加 medium.txt 预期成功。alice 本人尝试 `icacls ... /setintegritylevel L` 应被拒绝：设置强制标签需要 WRITE_OWNER，Modify 既不含 WRITE_OWNER 也不含 WRITE_DAC。
 
 恢复：
 
@@ -201,7 +202,7 @@ icacls.exe 'C:\WinLab-MIC\medium.txt' /setintegritylevel M
 
 读取或设置完整性标签有专门的安全信息标志和授权要求。读取 LABEL_SECURITY_INFORMATION 通常需要 READ_CONTROL，设置通常需要 WRITE_OWNER，并受完整性标签赋值规则限制；不能简单认为只要启用 SeSecurityPrivilege 就能任意设置标签。向更高完整性赋值涉及额外限制及适用特权。实验不要求学生尝试任意提升令牌或系统对象标签。
 
-**练习：** 在修改前后分别记录 DACL 和标签，说明哪个字段的变化导致了低完整性写入结果改变。
+**练习（自查，不计验收）：** 在修改前后分别记录 DACL 和标签，说明哪个字段的变化导致了低完整性写入结果改变。
 
 ## Task 7：MIC 通过不代表 DACL 通过
 
@@ -219,7 +220,7 @@ icacls.exe 'C:\WinLab-MIC\medium.txt' /setintegritylevel M
 
 完整性控制不是额外授予访问权的机制。即使 MIC 通过，仍需满足对象访问控制、适用特权及其他约束。不要将完整性级别高低当作管理员权限的排序表。
 
-**练习：** bob 的 High 教学令牌（MIC Probe「Run bob High probe」，仅用于观察器对照，不代表普通 bob 能自行获取该令牌）是否一定能读取 alice 的文件？不能，需要查看 bob 的实际授权——探针读取 low.txt 应被 DACL 拒绝。
+**练习（自查，不计验收）：** bob 的 High 教学令牌（MIC Probe「Run bob High probe」，仅用于观察器对照，不代表普通 bob 能自行获取该令牌）是否一定能读取 alice 的文件？不能，需要查看 bob 的实际授权——探针读取 low.txt 应被 DACL 拒绝。
 
 ## Task 8：MIC、UAC 与应用隔离
 
@@ -231,7 +232,7 @@ MIC 与 UIPI（User Interface Privilege Isolation）相关但不相同。UIPI �
 
 MIC Probe「Show tokens / UIPI」展示令牌完整性级别和 UIPI 边界（Low 窗口向 High 窗口发消息受限，反之不受 UIPI 限制），仅解释边界，不要求构造跨进程消息或绕过限制。
 
-**练习：** 分别解释为什么以下推断不成立：High 等于 SYSTEM；Low 等于无权限；UAC 提升只修改完整性 SID；低完整性应用一定不能读取高完整性文件。
+**练习（自查，不计验收）：** 分别解释为什么以下推断不成立：High 等于 SYSTEM；Low 等于无权限；UAC 提升只修改完整性 SID；低完整性应用一定不能读取高完整性文件。
 
 ## Task 9：独立调查一次访问失败
 

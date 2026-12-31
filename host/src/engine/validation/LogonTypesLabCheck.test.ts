@@ -29,6 +29,11 @@ const ev = (record: number, id: number, type: string, name: string, extra = {}) 
 const base = {
   audit: [
     entry('runas', 'alice', true, { targetName: 'alice', logonType: 2, tokenIssued: true }),
+    entry('hostname', 'WS01', true, { principalName: 'alice', principalSid: ALICE }),
+    entry('secpol', 'open', true),
+    entry('get-scheduledtask', '\\WinLab\\BatchReport', true),
+    entry('get-scheduledtaskinfo', '\\WinLab\\BatchReport', true),
+    entry('get-ciminstance', "Win32_Service|Name='WinLabReport'", true),
     entry('whoami', '/user', true, { principalName: 'alice', principalSid: ALICE }),
     entry('whoami', '/logonid', true, { principalName: 'alice', principalSid: ALICE }),
     entry('get-winevent', '4624,4625', true, { eventIds: [4624, 4625],
@@ -84,7 +89,11 @@ const base = {
     SeBatchLogonRight: ['S-1-5-32-544', BATCH],
     SeServiceLogonRight: ['S-1-5-80-0', SVC],
     SeRemoteInteractiveLogonRight: ['S-1-5-32-544', 'S-1-5-32-555'],
-    SeDenyBatchLogonRight: [] as string[]
+    SeDenyInteractiveLogonRight: [] as string[],
+    SeDenyNetworkLogonRight: [] as string[],
+    SeDenyBatchLogonRight: [] as string[],
+    SeDenyServiceLogonRight: [] as string[],
+    SeDenyRemoteInteractiveLogonRight: [] as string[]
   },
   events: [
     ev(1, 4624, '2', 'alice', { TargetLogonId: '0x101', TargetUserSid: ALICE }),

@@ -1,6 +1,7 @@
 # Lab 21：LSA 与 LSASS
 
 **模块：Windows 身份验证 | 建议时长：100–120 分钟**
+> 验收说明：各 task 以实际操作证据（查询、访问结果、事件、状态改变）验收；文中练习/思考及完成条件中的解释部分为自查，不提交报告、不计验收。
 
 你在登录界面输入密码，随后进入桌面。打开命令提示符执行 `whoami`，程序便知道你是谁。但命令提示符并没有再次询问密码。为什么？
 
@@ -108,7 +109,7 @@ whoami /logonid
 
 打开 `lsa-inspector`，查看当前令牌的 `TokenUser`、`TokenGroups`、`TokenStatistics.AuthenticationId` 和 `TokenType`。AuthenticationId 是关联登录会话的 LUID，在本机当前启动周期内解释；不是账户 SID，也不是跨机器全局标识。
 
-**思考：** alice 的密码被重置后，已经运行的记事本为什么不会立即失去用户 SID？因为令牌记录的是已经建立的安全上下文，而不是每次访问文件时重新验证密码。
+**思考（自查，不计验收）：** alice 的密码被重置后，已经运行的记事本为什么不会立即失去用户 SID？因为令牌记录的是已经建立的安全上下文，而不是每次访问文件时重新验证密码。
 
 **完成条件：** 正确关联当前进程、令牌和登录会话，区分用户 SID、登录 SID 与 AuthenticationId。
 
@@ -255,7 +256,7 @@ Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_D
 
 ## Task 9：独立调查与结课
 
-实验预置三条记录：alice 成功通过 runas 建立新上下文；bob 因错误凭据或账户限制未成功登录；labadmin 原窗口继续运行。学员不再获得逐条命令提示，需要完成以下调查：
+三条记录：alice 成功通过 runas 建立新上下文；bob 由学员做一次受控失败登录（错误密码 runas，产生 4625）；labadmin 原窗口继续运行。需要完成以下调查：
 
 1. 确认本机账户命名空间和三个账户的状态。
 2. 找到 LSASS 的进程记录，记录 PID 与终端服务会话编号。
@@ -264,7 +265,7 @@ Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_D
 5. 解释为什么失败登录不应产生成功登录令牌，以及原窗口为何没有改变身份。
 6. 写出当前系统保护状态的证据，标记无法确认的项目。
 
-提交简短调查报告：账户、进程、登录会话、身份验证结果、证据来源、尚不能确定的结论。关闭 runas 启动的教学窗口，删除自己导出的 rights.inf；不要清空安全日志或修改系统保护。
+调查结论为自查，不提交报告；验收以账户/进程查询、alice 成功与 bob 失败事件、rights.inf 删除为准。关闭 runas 启动的教学窗口；不要清空安全日志或修改系统保护。
 
 ## 开发者附录（不向学员展示）
 
