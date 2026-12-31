@@ -1983,7 +1983,7 @@
 
   /* ================================================================ sc */
   const SC_START = { Automatic: '2   AUTO_START', AutomaticDelayedStart: '2   AUTO_START  (DELAYED)', Manual: '3   DEMAND_START', Disabled: '4   DISABLED' };
-  function scTypeLine(s) { const p = WS.services ? WS.services.pathOf(s.name) : ''; return /svchost/i.test(p) ? '30  WIN32' : '10  WIN32_OWN_PROCESS'; }
+  function scTypeLine(s) { return s.serviceType === 'share' ? '20  WIN32_SHARE_PROCESS' : '10  WIN32_OWN_PROCESS'; }
   function scState(io, s, display) {
     io.writeLine(`\nSERVICE_NAME: ${s.name}`);
     if (display) io.writeLine(`DISPLAY_NAME: ${s.display}`);
@@ -2016,7 +2016,7 @@
       const s = WS.svc.get(name || '');
       if (!s) return notFound('OpenService');
       io.writeLine('[SC] QueryServiceConfig SUCCESS\n');
-      io.writeLine(`SERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        START_TYPE         : ${SC_START[s.startType]}\n        ERROR_CONTROL      : 1   NORMAL\n        BINARY_PATH_NAME   : ${WS.services ? WS.services.pathOf(s.name) : ''}\n        LOAD_ORDER_GROUP   :\n        TAG                : 0\n        DISPLAY_NAME       : ${s.display}`);
+      io.writeLine(`SERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        START_TYPE         : ${SC_START[s.startType]}\n        ERROR_CONTROL      : 1   NORMAL\n        BINARY_PATH_NAME   : ${s.path || ''}\n        LOAD_ORDER_GROUP   :\n        TAG                : 0\n        DISPLAY_NAME       : ${s.display}`);
       io.writeLine(`        DEPENDENCIES       : ${s.dependsOn.join('\n                           : ')}`);
       io.writeLine(`        SERVICE_START_NAME : ${s.logon === 'Local System' ? 'LocalSystem' : 'NT AUTHORITY\\' + s.logon.replace(/ /g, '')}`);
       return 0;
@@ -2026,7 +2026,7 @@
       if (!s) return notFound('StartService: OpenService');
       if (s.status === 'Running') { io.writeLine('[SC] StartService FAILED 1056:\n\nAn instance of the service is already running.\n'); return 1056; }
       const r = await WS.svc.start(s.name);
-      if (!r.ok) { io.writeLine(`[SC] StartService FAILED ${r.code === 1058 ? 1058 : 1068}:\n\n${r.detail}\n`); return 1058; }
+      if (!r.ok) { const code = typeof r.code === 'number' ? r.code : 1068; io.writeLine(`[SC] StartService FAILED ${code}:\n\n${r.detail || r.error}\n`); return code; }
       io.writeLine(`\nSERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        STATE              : 2  START_PENDING\n                                (NOT_STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)\n        WIN32_EXIT_CODE    : 0  (0x0)\n        SERVICE_EXIT_CODE  : 0  (0x0)\n        CHECKPOINT         : 0x0\n        WAIT_HINT          : 0x7d0\n        PID                : ${1000 + U.hashStr(s.name) % 4000}\n        FLAGS              :`);
       return 0;
     }
@@ -2036,7 +2036,8 @@
       if (s.status !== 'Running') { io.writeLine('[SC] ControlService FAILED 1062:\n\nThe service has not been started.\n'); return 1062; }
       if (!s.canStop) { io.writeLine('[SC] ControlService FAILED 1052:\n\nThe requested control is not valid for this service.\n'); return 1052; }
       if (WS.svc.dependents(s.name).some(d => d.status === 'Running')) { io.writeLine('[SC] ControlService FAILED 1051:\n\nA stop control has been sent to a service that other running services are dependent on.\n'); return 1051; }
-      await WS.svc.stop(s.name);
+      const r = await WS.svc.stop(s.name);
+      if (!r.ok) { const code = typeof r.code === 'number' ? r.code : 5; io.writeLine(`[SC] ControlService FAILED ${code}:\n\n${r.detail || r.error}\n`); return code; }
       io.writeLine(`\nSERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        STATE              : 3  STOP_PENDING\n                                (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)\n        WIN32_EXIT_CODE    : 0  (0x0)\n        SERVICE_EXIT_CODE  : 0  (0x0)\n        CHECKPOINT         : 0x0\n        WAIT_HINT          : 0x0`);
       return 0;
     }
@@ -2051,8 +2052,17 @@
       const map = { auto: 'Automatic', demand: 'Manual', disabled: 'Disabled', 'delayed-auto': 'AutomaticDelayedStart' };
       const v = map[lc(a[i + 1])];
       if (!v) { io.writeLine('[SC] ChangeServiceConfig FAILED 87:\n\nThe parameter is incorrect.\n'); return 87; }
-      WS.svc.setStartup(s.name, v);
+      const r = WS.svc.setStartup(s.name, v);
+      if (!r.ok) { const code = typeof r.code === 'number' ? r.code : 5; io.writeLine(`[SC] ChangeServiceConfig FAILED ${code}:\n\n${r.detail || r.error}\n`); return code; }
       io.writeLine('[SC] ChangeServiceConfig SUCCESS');
+      return 0;
+    }
+    if (cmd === 'sdshow') {
+      const s = WS.svc.get(name || '');
+      if (!s) return notFound('OpenService');
+      const r = WS.svc.sdshow(s.name);
+      if (!r || !r.ok) { io.writeLine(`[SC] QueryServiceObjectSecurity FAILED ${r && r.code || 5}:\n\n${r && r.error || 'Access is denied.'}\n`); return r && r.code || 5; }
+      io.writeLine(r.sddl + '\n');
       return 0;
     }
     io.writeLine('DESCRIPTION:\n        SC is a command line program used for communicating with the\n        Service Control Manager and services.\nUSAGE:\n        sc <server> [command] [service name] <option1> <option2>...\n\n        Commands:\n          query-----------Queries the status for a service, or\n                          enumerates the status for types of services.\n          queryex---------Queries the extended status for a service.\n          start-----------Starts a service.\n          stop------------Sends a STOP request to a service.\n          config----------Changes the configuration of a service (persistent).\n          qc--------------Queries the configuration information for a service.');

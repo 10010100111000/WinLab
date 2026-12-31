@@ -73,6 +73,11 @@
   WS.svc.on('status', (name, status) => {
     if (status !== 'Stopped') return;
     release('svc:' + name);
+    const stopped = WS.svc.get(name);
+    const group = stopped && (String(stopped.path).match(/-k\s+(\S+)/i) || [])[1];
+    if (group && !WS.svc.list().some(x => x.status === 'Running'
+      && new RegExp('-k\\s+' + group + '\\b', 'i').test(String(x.path))))
+      release('svchost:' + group.toLowerCase());
     for (const c of custom()) if (c.startWith === 'service:' + name) release('custom:' + c.id);
   });
 
@@ -423,8 +428,14 @@
         principalSid: serviceToken.principalSid, accountAuthority: serviceToken.accountAuthority
       } : {};
       if (/^svchost\.exe$/i.test(image)) {
+        // One host process per -k group: services sharing a group
+        // share a PID, as tasklist /svc shows on real Windows.
+        const group = (raw.match(/-k\s+(\S+)/i) || [])[1] || s.name;
+        const hostKey = 'svchost:' + group.toLowerCase();
+        const existingHost = out.find(p => p.key === hostKey);
+        if (existingHost) { existingHost.services.push(s.name); continue; }
         const [cpu, mem] = SVCHOST_USE[s.name] || [0, 1400 + U.hashStr(s.name) % 2600];
-        add('svc:' + s.name, { image: 'svchost.exe', path: SYS32 + 'svchost.exe', description: 'Host Process for Windows Services', user,
+        add(hostKey, { image: 'svchost.exe', path: SYS32 + 'svchost.exe', description: 'Host Process for Windows Services', user,
           ...tokenFields, session: 0, cpuBase: cpu, memBase: mem, threads: 4 + U.hashStr(s.name) % 12,
           handles: 120 + U.hashStr(s.name) % 600, services: [s.name], parentKey: 'services', cmdLine: raw, critical: s.name === 'DcomLaunch' || s.name === 'RpcSs',
           defaultPriority: 'Normal' });

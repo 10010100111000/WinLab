@@ -635,3 +635,119 @@ test('Lab 06 UAC', async ({ page }) => {
   expect(out).toContain('High Mandatory Level');
   await check(page, 'complete');
 });
+
+/* Lab 07: services. Expected values per Microsoft docs:
+ * - sc.exe query STATE 4 RUNNING / 1 STOPPED, TYPE 10 own / 20 share;
+ *   qc START_TYPE 2 AUTO_START (DELAYED) / 3 DEMAND_START / 4 DISABLED.
+ * - Disabled service start fails 1058; stopping with running
+ *   dependents fails 1051 without -Force. [sc / Stop-Service]
+ * - Win32_Service ProcessId 0 when stopped; StartMode Auto/Manual.
+ * - Service-object DACL: standard user query allowed, stop denied. */
+test('Lab 07 services', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-services');
+  await openPowerShell(page);
+
+  // Task 1: EventLog shared/running + services.msc GUI tabs
+  let out = await runPs(page, 'sc.exe query EventLog');
+  expect(out).toContain('20  WIN32_SHARE_PROCESS');
+  expect(out).toContain('4  RUNNING');
+  await runPs(page, 'services.msc');
+  const svcWin = page.locator('.win:visible').filter({ hasText: /Services \(Local\)|服务/ }).last();
+  await expect(svcWin).toBeVisible({ timeout: 30_000 });
+  await expect(svcWin.getByText('WinLab 教学服务').first()).toBeVisible({ timeout: 30_000 });
+  await svcWin.getByText('WinLab 教学服务').first().dblclick();
+  const props = page.locator('.dlg:visible, .win:visible').filter({ hasText: /WinLabDemo/ }).last();
+  await expect(props).toBeVisible({ timeout: 30_000 });
+  for (const tab of [/^(General|常规)$/, /^(Log On|登录)$/, /^(Recovery|恢复)$/, /^(Dependencies|依存关系)$/]) {
+    await expect(props.getByText(tab).first()).toBeVisible();
+  }
+  await props.getByRole('button', { name: /^(Cancel|取消|OK|确定)$/ }).last().click();
+  await check(page, 'Task 2');
+
+  // Task 2: enumerate, stopped object exists with ProcessId 0
+  out = await runPs(page, "Get-CimInstance -ClassName Win32_Service -Filter \"Name='WinLabDemo'\" | Select-Object Name, State, StartMode, StartName, PathName, ProcessId | Format-List | Out-String -Width 200");
+  expect(out).toMatch(/State\s*:\s*Stopped/);
+  expect(out).toMatch(/StartMode\s*:\s*Manual/);
+  expect(out).toContain('NT AUTHORITY\\LocalService');
+  expect(out).toContain('C:\\WinLab\\Service\\WinLabDemo.exe');
+  expect(out).toMatch(/ProcessId\s*:\s*0/);
+  await check(page, 'Task 3');
+
+  // Task 3: elevated start, PID association, shared host same PID
+  await elevate(page);
+  const elevWin = termWindow(page, /Administrator:.*PowerShell/);
+  await expect(elevWin).toBeVisible({ timeout: 30_000 });
+  const runElev = async (line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = elevWin.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  out = await runElev('Start-Service -Name WinLabDemo; sc.exe queryex WinLabDemo');
+  expect(out).toContain('4  RUNNING');
+  expect(out).toMatch(/PID\s*:\s*[1-9]\d*/);
+  out = await runElev('tasklist /svc /fi "imagename eq svchost.exe"');
+  expect(out).toContain('WinLabHostA');
+  expect(out).toContain('WinLabHostB');
+  await check(page, 'Task 4');
+
+  // Task 4: startup type vs state, disabled 1058, restore manual
+  out = await runElev('Stop-Service -Name WinLabDemo; Set-Service -Name WinLabDemo -StartupType Automatic; Get-Service WinLabDemo | Select-Object Name, Status, StartType | Format-List | Out-String');
+  expect(out).toMatch(/Status\s*:\s*Stopped/);
+  expect(out).toMatch(/StartType\s*:\s*Automatic/);
+  out = await runElev("Set-Service -Name WinLabDemo -StartupType Disabled; sc.exe start WinLabDemo; Set-Service -Name WinLabDemo -StartupType Manual; Start-Service -Name WinLabDemo; Get-Service WinLabDemo | Select-Object Status, StartType | Format-List | Out-String");
+  expect(out).toContain('1058');
+  expect(out).toMatch(/Status\s*:\s*Running/);
+  expect(out).toMatch(/StartType\s*:\s*Manual/);
+  await check(page, 'Task 5');
+
+  // Task 5: service identity LocalService vs operator labadmin
+  out = await runElev("$s = Get-CimInstance Win32_Service -Filter \"Name='WinLabDemo'\"; $p = Get-CimInstance Win32_Process -Filter \"ProcessId=$($s.ProcessId)\"; Invoke-CimMethod -InputObject $p -MethodName GetOwner | Format-List | Out-String; whoami");
+  expect(out).toMatch(/LOCAL SERVICE|LocalService/i);
+  expect(out).toContain('ws01\\labadmin');
+  await check(page, 'Task 6');
+
+  // Task 6: registry mirror matches SCM config
+  out = await runElev('sc.exe qc WinLabDemo; reg query "HKLM\\SYSTEM\\CurrentControlSet\\Services\\WinLabDemo"');
+  expect(out).toContain('3   DEMAND_START');
+  expect(out).toContain('C:\\WinLab\\Service\\WinLabDemo.exe');
+  expect(out).toContain('NT AUTHORITY\\LocalService');
+  expect(out).toMatch(/Start\s+REG_DWORD\s+0x0*3\b/);
+  await check(page, 'Task 7');
+
+  // Task 7: dependencies both directions
+  out = await runElev('Get-Service -Name EventLog -DependentServices | Select-Object -ExpandProperty Name; Get-Service -Name WinLabReport -RequiredServices | Select-Object -ExpandProperty Name');
+  expect(out).toContain('WinLabReport');
+  expect(out).toContain('EventLog');
+  await check(page, 'Task 8');
+
+  // Task 8: alice query ok, sdshow, file RX, stop denied; admin restart
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\alice "cmd.exe /d /k title WinLab-Alice"');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('WinLab2026!');
+  await psWin.locator('.term-kbd').press('Enter');
+  const aliceWin = await typeIn(page, 'WinLab-Alice', 'sc.exe query WinLabDemo & sc.exe sdshow WinLabDemo & icacls C:\\WinLab\\Service\\WinLabDemo.exe & sc.exe stop WinLabDemo');
+  await expect(aliceWin).toContainText('4  RUNNING', { timeout: 30_000 });
+  await expect(aliceWin).toContainText('D:(A;;', { timeout: 30_000 });
+  await expect(aliceWin).toContainText('BUILTIN\\Users:(RX)', { timeout: 30_000 });
+  await expect(aliceWin).toContainText(/FAILED 5|Access is denied/, { timeout: 30_000 });
+  await typeIn(page, 'WinLab-Alice', 'exit');
+  out = await runElev('sc.exe stop WinLabDemo; sc.exe start WinLabDemo; sc.exe query WinLabDemo');
+  expect(out).toContain('4  RUNNING');
+  await check(page, 'Task 9');
+
+  // Task 9: independent investigation of WinLabReport
+  out = await runElev("Get-CimInstance -ClassName Win32_Service -Filter \"Name='WinLabReport'\" | Select-Object Name, DisplayName, State, StartMode, StartName, PathName, ProcessId | Format-List | Out-String -Width 200; icacls C:\\WinLab\\Service\\WinLabReport.exe");
+  expect(out).toMatch(/State\s*:\s*Running/);
+  expect(out).toContain('NT AUTHORITY\\NetworkService');
+  expect(out).toContain('C:\\WinLab\\Service\\WinLabReport.exe');
+  expect(out).toMatch(/ProcessId\s*:\s*[1-9]\d*/);
+  expect(out).toContain('BUILTIN\\Users:(RX)');
+  await check(page, 'complete');
+});

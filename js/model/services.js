@@ -34,29 +34,145 @@
   const pathOf = name => { const c = cat(name); return (c && c.path) || PATHS[c ? c.name : name] || SVCHOST('netsvcs'); };
 
   const manager = () => WS.kvm?.machine()?.services;
-  const startupName = type => ({ auto: 'Automatic', disabled: 'Disabled', manual: 'Manual' })[type] || 'Manual';
+  const startupName = service => service.startupType === 'auto' && service.delayedAutoStart
+    ? 'AutomaticDelayedStart'
+    : ({ auto: 'Automatic', disabled: 'Disabled', manual: 'Manual' })[service.startupType] || 'Manual';
+  const startupLabel = service => startupName(service) === 'AutomaticDelayedStart'
+    ? 'Automatic (Delayed Start)' : startupName(service);
   function kernelView(service) {
     return { name: service.name, display: service.displayName, description: service.description,
-      startup: startupName(service.startupType), startType: startupName(service.startupType),
-      status: service.status === 'running' ? 'Running' : 'Stopped', logon: cat(service.name)?.logon || 'LocalSystem',
-      path: pathOf(service.name), canStop: service.status === 'running' && !service.unstoppable,
+      startup: startupLabel(service), startType: startupName(service),
+      status: service.status === 'running' ? 'Running' : 'Stopped',
+      logon: service.logonAccount || cat(service.name)?.logon || 'Local System',
+      path: service.binaryPath || pathOf(service.name),
+      serviceType: service.serviceType || (/svchost/i.test(pathOf(service.name)) ? 'share' : 'own'),
+      securityDescriptor: service.securityDescriptor || [],
+      canStop: service.status === 'running' && !service.unstoppable,
       dependsOn: service.dependsOn, dependents: service.dependents };
   }
-  async function changeKernelService(name, action, opts) {
+
+  /* Lab 07 fixture services, registered into the kernel SCM (the one
+   * authority services.msc / Get-Service / sc.exe / Win32_Service all
+   * read). EventLog is the shared-process system service the lesson
+   * observes; WinLabDemo/WinLabReport are own-process teaching
+   * services; WinLabHostA/B share one svchost -k group. */
+  const LAB_SERVICES = [
+    { name: 'EventLog', displayName: 'Windows Event Log', defaultStartupType: 'auto',
+      logonAccount: 'Local Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k LocalServiceNetworkRestricted -p',
+      serviceType: 'share', initialStatus: 'running',
+      description: 'This service manages events and event logs. It supports logging events, querying events, subscribing to events, archiving event logs, and managing event metadata.' },
+    { name: 'WinLabDemo', displayName: 'WinLab 教学服务', defaultStartupType: 'manual',
+      logonAccount: 'Local Service', binaryPath: 'C:\\WinLab\\Service\\WinLabDemo.exe',
+      serviceType: 'own', initialStatus: 'stopped',
+      description: 'WinLab teaching service used to observe the service lifecycle.' },
+    { name: 'WinLabReport', displayName: 'WinLab 报告服务', defaultStartupType: 'manual',
+      logonAccount: 'Network Service', binaryPath: 'C:\\WinLab\\Service\\WinLabReport.exe',
+      serviceType: 'own', initialStatus: 'running', dependsOn: ['EventLog'],
+      description: 'WinLab reporting service used for the independent investigation.' },
+    { name: 'WinLabHostA', displayName: 'WinLab 共享宿主服务 A', defaultStartupType: 'manual',
+      logonAccount: 'Local Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k WinLabShared -p',
+      serviceType: 'share', initialStatus: 'running',
+      description: 'Teaching service sharing a svchost process with WinLabHostB.' },
+    { name: 'WinLabHostB', displayName: 'WinLab 共享宿主服务 B', defaultStartupType: 'manual',
+      logonAccount: 'Local Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k WinLabShared -p',
+      serviceType: 'share', initialStatus: 'running',
+      description: 'Teaching service sharing a svchost process with WinLabHostA.' }
+  ];
+  let labSeededFor = null;
+  function syncRegistry(view) {
+    if (!WS.registry) return;
+    const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + view.name;
+    const start = view.startType === 'Disabled' ? 4 : view.startType === 'Manual' ? 3 : 2;
     try {
-      const service = await manager()[action](name, opts);
+      WS.registry.setValue(key, 'Type', 'REG_DWORD', view.serviceType === 'share' ? 0x20 : 0x10);
+      WS.registry.setValue(key, 'Start', 'REG_DWORD', start);
+      WS.registry.setValue(key, 'DelayedAutoStart', 'REG_DWORD', view.startType === 'AutomaticDelayedStart' ? 1 : 0);
+      WS.registry.setValue(key, 'ImagePath', 'REG_EXPAND_SZ', view.path);
+      WS.registry.setValue(key, 'DisplayName', 'REG_SZ', view.display);
+      WS.registry.setValue(key, 'Description', 'REG_SZ', view.description || '');
+      WS.registry.setValue(key, 'ObjectName', 'REG_SZ',
+        view.logon === 'Local System' ? 'LocalSystem' : 'NT AUTHORITY\\' + view.logon.replace(/ /g, ''));
+      if (view.dependsOn && view.dependsOn.length)
+        WS.registry.setValue(key, 'DependOnService', 'REG_MULTI_SZ', view.dependsOn);
+      else WS.registry.deleteValue(key, 'DependOnService');
+    } catch (e) { /* registry mirror is best-effort during boot */ }
+  }
+  function publish() {
+    try {
+      const machine = WS.kvm && WS.kvm.machine();
+      if (!machine || !manager()) return;
+      const registry = {};
+      for (const name of ['WinLabDemo', 'WinLabReport', 'EventLog']) {
+        const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + name;
+        const values = {};
+        if (WS.registry) for (const v of WS.registry.listValues(key)) values[v.name] = v.data;
+        registry[name] = values;
+      }
+      let fileAcl = null;
+      try {
+        const sec = WS.fs.getSecurity('C:\\WinLab\\Service\\WinLabReport.exe');
+        fileAcl = { owner: sec.owner, aces: (sec.aces || []).map(a => ({ sid: a.sid, type: a.type, rights: a.rights })) };
+      } catch (e) { /* fixture file may not exist outside Lab 07 */ }
+      machine.setVolatile('lab.services', {
+        audit: manager().auditEntries ? manager().auditEntries() : [],
+        registry, fileAcl
+      });
+    } catch (e) { /* checker snapshot is best-effort */ }
+  }
+  function ensureLabServices() {
+    const machine = WS.kvm && WS.kvm.machine();
+    if (!machine || !manager()) return;
+    if (!WS.context || WS.context.labId !== 'windows-services') return;
+    if (labSeededFor === machine) { return; }
+    labSeededFor = machine;
+    for (const def of LAB_SERVICES) {
+      if (!manager().has(def.name)) {
+        const { initialStatus, ...plugin } = def;
+        manager().register(plugin);
+      }
+    }
+    for (const def of LAB_SERVICES) {
+      const view = manager().get(def.name);
+      syncRegistry(kernelView(view));
+      if (def.initialStatus === 'running' && view.status !== 'running' && view.startupType !== 'disabled') {
+        manager().start(def.name).then(() => { WS.store.changed('services'); publish(); }).catch(() => {});
+      }
+    }
+    publish();
+  }
+  /** Caller token for service-object access checks: the identity that
+   * owns the current terminal/GUI action (filtered vs elevated vs
+   * runas are distinct), falling back to the desktop session. */
+  function callerToken() {
+    const identity = (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session;
+    if (!identity || !identity.principalSid) return undefined;
+    const token = identity.uac && identity.uac.currentToken;
+    return {
+      tokenSids: (token && token.tokenSids) || identity.tokenSids || [identity.principalSid],
+      denyOnlySids: (token && token.denyOnlySids) || []
+    };
+  }
+  async function changeKernelService(name, action, opts = {}) {
+    ensureLabServices();
+    try {
+      const service = await manager()[action](name, { ...opts, caller: opts.system ? undefined : callerToken() });
+      syncRegistry(kernelView(service)); publish();
       const status = kernelView(service).status;
       WS.store.changed('services');
       for (const hook of statusHooks) hook(service.name, status);
       return { ok: true, changed: true };
     } catch (error) {
-      return { ok: false, code: error.code, error: error.message };
+      publish();
+      return { ok: false, code: error.code, error: error.message, detail: error.message };
     }
   }
 
   function list(pattern) {
+    ensureLabServices();
     const re = pattern ? WS.util.wildcardToRegex(pattern) : null;
-    return manager().list().map(kernelView).filter(service => !re || re.test(service.name) || re.test(service.display));
+    const out = manager().list().map(kernelView).filter(service => !re || re.test(service.name) || re.test(service.display));
+    publish();
+    return out;
   }
 
   function find(name) {
@@ -82,14 +198,34 @@
   }
 
   /** type: Automatic | AutomaticDelayedStart | Manual | Disabled, or a services.msc label. */
-  function setStartup(name, type) {
+  function setStartup(name, type, opts = {}) {
+    ensureLabServices();
     try {
       const startup = { Automatic: 'auto', AutomaticDelayedStart: 'auto', Manual: 'manual', Disabled: 'disabled' }[type];
       if (!startup) return { ok: false, error: 'Invalid service startup type.' };
-      manager().setStartupType(name, startup);
+      const service = manager().setStartupType(name, startup, {
+        delayedAutoStart: type === 'AutomaticDelayedStart',
+        caller: opts.system ? undefined : callerToken()
+      });
+      syncRegistry(kernelView(service)); publish();
       WS.store.changed('services');
       return { ok: true };
-    } catch (error) { return { ok: false, code: error.code, error: error.message }; }
+    } catch (error) { publish(); return { ok: false, code: error.code, error: error.message, detail: error.message }; }
+  }
+
+  /** sc.exe sdshow SDDL for the service-object DACL. Rights letters
+   * follow the service-object SDDL table (RP/WP/CC/DC/LC/SW/LO/CR). */
+  function sdshow(name) {
+    ensureLabServices();
+    const service = manager().get(name);
+    if (!service) return null;
+    if (manager().accessCheck && !manager().accessCheck(name, 'readSecurity', callerToken()))
+      return { ok: false, code: 5, error: 'Access is denied.' };
+    const letters = { queryStatus: 'LC', queryConfig: 'CC', start: 'RP', stop: 'WP', changeConfig: 'DC', readSecurity: 'RC' };
+    const aliases = { 'S-1-5-18': 'SY', 'S-1-5-32-544': 'BA', 'S-1-5-32-545': 'BU', 'S-1-5-11': 'AU' };
+    const aces = (service.securityDescriptor || []).map(ace =>
+      `(${ace.type === 'deny' ? 'D' : 'A'};;${ace.rights.map(r => letters[r] || '').join('')};;;${aliases[ace.sid] || ace.sid})`).join('');
+    return { ok: true, sddl: `D:${aces}` };
   }
 
   WS.svc = {
@@ -102,14 +238,15 @@
     timeScale: 1,
     /** How many times a service terminated unexpectedly since the last boot. */
     failures: () => 0,
-    get: name => { const service = manager().get(name); return service ? kernelView(service) : null; },
+    get: name => { ensureLabServices(); const service = manager().get(name); return service ? kernelView(service) : null; },
+    sdshow, ensureLabServices,
     isRunning: name => { return manager()?.get(name)?.status === 'running'; },
     start, stop, restart, setStartup, dependents: name => (manager().get(name)?.dependents || []).map(key => WS.svc.get(key)).filter(Boolean),
     /** on('status', (name, status) => ...) fires when a service starts or stops outside a boot (boot uses WS.sys.on('boot')). */
     on(event, fn) { if (event === 'status') statusHooks.push(fn); },
     /** Used by models when a role (e.g. AD DS) brings its services up outside a feature install. */
     reset(name) {
-      return manager()?.has(name) ? changeKernelService(name, 'start') : notFound(name);
+      ensureLabServices(); return manager()?.has(name) ? changeKernelService(name, 'start', { system: true }) : notFound(name);
     }
   };
 })();

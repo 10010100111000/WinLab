@@ -227,12 +227,34 @@ loopback                 127
       ace(USERS_SID, 'M', false, false)] };
     root.children.winlab = winlab;
   }
+  /** Lab 07 (windows-services) seed: C:\\WinLab\\Service with the two
+   * teaching service binaries. Administrators/SYSTEM Full, Users
+   * Read & execute, protected DACL: Alice can read/execute the
+   * program file but cannot modify it or its directory. */
+  function seedServicesLab(root) {
+    const exe = name => {
+      const f = F(name, 'MZ WinLab teaching service binary\r\n');
+      f.security = { owner: ADMIN_SID, protected: true, aces: [
+        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'), ace(USERS_SID, 'RX')] };
+      return f;
+    };
+    const dir = D('Service', exe('WinLabDemo.exe'), exe('WinLabReport.exe'));
+    dir.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', true, true)] };
+    const winlab = D('WinLab', dir);
+    winlab.security = { owner: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', true, true)] };
+    root.children.winlab = winlab;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
     if (WS.context && WS.context.labId === 'windows-filesystem') seedFilesystemLab(c, files);
     if (WS.context && WS.context.labId === 'windows-access') seedAccessLab(c);
     if (WS.context && WS.context.labId === 'windows-uac') seedUacLab(c);
+    if (WS.context && WS.context.labId === 'windows-services') seedServicesLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;

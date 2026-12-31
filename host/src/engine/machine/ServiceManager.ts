@@ -18,12 +18,30 @@ export interface ServiceLifecycleContext {
   readonly ports: PortBindingTable;
 }
 
+export type ServiceRight = 'queryStatus' | 'queryConfig' | 'start' | 'stop' | 'changeConfig' | 'readSecurity';
+export interface ServiceAce { readonly sid: string; readonly type: 'allow' | 'deny'; readonly rights: readonly ServiceRight[] }
+export interface ServiceCaller { readonly tokenSids: readonly string[]; readonly denyOnlySids?: readonly string[] }
+export class ServiceError extends Error {
+  constructor(readonly code: number, message: string) { super(message); this.name = 'ServiceError'; }
+}
+export const DEFAULT_SERVICE_DACL: readonly ServiceAce[] = [
+  { sid: 'S-1-5-18', type: 'allow', rights: ['queryStatus','queryConfig','start','stop','changeConfig','readSecurity'] },
+  { sid: 'S-1-5-32-544', type: 'allow', rights: ['queryStatus','queryConfig','start','stop','changeConfig','readSecurity'] },
+  { sid: 'S-1-5-32-545', type: 'allow', rights: ['queryStatus','queryConfig','readSecurity'] },
+  { sid: 'S-1-5-11', type: 'allow', rights: ['queryStatus','queryConfig','readSecurity'] }
+];
+
 export interface ServicePluginDefinition {
   readonly name: string;
   readonly displayName: string;
   readonly description?: string;
   readonly roleId?: string;
   readonly defaultStartupType: ServiceStartupType;
+  readonly delayedAutoStart?: boolean;
+  readonly logonAccount?: string;
+  readonly binaryPath?: string;
+  readonly serviceType?: 'own' | 'share';
+  readonly securityDescriptor?: readonly ServiceAce[];
   readonly dependsOn?: readonly string[];
   readonly unstoppable?: boolean;
   readonly ports?:
@@ -39,6 +57,11 @@ export interface ServiceView {
   readonly description: string;
   readonly roleId: string | null;
   readonly startupType: ServiceStartupType;
+  readonly delayedAutoStart: boolean;
+  readonly logonAccount: string;
+  readonly binaryPath: string;
+  readonly serviceType: 'own' | 'share';
+  readonly securityDescriptor: ServiceAce[];
   readonly status: ServiceRuntimeStatus;
   readonly dependsOn: string[];
   readonly dependents: string[];
@@ -49,12 +72,18 @@ export interface ServiceView {
 
 export interface PersistedServiceConfig {
   readonly startupType: ServiceStartupType;
+  readonly delayedAutoStart?: boolean;
+}
+export interface ServiceAuditEntry {
+  readonly action: string; readonly serviceName: string; readonly ok: boolean;
+  readonly code?: number; readonly callerSids?: string[];
 }
 
 interface InternalServiceRecord {
   readonly plugin: ServicePluginDefinition;
   // Persistent configuration
   startupType: ServiceStartupType;
+  delayedAutoStart: boolean;
   // Volatile RAM state
   status: ServiceRuntimeStatus;
   lastError: string | null;
@@ -71,6 +100,7 @@ interface InternalServiceRecord {
 export class ServiceManager {
   private readonly records = new Map<string, InternalServiceRecord>();
   private readonly persistedOverrides = new Map<string, PersistedServiceConfig>();
+  private readonly auditLog: ServiceAuditEntry[] = [];
   private readonly machineId: string;
   private readonly ports: PortBindingTable;
   private readonly events: MachineEventBus;
@@ -93,6 +123,7 @@ export class ServiceManager {
     this.records.set(key, {
       plugin,
       startupType: override?.startupType ?? plugin.defaultStartupType,
+      delayedAutoStart: override?.delayedAutoStart ?? plugin.delayedAutoStart ?? false,
       status: 'stopped',
       lastError: null,
       startedAt: null
@@ -125,31 +156,67 @@ export class ServiceManager {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  setStartupType(name: string, startupType: ServiceStartupType): ServiceView {
+  setStartupType(name: string, startupType: ServiceStartupType,
+    options: { delayedAutoStart?: boolean; caller?: ServiceCaller } = {}): ServiceView {
     const record = this.requireRecord(name);
-    if (record.startupType !== startupType) {
+    this.authorize(record, 'changeConfig', options.caller, 'config');
+    const delayed = startupType === 'auto' ? (options.delayedAutoStart ?? record.delayedAutoStart) : false;
+    if (record.startupType !== startupType || record.delayedAutoStart !== delayed) {
       record.startupType = startupType;
-      this.persistedOverrides.set(record.plugin.name.toLowerCase(), { startupType });
+      record.delayedAutoStart = delayed;
+      this.persistedOverrides.set(record.plugin.name.toLowerCase(), { startupType, delayedAutoStart: delayed });
+      this.audit('config', record, true, undefined, options.caller);
       this.emitStatus(record);
       this.events.emit('persisted:dirty', { machineId: this.machineId, domain: 'services' });
     }
     return this.toView(record);
   }
 
-  async start(name: string): Promise<ServiceView> {
-    return this.startInternal(name, new Set());
+  /** Service-object DACL check. Deny-only SIDs match deny ACEs only,
+   * exactly as in a filtered UAC token; no caller means SCM/system. */
+  accessCheck(name: string, right: ServiceRight, caller?: ServiceCaller): boolean {
+    const record = this.requireRecord(name);
+    if (!caller) return true;
+    const denyOnly = new Set((caller.denyOnlySids ?? []).map(x => x.toUpperCase()));
+    const sids = new Set(caller.tokenSids.map(x => x.toUpperCase()));
+    const dacl = record.plugin.securityDescriptor ?? DEFAULT_SERVICE_DACL;
+    for (const ace of dacl) {
+      if (ace.type === 'deny' && ace.rights.includes(right) && sids.has(ace.sid.toUpperCase())) return false;
+    }
+    return dacl.some(ace => ace.type === 'allow' && ace.rights.includes(right)
+      && sids.has(ace.sid.toUpperCase()) && !denyOnly.has(ace.sid.toUpperCase()));
   }
 
-  async stop(name: string, options: { force?: boolean } = {}): Promise<ServiceView> {
+  auditEntries(): ServiceAuditEntry[] { return this.auditLog.map(e => ({ ...e })); }
+
+  private authorize(record: InternalServiceRecord, right: ServiceRight,
+    caller: ServiceCaller | undefined, action: string): void {
+    if (this.accessCheck(record.plugin.name, right, caller)) return;
+    this.audit(action, record, false, 5, caller);
+    throw new ServiceError(5, `Access is denied.`);
+  }
+
+  private audit(action: string, record: InternalServiceRecord, ok: boolean,
+    code?: number, caller?: ServiceCaller): void {
+    this.auditLog.push({ action, serviceName: record.plugin.name, ok, code,
+      callerSids: caller ? [...caller.tokenSids] : undefined });
+    if (this.auditLog.length > 200) this.auditLog.splice(0, this.auditLog.length - 200);
+  }
+
+  async start(name: string, options: { caller?: ServiceCaller } = {}): Promise<ServiceView> {
+    return this.startInternal(name, new Set(), options.caller);
+  }
+
+  async stop(name: string, options: { force?: boolean; caller?: ServiceCaller } = {}): Promise<ServiceView> {
     return this.stopInternal(name, options, new Set());
   }
 
-  async restart(name: string): Promise<ServiceView> {
+  async restart(name: string, options: { force?: boolean; caller?: ServiceCaller } = {}): Promise<ServiceView> {
     const record = this.requireRecord(name);
     if (record.status === 'running') {
-      await this.stop(record.plugin.name, { force: false });
+      await this.stop(record.plugin.name, { force: options.force, caller: options.caller });
     }
-    return this.start(record.plugin.name);
+    return this.start(record.plugin.name, { caller: options.caller });
   }
 
   /**
@@ -191,10 +258,10 @@ export class ServiceManager {
   exportPersistentState(): Record<string, PersistedServiceConfig> {
     const out: Record<string, PersistedServiceConfig> = {};
     for (const [key, override] of this.persistedOverrides.entries()) {
-      out[key] = { startupType: override.startupType };
+      out[key] = { startupType: override.startupType, delayedAutoStart: override.delayedAutoStart };
     }
     for (const record of this.records.values()) {
-      out[record.plugin.name.toLowerCase()] = { startupType: record.startupType };
+      out[record.plugin.name.toLowerCase()] = { startupType: record.startupType, delayedAutoStart: record.delayedAutoStart };
     }
     return out;
   }
@@ -204,23 +271,27 @@ export class ServiceManager {
     for (const [rawKey, config] of Object.entries(state)) {
       const key = rawKey.trim().toLowerCase();
       if (!key) continue;
-      this.persistedOverrides.set(key, { startupType: config.startupType });
+      this.persistedOverrides.set(key, { startupType: config.startupType, delayedAutoStart: config.delayedAutoStart });
       const record = this.records.get(key);
       if (record) {
         record.startupType = config.startupType;
+        record.delayedAutoStart = config.delayedAutoStart ?? record.delayedAutoStart;
       }
     }
   }
 
-  private async startInternal(name: string, visiting: Set<string>): Promise<ServiceView> {
+  private async startInternal(name: string, visiting: Set<string>, caller?: ServiceCaller): Promise<ServiceView> {
     const record = this.requireRecord(name);
     const key = record.plugin.name.toLowerCase();
 
     if (record.status === 'running') {
       return this.toView(record);
     }
+    this.authorize(record, 'start', caller, 'start');
     if (record.startupType === 'disabled') {
-      throw new Error(`Cannot start service "${record.plugin.name}": service is disabled.`);
+      this.audit('start', record, false, 1058, caller);
+      throw new ServiceError(1058,
+        `Cannot start service "${record.plugin.name}": the service is disabled or it has no enabled devices associated with it.`);
     }
     if (visiting.has(key)) {
       throw new Error(`Circular service dependency detected involving "${record.plugin.name}".`);
@@ -236,7 +307,7 @@ export class ServiceManager {
         );
       }
       if (dep.status !== 'running') {
-        await this.startInternal(dep.plugin.name, visiting);
+        await this.startInternal(dep.plugin.name, visiting, caller);
       }
     }
 
@@ -270,6 +341,7 @@ export class ServiceManager {
         );
       }
       record.status = 'running';
+      this.audit('start', record, true, undefined, caller);
       record.startedAt = Date.now();
       record.lastError = null;
       this.emitStatus(record);
@@ -289,7 +361,7 @@ export class ServiceManager {
 
   private async stopInternal(
     name: string,
-    options: { force?: boolean },
+    options: { force?: boolean; caller?: ServiceCaller },
     visiting: Set<string>
   ): Promise<ServiceView> {
     const record = this.requireRecord(name);
@@ -298,8 +370,17 @@ export class ServiceManager {
     if (record.status === 'stopped') {
       return this.toView(record);
     }
+    this.authorize(record, 'stop', options.caller, 'stop');
     if (record.plugin.unstoppable && !options.force) {
-      throw new Error(`Service "${record.plugin.name}" cannot be stopped.`);
+      this.audit('stop', record, false, 1052, options.caller);
+      throw new ServiceError(1052, `Service "${record.plugin.name}" cannot be stopped.`);
+    }
+    const runningDependents = this.findDependents(record.plugin.name)
+      .filter(d => d.status === 'running' || d.status === 'starting');
+    if (runningDependents.length && !options.force) {
+      this.audit('stop', record, false, 1051, options.caller);
+      throw new ServiceError(1051,
+        `Cannot stop ${record.plugin.name} service because it has dependent services.`);
     }
     if (visiting.has(key)) {
       return this.toView(record);
@@ -330,6 +411,7 @@ export class ServiceManager {
       // Always release ports even if onStop threw
       this.ports.unbindByService(record.plugin.name);
       record.status = 'stopped';
+      this.audit('stop', record, true, undefined, options.caller);
       record.startedAt = null;
       this.emitStatus(record);
       visiting.delete(key);
@@ -375,6 +457,12 @@ export class ServiceManager {
       description: record.plugin.description ?? '',
       roleId: record.plugin.roleId ?? null,
       startupType: record.startupType,
+      delayedAutoStart: record.delayedAutoStart,
+      logonAccount: record.plugin.logonAccount ?? 'LocalSystem',
+      binaryPath: record.plugin.binaryPath ?? '',
+      serviceType: record.plugin.serviceType ?? 'own',
+      securityDescriptor: (record.plugin.securityDescriptor ?? DEFAULT_SERVICE_DACL)
+        .map(ace => ({ ...ace, rights: [...ace.rights] })),
       status: record.status,
       dependsOn: [...(record.plugin.dependsOn ?? [])],
       dependents: this.findDependents(record.plugin.name).map(d => d.plugin.name),
