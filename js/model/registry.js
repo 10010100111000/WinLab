@@ -82,6 +82,7 @@
     if (!state.audit) state.audit = [];
     seedDefaults(state);
     seedLab08(state);
+    seedLab16(state);
     return state;
   }
   function resolve(path, opts) {
@@ -522,6 +523,19 @@
       setValue('HKU\\' + bob.sid + '\\Software\\WinLab\\Registry\\Inventory', 'Owner', 'REG_SZ', 'bob');
       state.labSeeded = true;
       publish();
+    } finally { seeding = false; }
+  }
+  /* Lab 16 fixture (windows-dacl only): HKLM\\SOFTWARE\\WinLab\\DaclDemo
+   * so Task 9 can compare a registry descriptor with file/service. */
+  function seedLab16(state) {
+    if (state.lab16Seeded || seeding) return;
+    if (!WS.context || WS.context.labId !== 'windows-dacl') return;
+    seeding = true;
+    try {
+      createKey('HKLM\\SOFTWARE\\WinLab\\DaclDemo');
+      setValue('HKLM\\SOFTWARE\\WinLab\\DaclDemo', 'Purpose', 'REG_SZ',
+        'DACL object-type comparison');
+      state.lab16Seeded = true;
     } finally { seeding = false; }
   }
   /** Publish the Lab 08 checker snapshot (real registry state + audit)

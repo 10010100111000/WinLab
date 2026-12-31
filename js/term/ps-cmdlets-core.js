@@ -386,6 +386,7 @@
           let sec;
           try { sec = WS.registry.getSecurity(full, { user: true }); }
           catch (e) { ctx.error({ message: e.message, category: 'PermissionDenied', target: raw, exception: 'UnauthorizedAccessException', id: 'RegistryAccessDenied,Microsoft.PowerShell.Commands.GetAclCommand' }); continue; }
+          if (WS.fs.recordDacl) WS.fs.recordDacl('get-acl-registry', full, true);
           const access = sec.aces.map(ace => psobj('System.Security.AccessControl.RegistryAccessRule', {
             RegistryRights: ace.rights.join(', '),
             AccessControlType: ace.type === 'deny' ? 'Deny' : 'Allow',
@@ -445,7 +446,7 @@
             `${WS.fs.sidName(ace.sid)} ${ace.type === 'deny' ? 'Deny' : 'Allow'}  ${rightsName(ace.rights)}`).join('\r\n'),
           AreAccessRulesProtected: !!security.protected,
           AreAuditRulesProtected: !!security.saclProtected,
-          AreAccessRulesCanonical: true,
+          AreAccessRulesCanonical: WS.fs.isCanonical ? WS.fs.isCanonical(security.aces) : true,
           Sddl: WS.fs.sddl(path)
         }, { str: security.path, methods: {
           GetSecurityDescriptorSddlForm: () => WS.fs.sddl(path),

@@ -380,6 +380,13 @@
         CanRead: !/write/i.test(toStr(access || 'Read')), CanWrite: /write/i.test(toStr(access || 'Read')),
         CanSeek: true, Position: 0
       }, { str: 'System.IO.FileStream', methods: {
+        ReadByte() {
+          if (disposed) throw rtError('Cannot access a closed file.', { category: 'InvalidOperation', exception: 'ObjectDisposedException', id: 'ObjectDisposed' });
+          const stream = this;
+          const value = WS.fs.readHandleByte(handle, stream.Position || 0);
+          if (value >= 0) stream.Position = (stream.Position || 0) + 1;
+          return value;
+        },
         Dispose() { if (!disposed) { disposed = true; WS.fs.closeHandle(handle); } return null; },
         Close() { if (!disposed) { disposed = true; WS.fs.closeHandle(handle); } return null; }
       } });
@@ -465,6 +472,13 @@
       return arr[o] | (arr[o + 1] << 8) | (arr[o + 2] << 16) | (arr[o + 3] << 24); }
   };
   STATICS['system.math'] = STATICS.math;
+  // System.IO enums as [System.IO.FileMode]::Open style statics; the
+  // member name is the value File::Open consumes.
+  STATICS['io.filemode'] = { create: 'Create', createnew: 'CreateNew', open: 'Open',
+    openorcreate: 'OpenOrCreate', truncate: 'Truncate', append: 'Append' };
+  STATICS['io.fileaccess'] = { read: 'Read', write: 'Write', readwrite: 'ReadWrite' };
+  STATICS['io.fileshare'] = { none: 'None', read: 'Read', write: 'Write',
+    readwrite: 'ReadWrite', delete: 'Delete', inheritable: 'Inheritable' };
   STATICS['microsoft.win32.registryvalueoptions'] = { none: 'None', donotexpandenvironmentnames: 'DoNotExpandEnvironmentNames' };
 
   function getProp(obj, name) {

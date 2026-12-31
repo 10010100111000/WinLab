@@ -131,7 +131,7 @@
     if (!machine || !manager()) return;
     const defs = [];
     if (coreSeededFor !== machine) { coreSeededFor = machine; defs.push(...CORE_SERVICES); }
-    if (WS.context && (WS.context.labId === 'windows-services' || WS.context.labId === 'windows-security-descriptor') && labSeededFor !== machine) {
+    if (WS.context && (WS.context.labId === 'windows-services' || WS.context.labId === 'windows-security-descriptor' || WS.context.labId === 'windows-dacl') && labSeededFor !== machine) {
       labSeededFor = machine; defs.push(...LAB_SERVICES);
     }
     if (!defs.length) return;

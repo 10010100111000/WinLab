@@ -359,6 +359,31 @@ loopback                 127
       ace(USERS_SID, 'RX', false, false)], saclProtected: false, sacl: [] };
     root.children['winlab-sd'] = dir;
   }
+  /** Lab 16 (windows-dacl) seed: C:\\WinLab-DACL teaching files.
+   *  report grants WinLabReaders R (ensure, once SAM resolves);
+   *  narrow grants alice FILE_READ_DATA only (special RD, ensure);
+   *  edit starts SYSTEM/Administrators only; handle grants alice R
+   *  (ensure) for the open-handle experiment; review denies bob
+   *  write-data, allows WinLabReaders R and bob R (ensure, canonical
+   *  deny first). Parent lets Users traverse, not modify. */
+  function seedDaclLab(root) {
+    const file = (name, content) => {
+      const f = F(name, content);
+      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true,
+        aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')], saclProtected: false, sacl: [] };
+      return f;
+    };
+    const dir = D('WinLab-DACL',
+      file('report.txt', 'Quarterly training report\r\n'),
+      file('narrow.txt', 'Narrow grant document.\r\n'),
+      file('edit.txt', 'Editable DACL document.\r\n'),
+      file('handle.txt', 'Handle document.\r\n'),
+      file('review.txt', 'Review document.\r\n'));
+    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', false, false)], saclProtected: false, sacl: [] };
+    root.children['winlab-dacl'] = dir;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
@@ -370,6 +395,7 @@ loopback                 127
     if (WS.context && WS.context.labId === 'windows-token') seedTokenLab(c);
     if (WS.context && WS.context.labId === 'windows-privileges') seedPrivilegeLab(c);
     if (WS.context && WS.context.labId === 'windows-security-descriptor') seedSdLab(c);
+    if (WS.context && WS.context.labId === 'windows-dacl') seedDaclLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -1006,6 +1032,214 @@ loopback                 127
     recordSd('sddl-demo', parsed.sddl, true);
     return { parsed, bytes, round, invalidRejected };
   }
+  /* ---------------- Lab 16 DACL access-check engine ----------------
+   * Sequential AccessCheck over the ACEs in their stored order (never
+   * re-sorted here: canonical order is an editing property, the check
+   * itself walks the list as written). Explicit-mask requests shrink
+   * RemainingAccess bit by bit; a matching deny that intersects the
+   * still-unsatisfied remainder denies at once; the check grants as
+   * soon as the remainder reaches zero, so later ACEs are not read.
+   * Allow ACEs match enabled SIDs only; deny ACEs also match
+   * deny-only SIDs; disabled non-deny-only SIDs match neither.
+   * Inherit-only ACEs do not apply to the object itself.
+   * MAXIMUM_ALLOWED (0x02000000) computes the granted set instead:
+   * allow bits accumulate, deny bits block only bits not yet granted.
+   * Generic bits are expanded through the object type's mapping
+   * (MapGenericMask) before the walk. */
+  const BUNDLE_MASK = { F: 0x1f01ff, M: 0x1301bf, RX: 0x1200a9, R: 0x120089, W: 0x120116 };
+  const aceMask = rights => BUNDLE_MASK[rights]
+    || String(rights).split(',').reduce((m, c) => m | (SPECIAL_MASK[c] || 0), 0);
+  const GENERIC_MAPPING = {
+    file: { read: 0x120089, write: 0x120116, execute: 0x1200a0, all: 0x1f01ff },
+    registry: { read: 0x20019, write: 0x20006, execute: 0x20019, all: 0xf003f },
+    service: { read: 0x2008d, write: 0x20002, execute: 0x20170, all: 0xf01ff }
+  };
+  const MAXIMUM_ALLOWED = 0x02000000;
+  function mapGenericMask(mask, objectType) {
+    const map = GENERIC_MAPPING[objectType] || GENERIC_MAPPING.file;
+    let out = mask & 0x0fffffff;
+    if (mask & 0x80000000) out |= map.read;
+    if (mask & 0x40000000) out |= map.write;
+    if (mask & 0x20000000) out |= map.execute;
+    if (mask & 0x10000000) out |= map.all;
+    return out >>> 0;
+  }
+  /** aces: [{sid,type:'allow'|'deny',mask,io,inherited}];
+   * token: {enabled:[sid], denyOnly:[sid]}. Returns the decision and
+   * a per-ACE trace (matched, remaining before/after, outcome). */
+  function accessCheck(aces, token, requestMask, objectType) {
+    const enabled = new Set((token.enabled || []).map(s => s.toLowerCase()));
+    const denyOnly = new Set((token.denyOnly || []).map(s => s.toLowerCase()));
+    const trace = [];
+    if (requestMask & MAXIMUM_ALLOWED) {
+      let granted = 0, blocked = 0;
+      (aces || []).forEach((a, i) => {
+        const sid = String(a.sid).toLowerCase();
+        const matched = !a.io && (a.type === 'deny'
+          ? enabled.has(sid) || denyOnly.has(sid) : enabled.has(sid));
+        if (matched && a.type === 'deny') blocked |= a.mask & ~granted;
+        if (matched && a.type === 'allow') granted |= a.mask & ~blocked;
+        trace.push({ index: i, type: a.type, sid: a.sid, mask: a.mask, matched,
+          granted: granted >>> 0, outcome: matched ? a.type : 'skip' });
+      });
+      const specific = mapGenericMask(requestMask & ~MAXIMUM_ALLOWED, objectType);
+      const ok = (granted & specific) === specific;
+      return { granted: ok, grantedMask: granted >>> 0, remaining: (specific & ~granted) >>> 0, trace };
+    }
+    let remaining = mapGenericMask(requestMask, objectType);
+    let granted = false, decidedAt = -1;
+    for (let i = 0; i < (aces || []).length; i++) {
+      const a = aces[i];
+      const sid = String(a.sid).toLowerCase();
+      const matched = !a.io && (a.type === 'deny'
+        ? enabled.has(sid) || denyOnly.has(sid) : enabled.has(sid));
+      const before = remaining;
+      let outcome = 'skip';
+      if (matched && a.type === 'deny' && (a.mask & remaining)) {
+        outcome = 'deny'; decidedAt = i;
+        trace.push({ index: i, type: a.type, sid: a.sid, mask: a.mask, matched,
+          remainingBefore: before >>> 0, remainingAfter: remaining >>> 0, outcome });
+        break;
+      }
+      if (matched && a.type === 'allow') {
+        remaining &= ~a.mask;
+        outcome = remaining === 0 ? 'grant' : 'partial';
+      } else if (matched) outcome = 'no-intersect';
+      trace.push({ index: i, type: a.type, sid: a.sid, mask: a.mask, matched,
+        remainingBefore: before >>> 0, remainingAfter: remaining >>> 0, outcome });
+      if (remaining === 0) { granted = true; decidedAt = i; break; }
+    }
+    return { granted, grantedMask: (mapGenericMask(requestMask, objectType) & ~remaining) >>> 0,
+      remaining: remaining >>> 0, decidedAt, trace };
+  }
+  /** Canonical DACL order: explicit deny, explicit allow, inherited
+   * deny, inherited allow. Editing tools write this order; the access
+   * check does not depend on it. */
+  function isCanonical(aces) {
+    const rank = a => (a.inherited ? 2 : 0) + (a.type === 'deny' ? 0 : 1);
+    let last = -1;
+    for (const a of aces || []) { const r = rank(a); if (r < last) return false; last = r; }
+    return true;
+  }
+
+  /* Lab 16 audit + observer demos, published as lab.dacl. Demos run
+   * the engine above over ACE lists built from the real SAM SIDs and
+   * the fixture descriptors; nothing is a stored answer. */
+  const daclAudit = [];
+  let daclDemos = {};
+  const isDaclPath = path => /^C:\\WinLab-DACL\\/i.test(String(path || ''));
+  function publishDaclLab() {
+    try {
+      if (!WS.context || WS.context.labId !== 'windows-dacl') return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      const rawSec = name => {
+        try { const w = walk('C:\\WinLab-DACL\\' + name); return w.node ? JSON.parse(JSON.stringify(w.node.security || null)) : null; }
+        catch (e) { return null; }
+      };
+      const users = WS.sam && WS.sam.users ? WS.sam.users().map(u => ({ name: u.name, sid: u.sid })) : [];
+      const groups = WS.sam && WS.sam.groups ? WS.sam.groups().map(g => ({
+        name: g.name, sid: g.sid, memberSids: g.memberSids || [] })) : [];
+      m.setVolatile('lab.dacl', { audit: daclAudit.slice(-300), users, groups, demos: daclDemos,
+        report: rawSec('report.txt'), narrow: rawSec('narrow.txt'), edit: rawSec('edit.txt'),
+        handle: rawSec('handle.txt'), review: rawSec('review.txt') });
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  function recordDacl(action, detail, ok, extra) {
+    if (!WS.context || WS.context.labId !== 'windows-dacl') return;
+    const id = currentIdentity() || {};
+    const token = id.uac && id.uac.currentToken;
+    daclAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+      principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
+      tokenSids: (token && token.tokenSids) || id.tokenSids || [],
+      denyOnlySids: (token && token.denyOnlySids) || [],
+      isElevated: !!(token && token.isElevated), ...(extra || {}) });
+    if (daclAudit.length > 500) daclAudit.splice(0, daclAudit.length - 500);
+    publishDaclLab();
+  }
+  function daclAccessHook(path, right, ok) {
+    if (!isDaclPath(path)) return;
+    recordDacl(right === 'write' ? 'write' : 'read', path, ok);
+  }
+  const samUser = name => WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === name);
+  const samGroup = name => WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === name);
+  /** Token facts for a fixture subject from real SAM membership. */
+  function subjectToken(name) {
+    const user = samUser(name);
+    if (!user) return null;
+    const groups = (WS.sam.groups() || [])
+      .filter(g => (g.memberSids || []).some(s => s.toLowerCase() === user.sid.toLowerCase()))
+      .map(g => g.sid);
+    return { sid: user.sid, enabled: [user.sid, USERS_SID, 'S-1-5-11', ...groups], denyOnly: [] };
+  }
+  const fileAces = name => {
+    const w = walk('C:\\WinLab-DACL\\' + name);
+    return ((w.node && w.node.security && w.node.security.aces) || [])
+      .map(a => ({ sid: a.sid, type: a.type, mask: aceMask(a.rights), io: !!a.io, inherited: !!a.inherited }));
+  };
+  /** Observer scenarios. Each returns engine traces the GUI renders
+   * and the checker asserts; ACE lists come from SAM + fixtures. */
+  function daclDemo(kind) {
+    const alice = samUser('alice'), bob = samUser('bob'), readers = samGroup('winlabreaders');
+    if (!alice || !bob || !readers) throw new FsError('NotFound', 'SAM fixtures are not ready yet.');
+    const aliceToken = subjectToken('alice'), bobToken = subjectToken('bob');
+    const A = (sid, mask) => ({ sid, type: 'allow', mask });
+    const Dn = (sid, mask) => ({ sid, type: 'deny', mask });
+    let result;
+    if (kind === 'mask') {
+      const aces = fileAces('narrow.txt');
+      result = { combined: 0x1 | 0x2,
+        readOnly: accessCheck(aces, aliceToken, 0x1, 'file'),
+        readWrite: accessCheck(aces, aliceToken, 0x3, 'file'),
+        reportAces: fileAces('report.txt') };
+    } else if (kind === 'generic') {
+      const aces = fileAces('narrow.txt');
+      result = { mapping: GENERIC_MAPPING,
+        narrowReadData: accessCheck(aces, aliceToken, 0x1, 'file'),
+        narrowGenericRead: accessCheck(aces, aliceToken, 0x80000000, 'file'),
+        reportGenericRead: accessCheck(fileAces('report.txt'), aliceToken, 0x80000000, 'file') };
+    } else if (kind === 'manual') {
+      const base = [A(readers.sid, 0x1), A(alice.sid, 0x2), A(bob.sid, 0x4)];
+      result = {
+        twoAllows: accessCheck(base, aliceToken, 0x3, 'file'),
+        denySecond: accessCheck([base[0], Dn(alice.sid, 0x2), base[2]], aliceToken, 0x3, 'file'),
+        wrongBit: accessCheck([base[0], A(alice.sid, 0x4), base[2]], aliceToken, 0x3, 'file'),
+        readOnly: accessCheck([base[0], Dn(alice.sid, 0x2), base[2]], aliceToken, 0x1, 'file') };
+    } else if (kind === 'order') {
+      const orderA = [Dn(alice.sid, 0x2), A(readers.sid, 0x3)];
+      const orderB = [A(readers.sid, 0x3), Dn(alice.sid, 0x2)];
+      const run = aces => ({ r1: accessCheck(aces, aliceToken, 0x1, 'file'),
+        r2: accessCheck(aces, aliceToken, 0x2, 'file'),
+        r3: accessCheck(aces, aliceToken, 0x3, 'file') });
+      result = { orderA: run(orderA), orderB: run(orderB),
+        reportCanonical: isCanonical(fileAces('report.txt')) };
+    } else if (kind === 'group-attr') {
+      const group = readers.sid;
+      const allowOnly = [A(group, 0x1)];
+      const denyThenAllow = [Dn(group, 0x1), A(alice.sid, 0x1)];
+      const mk = attrs => ({ enabled: [alice.sid, ...(attrs === 'enabled' ? [group] : [])],
+        denyOnly: attrs === 'denyOnly' ? [group] : [] });
+      result = {};
+      for (const attrs of ['enabled', 'disabled', 'denyOnly'])
+        result[attrs] = { allowOnly: accessCheck(allowOnly, mk(attrs), 0x1, 'file'),
+          denyThenAllow: accessCheck(denyThenAllow, mk(attrs), 0x1, 'file') };
+    } else if (kind === 'maximum') {
+      const aces = fileAces('narrow.txt');
+      result = { explicit: accessCheck(aces, aliceToken, 0x3, 'file'),
+        maximum: accessCheck(aces, aliceToken, MAXIMUM_ALLOWED, 'file') };
+    } else if (kind === 'types') {
+      result = { mapping: GENERIC_MAPPING,
+        semantics: { file: 'FILE_WRITE_DATA', registry: 'KEY_SET_VALUE', service: 'SERVICE_CHANGE_CONFIG' } };
+    } else if (kind === 'review') {
+      const aces = fileAces('review.txt');
+      const run = token => ({ read: accessCheck(aces, token, 0x1, 'file'),
+        write: accessCheck(aces, token, 0x2, 'file'),
+        readWrite: accessCheck(aces, token, 0x3, 'file') });
+      result = { alice: run(aliceToken), bob: run(bobToken), aces };
+    } else throw new FsError('InvalidName', 'Unknown DACL demo: ' + kind);
+    daclDemos = { ...daclDemos, [kind]: JSON.parse(JSON.stringify(result)) };
+    recordDacl('demo-' + kind, kind, true);
+    return result;
+  }
   /** Push inheritable ACEs down: unprotected children replace their
    * inherited ACEs with the parent's inheritable ones, recursively. */
   function propagateInheritance(node) {
@@ -1118,6 +1352,7 @@ loopback                 127
     openHandles.get(key).push(handle);
     if (WS.proc && WS.proc.recordEvent) WS.proc.recordEvent({ type: 'file-handle-open',
       path: handle.path, share: handle.share, ownerPid: handle.ownerPid });
+    if (isDaclPath(handle.path)) recordDacl('handle-open', handle.path, true);
     return handle;
   }
   function closeHandle(handle) {
@@ -1133,6 +1368,22 @@ loopback                 127
     return true;
   }
 
+  /** Read one byte through an already-open handle. The handle's
+   * granted access was decided at open time; later DACL edits do not
+   * revoke it. A disposed handle reads nothing. */
+  function readHandleByte(handle, offset) {
+    const list = openHandles.get(String(handle && handle.path || '').toLowerCase()) || [];
+    if (!handle || !list.some(h => h.id === handle.id))
+      throw new FsError('AccessDenied', 'Cannot access a disposed file.', handle && handle.path);
+    if (handle.access === 'write')
+      throw new FsError('AccessDenied', 'Stream does not support reading.', handle.path);
+    const w = walk(handle.path);
+    const bytes = new TextEncoder().encode(w.node && w.node.content != null ? w.node.content : '');
+    const i = offset || 0;
+    const value = i < bytes.length ? bytes[i] : -1;
+    if (isDaclPath(handle.path)) recordDacl('handle-read', handle.path, value >= 0);
+    return value;
+  }
   function readFile(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
@@ -1140,6 +1391,8 @@ loopback                 127
     requireTraverse(w.p);
     if (isSdPath(fmt(w.p)) && !backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
       sdAccessHook(fmt(w.p), 'read', false);
+    if (isDaclPath(fmt(w.p)) && !backupIntentAllowed('read', opts) && !accessAllowed(w.node, 'read'))
+      daclAccessHook(fmt(w.p), 'read', false);
     if (!backupIntentAllowed('read', opts)) requireAccess(w.node, 'read', w.p);
     if (!opts.handle) requireSharing(path, cwd, 'read');
     const sn = streamName(opts.stream != null ? opts.stream : w.p.stream);
@@ -1151,6 +1404,7 @@ loopback                 127
     } else text = w.node.content != null ? w.node.content : '';
     w.node.accessed = new Date().toISOString(); // last-access time; not a persisted change on its own
     sdAccessHook(fmt(w.p), 'read', true);
+    daclAccessHook(fmt(w.p), 'read', true);
     return text;
   }
   /** The file's streams for Get-Item -Stream: the default stream first (':$DATA'), then named streams. */
@@ -1217,6 +1471,8 @@ loopback                 127
     requireTraverse(w.p);
     if (w.node && isSdPath(fmt(w.p)) && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
       sdAccessHook(fmt(w.p), 'write', false);
+    if (w.node && isDaclPath(fmt(w.p)) && !backupIntentAllowed('write', opts) && !accessAllowed(w.node, 'write'))
+      daclAccessHook(fmt(w.p), 'write', false);
     if (w.node && !backupIntentAllowed('write', opts)) requireAccess(w.node, 'write', w.p);
     if (w.node && !opts.handle) requireSharing(path, cwd, 'write');
     let node = w.node;
@@ -1240,6 +1496,7 @@ loopback                 127
     }
     touch(node);
     changed();
+    daclAccessHook(fmt(w.p), 'write', true);
     return stat(path, cwd);
   }
   /** Drop one directory entry's claim on a shared record; the record goes when its last name does. */
@@ -1537,6 +1794,29 @@ loopback                 127
       changed(); publishSdLab();
       return;
     }
+    if (WS.context && WS.context.labId === 'windows-dacl') {
+      let rootNode;
+      try { rootNode = walk('C:\\').node; } catch (e) { return; }
+      if (!rootNode) return;
+      if (!rootNode.children['winlab-dacl']) { seedDaclLab(rootNode); changed(); }
+      const dir = rootNode.children['winlab-dacl'];
+      if (dir.labSeeded) { publishDaclLab(); return; }
+      const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
+      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
+      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+      if (!readers || !alice || !bob) return;
+      dir.children['report.txt'].security.aces.push(ace(readers.sid, 'R'));
+      dir.children['narrow.txt'].security.aces.push(ace(alice.sid, 'RD'));
+      dir.children['handle.txt'].security.aces.push(ace(alice.sid, 'R'));
+      const review = dir.children['review.txt'];
+      review.security.aces = [
+        { sid: bob.sid, type: 'deny', rights: 'WD', oi: false, ci: false, inherited: false },
+        ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F'),
+        ace(readers.sid, 'R'), ace(bob.sid, 'R')];
+      dir.labSeeded = true;
+      changed(); publishDaclLab();
+      return;
+    }
     if (!WS.context || WS.context.labId !== 'windows-access') return;
     let rootNode;
     try { rootNode = walk('C:\\').node; } catch (e) { return; }
@@ -1557,7 +1837,7 @@ loopback                 127
     ensureProfile, ensureLabFixtures,
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
-    setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction, openHandle, closeHandle,
+    setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction, openHandle, closeHandle, readHandleByte,
     /** All names of the file at a path (fsutil hardlink list); a file with one name lists just itself. */
     hardlinkList: (path, cwd) => {
       const w = walk(path, cwd);
@@ -1608,14 +1888,17 @@ loopback                 127
             'Attempted to perform an unauthorized operation.', fmt(parse(path, cwd)));
       } catch (e) {
         if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+        if (isDaclPath(r.path)) recordDacl('get-acl', r.path, false);
         throw e;
       }
       if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+      if (isDaclPath(r.path)) recordDacl('get-acl', r.path, true);
       const out = { path: r.path, ...r.security };
       if (!wantAudit) delete out.sacl;
       return out;
     },
     recordSd, publishSdLab, parseSddl, sddlBinary, parseBinarySd, sdVirtualDemo, sdSddlDemo,
+    recordDacl, publishDaclLab, daclDemo, accessCheck, mapGenericMask, isCanonical, aceMask,
     /** Effective access for a principal: the rights the DACL grants the
      *  given token SIDs (user + groups), evaluated by the same access
      *  check real I/O uses. Owner implicit READ_CONTROL/WRITE_DAC and
