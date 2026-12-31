@@ -111,7 +111,7 @@ loopback                 127
       D('WindowsPowerShell', D('v1.0', F('powershell.exe', 455680), F('powershell_ise.exe', 233472), D('Modules'))),
       F('cmd.exe', 323584), F('notepad.exe', 360448), F('mmc.exe', 2125824), F('ServerManager.exe', 1294336), F('taskmgr.exe', 1622016),
       F('ipconfig.exe', 36864), F('ping.exe', 22528), F('nslookup.exe', 98304), F('netsh.exe', 94208), F('net.exe', 61440), F('sc.exe', 73728),
-      F('hostname.exe', 13312), F('whoami.exe', 77824), F('systeminfo.exe', 90112), F('gpupdate.exe', 32768), F('shutdown.exe', 28672),
+      F('hostname.exe', 13312), F('dism.exe', 204800), F('winver.exe', 8192), F('whoami.exe', 77824), F('systeminfo.exe', 90112), F('gpupdate.exe', 32768), F('shutdown.exe', 28672),
       F('tasklist.exe', 106496), F('where.exe', 45056), F('setx.exe', 49152), F('reg.exe', 73728), F('robocopy.exe', 135168), F('xcopy.exe', 49152), F('attrib.exe', 18432), F('fsutil.exe', 122880), F('sconfig.cmd', 1311), F('SConfig.ps1', 0),
       F('services.msc', 92745), F('compmgmt.msc', 113256), F('devmgmt.msc', 145059), F('diskmgmt.msc', 47662), F('eventvwr.msc', 145127),
       F('lusrmgr.msc', 144909), F('perfmon.msc', 145313), F('taskschd.msc', 144967), F('WF.msc', 113256), F('certmgr.msc', 63070),
@@ -133,7 +133,7 @@ loopback                 127
       D('Windows', D('appcompat'), D('apppatch'), D('assembly'), D('Boot'), D('Cursors'), D('debug'), D('Fonts'), D('Globalization'), D('Help'),
         D('IME'), D('INF'), D('Logs'), D('Media'), D('Microsoft.NET'), D('Panther'), D('PolicyDefinitions'), D('Prefetch'), D('Provisioning'),
         D('Registration'), D('Resources'), D('SchCache'), D('schemas'), D('security'), D('ServiceProfiles'), D('servicing'), D('Setup'),
-        D('SoftwareDistribution'), D('Speech'), D('System'), sys32, D('SystemApps'), D('SystemResources'), D('SysWOW64'), D('Tasks'), D('Temp'),
+        D('SoftwareDistribution'), D('Speech'), D('System'), sys32, D('SystemApps'), D('SystemResources'), D('SysWOW64', D('WindowsPowerShell', D('v1.0', F('powershell.exe', 380928)))), D('Tasks'), D('Temp'),
         D('tracing'), D('Web', D('Wallpaper', D('Windows', F('img0.jpg', 452168), F('img19.jpg', 391246), F('img20.jpg', 418903), F('img21.jpg', 405517)))), D('WinSxS'),
         F('explorer.exe', 5345280), F('HelpPane.exe', 1068544), F('notepad.exe', 360448), F('regedit.exe', 371712),
         F('win.ini', WIN_INI), F('system.ini', SYSTEM_INI), F('bfsvc.exe', 103936)));

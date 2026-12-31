@@ -46,6 +46,7 @@
       readLine: ro => (session.console ? session.console.readLine(ro) : Promise.resolve(null)),
       cancelled() { if (session.cancelled || (session.console && session.console.disposed)) { session.cancelled = false; return true; } return false; },
       async wait(ms) { const step = 50; for (let t = 0; t < ms; t += step) { await U.sleep(Math.min(step, ms - t)); if (session.cancelled || (session.console && session.console.disposed)) return false; } return true; },
+      invokedPath: o.invokedPath || null,
       launch(appId, label) { if (WS.apps.get(appId)) WS.apps.launch(appId, { identity: session.identity || null }); else WS.apps.notImplemented(label || appId); }
     };
     return io;
@@ -978,7 +979,7 @@
   });
 
   /* ================================================================ hostname / whoami / systeminfo */
-  defineNative('hostname', (argv, io) => { io.writeLine(WS.sys.name); return 0; });
+  defineNative('hostname', (argv, io) => { if (WS.sys.recordQuery) WS.sys.recordQuery('hostname', WS.sys.name, (io.session && io.session.identity) || WS.session); io.writeLine(WS.sys.name); return 0; });
   const logonGroupNames = new Map([
     ['S-1-1-0', 'Everyone'],
     ['S-1-2-0', 'LOCAL'],
@@ -998,6 +999,7 @@
     const a = argv.map(lc);
     // A runas window carries its own logon identity; the desktop session is the default.
     const identity = (io.session && io.session.identity) || WS.session;
+    if (WS.sys.recordQuery) WS.sys.recordQuery('whoami', argv.join(' '), identity);
     const writePrivilegeBlock = token => {
       if (!token || !Array.isArray(token.privileges)) {
         io.writeLine('ERROR: The current logon token privilege list is unavailable.');
@@ -1279,34 +1281,35 @@
     io.write('Loading Operating System Information ...');
     await io.wait(500);
     io.write('\r' + ' '.repeat(42) + '\r');
-    const s = WS.sys.view();
+    const s = WS.sys.view(); const inf = WS.sys.info();
+    if (WS.sys.recordQuery) WS.sys.recordQuery('systeminfo', inf.caption, (io.session && io.session.identity) || WS.session);
     const a = WS.net.adapter();
     const row = (k, v) => io.writeLine(`${(k + ':').padEnd(27)}${v}`);
     io.writeLine('');
     row('Host Name', s.computerName);
-    row('OS Name', 'Microsoft Windows Server 2025 Datacenter Evaluation');
-    row('OS Version', '10.0.26100 N/A Build 26100');
+    row('OS Name', inf.caption);
+    row('OS Version', `${inf.version} N/A Build ${inf.buildNumber}`);
     row('OS Manufacturer', 'Microsoft Corporation');
-    row('OS Configuration', WS.sys.isDC() ? 'Primary Domain Controller' : 'Standalone Server');
+    row('OS Configuration', inf.domainRole.replace(/([a-z])([A-Z])/g, '$1 $2'));
     row('OS Build Type', 'Multiprocessor Free');
     row('Registered Owner', 'Windows User');
     row('Registered Organization', '');
-    row('Product ID', '00454-40000-00001-AA000');
+    row('Product ID', inf.productId);
     row('Original Install Date', `${U.fmtDate(s.installDate)}, ${U.fmtTime(s.installDate, true)}`);
     row('System Boot Time', `${U.fmtDate(s.lastBoot || new Date())}, ${U.fmtTime(s.lastBoot || new Date(), true)}`);
-    row('System Manufacturer', 'Microsoft Corporation');
-    row('System Model', 'Virtual Machine');
+    row('System Manufacturer', inf.manufacturer);
+    row('System Model', inf.model);
     row('System Type', 'x64-based PC');
     row('Processor(s)', '1 Processor(s) Installed.');
-    io.writeLine(' '.repeat(27) + '[01]: Intel64 Family 6 Model 79 Stepping 1 GenuineIntel ~2295 Mhz');
-    row('BIOS Version', 'Microsoft Corporation Hyper-V UEFI Release v4.1, 4/6/2022');
+    io.writeLine(' '.repeat(27) + `[01]: ${inf.processorCaption} GenuineIntel ~${inf.maxClockSpeed} Mhz`);
+    row('BIOS Version', `${inf.biosManufacturer} ${inf.biosVersion}, 4/6/2022`);
     row('Windows Directory', 'C:\\Windows');
     row('System Directory', 'C:\\Windows\\system32');
     row('Boot Device', '\\Device\\HarddiskVolume1');
     row('System Locale', 'en-us;English (United States)');
     row('Input Locale', 'en-us;English (United States)');
     row('Time Zone', s.timeZone);
-    row('Total Physical Memory', '4,095 MB');
+    row('Total Physical Memory', Math.round(inf.totalVisibleMemoryKB / 1024).toLocaleString('en-US') + ' MB');
     row('Available Physical Memory', '2,311 MB');
     row('Virtual Memory: Max Size', '5,503 MB');
     row('Virtual Memory: Available', '3,447 MB');
@@ -3138,7 +3141,7 @@ MOUNTVOL drive: /S
     launchResolved(r);
     return 0;
   }, { hidden: true });
-  defineNative('winver', () => { WS.ui.msgbox({ title: 'About Windows', icon: 'info', message: `Microsoft Windows Server\nVersion 24H2 (OS Build ${WS.sys.view().build})`, detail: '© Microsoft Corporation. All rights reserved.\n\nWindows Server 2025 Lab Simulator - a training mock-up, not affiliated with Microsoft.' }); return 0; });
+  defineNative('winver', (argv, io) => { const inf = WS.sys.info(); if (WS.sys.recordQuery) WS.sys.recordQuery('winver', inf.fullBuild, (io.session && io.session.identity) || WS.session); WS.ui.msgbox({ title: 'About Windows', icon: 'info', message: inf.caption + '\nVersion ' + inf.displayVersion + ' (OS Build ' + inf.fullBuild + ')', detail: '© Microsoft Corporation. All rights reserved.\n\nWinLab training simulator - not affiliated with Microsoft.' }); return 0; });
   defineNative('dcpromo', (argv, io) => {
     WS.ui.msgbox({ title: 'Active Directory Domain Services Installation Wizard', icon: 'info', message: 'The Active Directory Domain Services Installation Wizard is relocated in Server Manager. For more information, see http://go.microsoft.com/fwlink/?LinkId=220921.' });
     io.writeLine('');
@@ -3147,6 +3150,41 @@ MOUNTVOL drive: /S
   defineNative('sconfig', async (argv, io) => {
     if (!WS.term.sconfig) { io.writeLine('SConfig is not available.'); return 1; }
     return WS.term.sconfig(io);
+  });
+
+
+  /* DISM read-only package query (Lab 12): /Online /Get-Packages.
+   * Real DISM requires elevation for servicing operations. */
+  defineNative('dism', (argv, io) => {
+    const a = argv.map(lc);
+    const identity = (io.session && io.session.identity) || WS.session;
+    if (!a.includes('/online') || !a.includes('/get-packages')) {
+      io.writeLine('Deployment Image Servicing and Management tool\nVersion: 10.0.26100.1\n\nError: 87\n\nThe online/get-packages option is missing or unknown.\nFor more information, refer to the help by running DISM.exe /?.');
+      return 87;
+    }
+    const elevated = !!(identity && (identity.isElevated || identity.elevated || (identity.uac && identity.uac.currentToken && identity.uac.currentToken.isElevated)));
+    if (WS.sys.recordQuery) WS.sys.recordQuery('dism-get-packages', elevated ? 'elevated' : 'not-elevated', identity, elevated);
+    if (!elevated) {
+      io.writeLine('Deployment Image Servicing and Management tool\nVersion: 10.0.26100.1\n\nError: 740\n\nElevated permissions are required to run DISM. \nUse an elevated command prompt to complete these tasks.');
+      return 740;
+    }
+    const inf = WS.sys.info();
+    io.writeLine('Deployment Image Servicing and Management tool');
+    io.writeLine('Version: 10.0.26100.1');
+    io.writeLine('');
+    io.writeLine(`Image Version: ${inf.fullBuild}`);
+    io.writeLine('');
+    io.writeLine('Packages listing:');
+    io.writeLine('');
+    for (const pkg of (WS.wu && WS.wu.packages ? WS.wu.packages() : [])) {
+      io.writeLine('Package Identity : ' + pkg.identity);
+      io.writeLine('State : ' + pkg.state);
+      io.writeLine('Release Type : ' + pkg.releaseType);
+      io.writeLine('Install Time : ' + (pkg.installTime ? `${U.fmtDate(pkg.installTime)} ${U.fmtTime(pkg.installTime, true)}` : ''));
+      io.writeLine('');
+    }
+    io.writeLine('The operation completed successfully.');
+    return 0;
   });
 
   /* ================================================================ nested shells */
@@ -3183,10 +3221,13 @@ MOUNTVOL drive: /S
     return s.exitCode || 0;
   }
   defineNative('powershell', async (argv, io) => {
+    const x86 = /syswow64/i.test(io.invokedPath || '');
+    const env = io.session.environment ? io.session.environment() : undefined;
+    if (x86 && env) { env.PROCESSOR_ARCHITECTURE = 'x86'; env.PROCESSOR_ARCHITEW6432 = 'AMD64'; }
     const s = new WS.ps.Session({ console: io.console, cwd: io.cwd, history: io.session.lineHistory,
-      identity: io.session.identity || null, env: io.session.environment ? io.session.environment() : undefined });
+      identity: io.session.identity || null, env, arch: x86 ? 'x86' : 'x64' });
     const child = WS.proc && WS.proc.spawn ? WS.proc.spawn({ image: 'powershell.exe',
-      path: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      path: x86 ? 'C:\\Windows\\SysWOW64\\WindowsPowerShell\\v1.0\\powershell.exe' : 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
       cmdLine: 'powershell.exe' + (argv.length ? ' ' + argv.join(' ') : ''),
       parentPid: io.session.pid || null, identity: io.session.identity || null,
       threads: 22, handles: 690, mem: 72400 }) : null;

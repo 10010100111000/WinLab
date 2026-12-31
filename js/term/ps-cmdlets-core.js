@@ -1060,7 +1060,7 @@
   cmdlet({ name: 'Export-Csv', module: UTIL, shouldProcess: true, acceptsInput: true, params: { Path: { pos: 0, mandatory: true }, NoTypeInformation: { type: 'switch', alias: ['NTI'] }, Append: { type: 'switch' }, Encoding: {}, InputObject: { type: 'object', pipe: 'value' } },
     begin(ctx) { ctx.state.items = []; },
     process(ctx, p, item) { if (item !== undefined) ctx.state.items.push(item); },
-    end(ctx, p) { const path = resolve(ctx, p.Path); try { WS.fs.writeFile(path, toCsvLines(ctx.state.items, p.NoTypeInformation || p.Append).join('\r\n') + '\r\n', null, { append: p.Append }); } catch (e) { fsError(ctx, e, path, { terminating: true }); } } });
+    end(ctx, p) { const path = resolve(ctx, p.Path); try { WS.fs.writeFile(path, toCsvLines(ctx.state.items, p.NoTypeInformation || p.Append).join('\r\n') + '\r\n', null, { append: p.Append }); if (WS.sys.recordQuery) WS.sys.recordQuery('export-csv', path, ctx.session.identity || WS.session); } catch (e) { fsError(ctx, e, path, { terminating: true }); } } });
   cmdlet({ name: 'Import-Csv', module: UTIL, params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Delimiter: { pos: 1 } },
     process(ctx, p) { for (const raw of p.Path) { const path = resolve(ctx, raw); try { ctx.outMany(parseCsv(WS.fs.readFile(path))); } catch (e) { fsError(ctx, e, path); } } } });
   cmdlet({ name: 'ConvertTo-Csv', module: UTIL, acceptsInput: true, params: { NoTypeInformation: { type: 'switch' }, InputObject: { type: 'object', pipe: 'value' } },
@@ -1787,6 +1787,9 @@
           out.push(winEventObj(e, log));
         }
       }
+      if (WS.sys.recordQuery) WS.sys.recordQuery('get-winevent',
+        (logs.join(',') || '') + '|' + (provider ? provider.join(',') : '') + '|' + (ids ? ids.join(',') : ''),
+        ctx.session.identity || WS.session, out.length > 0);
       out.sort((a, b) => b.TimeCreated - a.TimeCreated || b.RecordId - a.RecordId);
       if (p.Oldest) out.reverse();
       const sliced = p.MaxEvents ? out.slice(0, p.MaxEvents) : out;
@@ -1888,6 +1891,7 @@
   cmdlet({ name: 'Get-TimeZone', module: MGMT, params: { Name: { type: 'string[]', pos: 0 }, Id: { type: 'string[]' }, ListAvailable: { type: 'switch' } },
     process(ctx, p) {
       if (p.ListAvailable || p.Name || p.Id) { WS.sys.timeZones.filter(t => (!p.Name || p.Name.some(n => wild(n, t.id) || wild(n, t.display))) && (!p.Id || p.Id.some(n => wild(n, t.id)))).forEach(t => ctx.out(tzObj(t))); return; }
+      if (WS.sys.recordQuery) WS.sys.recordQuery('get-timezone', WS.sys.timeZone().id, ctx.session.identity || WS.session);
       ctx.out(tzObj(WS.sys.timeZone()));
     } });
   cmdlet({ name: 'Set-TimeZone', module: MGMT, shouldProcess: true, params: { Id: { pos: 0 }, Name: {}, PassThru: { type: 'switch' } },
@@ -1903,14 +1907,27 @@
     async process(ctx, p) {
       ctx.progress({ activity: 'Get-ComputerInfo', status: 'Loading computer information', percent: 50 });
       await ctx.sleep(400);
-      const s = WS.sys.view();
+      const s = WS.sys.view(); const inf = WS.sys.info();
+      if (WS.sys.recordQuery) WS.sys.recordQuery('get-computerinfo', inf.caption, ctx.session.identity || WS.session);
       const info = psobj('Microsoft.PowerShell.Commands.ComputerInfo', {
-        WindowsBuildLabEx: '26100.1.amd64fre.ge_release.240331-1435', WindowsCurrentVersion: '6.3', WindowsEditionId: 'ServerDatacenterEval', WindowsInstallationType: 'Server', WindowsInstallDateFromRegistry: new Date(s.installDate),
-        WindowsProductName: 'Windows Server 2025 Datacenter Evaluation', WindowsRegisteredOwner: 'Windows User', WindowsSystemRoot: 'C:\\Windows', WindowsVersion: '2009',
-        BiosManufacturer: 'Microsoft Corporation', BiosVersion: 'VRTUAL - 4001628', CsDNSHostName: s.computerName, CsDomain: s.domain || s.workgroup, CsDomainRole: WS.sys.isDC() ? 'PrimaryDomainController' : (s.domain ? 'MemberServer' : 'StandaloneServer'),
-        CsManufacturer: 'Microsoft Corporation', CsModel: 'Virtual Machine', CsName: s.computerName, CsNumberOfLogicalProcessors: 4, CsPartOfDomain: !!s.domain, CsTotalPhysicalMemory: 4294430720, CsWorkgroup: s.workgroup,
-        OsName: 'Microsoft Windows Server 2025 Datacenter Evaluation', OsType: 'WINNT', OsVersion: '10.0.26100', OsBuildNumber: '26100', OsArchitecture: '64-bit', OsLanguage: 'en-US', OsLastBootUpTime: new Date(s.lastBoot || new Date()),
-        OsProductType: WS.sys.isDC() ? 'DomainController' : 'Server', OsSystemDrive: 'C:', OsWindowsDirectory: 'C:\\Windows', TimeZone: s.timeZone, LogonServer: '\\\\' + s.computerName, HyperVisorPresent: true
+        WindowsBuildLabEx: inf.buildNumber + '.1.amd64fre.ge_release.240331-1435', WindowsCurrentVersion: '6.3',
+        WindowsEditionId: inf.editionId, WindowsInstallationType: inf.installationType,
+        WindowsInstallDateFromRegistry: new Date(s.installDate),
+        WindowsProductName: inf.productName, WindowsRegisteredOwner: inf.registeredOwner,
+        WindowsSystemRoot: 'C:\\Windows', WindowsVersion: inf.displayVersion,
+        BiosManufacturer: inf.biosManufacturer, BiosSMBIOSBIOSVersion: inf.biosVersion,
+        CsDNSHostName: s.computerName, CsDomain: s.domain || s.workgroup, CsDomainRole: inf.domainRole,
+        CsManufacturer: inf.manufacturer, CsModel: inf.model, CsName: s.computerName,
+        CsNumberOfLogicalProcessors: inf.logicalProcessors, CsPartOfDomain: inf.partOfDomain,
+        CsTotalPhysicalMemory: inf.totalPhysicalMemory, CsWorkgroup: s.workgroup,
+        CsProcessors: [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', { Name: inf.processorName, NumberOfCores: inf.cores, NumberOfLogicalProcessors: inf.logicalProcessors })],
+        OsName: inf.caption, OsType: 'WINNT', OsVersion: inf.version, OsBuildNumber: inf.buildNumber,
+        OsArchitecture: inf.osArchitecture, OsLanguage: 'en-US',
+        OsLastBootUpTime: new Date(s.lastBoot || new Date()),
+        OsUptime: s.lastBoot ? Math.max(0, Math.floor((Date.now() - Date.parse(s.lastBoot)) / 1000)) : 0,
+        OsProductType: inf.productType === 2 ? 'DomainController' : inf.productType === 3 ? 'Server' : 'WorkStation',
+        OsSystemDrive: 'C:', OsWindowsDirectory: 'C:\\Windows', TimeZone: s.timeZone,
+        LogonServer: '\\\\' + s.computerName, HyperVisorPresent: inf.hypervisorPresent
       });
       ctx.out(p.Property ? psobj('Selected.Microsoft.PowerShell.Commands.ComputerInfo', Object.fromEntries(Object.keys(info).filter(k => p.Property.some(x => wild(x, k))).map(k => [k, info[k]]))) : info);
     } });
@@ -2028,9 +2045,16 @@
       if (started) ctx.out(procObj(started));
     } });
   view('System.Management.ManagementObject#root\\cimv2\\Win32_QuickFixEngineering', { table: { columns: [{ label: 'Source', width: 13, value: 'Source' }, { label: 'Description', width: 15, value: 'Description' }, { label: 'HotFixID', width: 11, value: 'HotFixID' }, { label: 'InstalledBy', width: 20, value: 'InstalledBy' }, { label: 'InstalledOn', value: o => U.fmtDate(o.InstalledOn) }] } });
-  cmdlet({ name: 'Get-HotFix', module: MGMT, params: { Id: { type: 'string[]', pos: 0 } },
+  cmdlet({ name: 'Get-HotFix', module: MGMT, params: { Id: { type: 'string[]', pos: 0 }, Description: { type: 'string[]' } },
     process(ctx, p) {
-      for (const x of WS.wu.hotfixes()) if (!p.Id || p.Id.some(i => wild(i, x.kb))) ctx.out(psobj('System.Management.ManagementObject#root\\cimv2\\Win32_QuickFixEngineering', { Source: WS.sys.name, Description: x.kind, HotFixID: x.kb, InstalledBy: x.by, InstalledOn: x.installedOn }));
+      // Win32_QuickFixEngineering: CBS-supplied updates only (Microsoft
+      // docs); a missing KB is not proof the fix is absent.
+      const all = WS.wu.hotfixes();
+      const hits = all.filter(x => (!p.Id || p.Id.some(i => wild(i, x.kb))) && (!p.Description || p.Description.some(d => wild(d, x.kind || ''))));
+      if (WS.sys.recordQuery) WS.sys.recordQuery('get-hotfix', p.Id ? p.Id.join(',') : 'all', ctx.session.identity || WS.session, hits.length > 0);
+      if (p.Id && !hits.length && !p.Id.some(i => /[*?]/.test(i)))
+        ctx.error({ message: `Get-HotFix : Cannot find the requested hotfix on the '${WS.sys.name}' computer. Verify the input and Run your command again.`, category: 'ObjectNotFound', target: WS.sys.name, exception: 'ArgumentException', id: 'GetHotFixNoEntriesFound,Microsoft.PowerShell.Commands.GetHotFixCommand' });
+      for (const x of hits) ctx.out(psobj('System.Management.ManagementObject#root\\cimv2\\Win32_QuickFixEngineering', { Source: WS.sys.name, Description: x.kind, HotFixID: x.kb, InstalledBy: x.by, InstalledOn: x.installedOn }));
     } });
 
   cmdlet({ name: 'Join-Path', module: MGMT, synopsis: 'Combines a path and a child path into a single path.',
@@ -2094,11 +2118,11 @@
     } });
   /* CIM / WMI classes students commonly query */
   const CIM = {
-    win32_operatingsystem: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_OperatingSystem', { SystemDirectory: 'C:\\Windows\\system32', Organization: '', BuildNumber: '26100', RegisteredUser: 'Windows User', SerialNumber: '00454-40000-00001-AA000', Version: '10.0.26100', Caption: 'Microsoft Windows Server 2025 Datacenter Evaluation', OSArchitecture: '64-bit', CSName: WS.sys.name, LastBootUpTime: new Date(WS.sys.view().lastBoot || new Date()), InstallDate: new Date(WS.sys.view().installDate), TotalVisibleMemorySize: 4193780, FreePhysicalMemory: 2366512, ProductType: WS.sys.isDC() ? 2 : 3 })],
-    win32_computersystem: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_ComputerSystem', { Name: WS.sys.name, PrimaryOwnerName: 'Windows User', Domain: WS.sys.view().domain || WS.sys.view().workgroup, TotalPhysicalMemory: 4294430720, Model: 'Virtual Machine', Manufacturer: 'Microsoft Corporation', PartOfDomain: !!WS.sys.view().domain, DomainRole: WS.sys.isDC() ? 5 : 2, Workgroup: WS.sys.view().workgroup, NumberOfLogicalProcessors: 4 })],
-    win32_logicaldisk: () => [...WS.fs.drives().map(l => { const v = WS.storage.volume(l); return psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogicalDisk', { DeviceID: l + ':', DriveType: 3, ProviderName: null, FreeSpace: v ? v.free : 0, Size: v ? v.size : 0, VolumeName: v ? v.label : '' }); }), psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogicalDisk', { DeviceID: 'D:', DriveType: 5, ProviderName: null, FreeSpace: null, Size: null, VolumeName: null })],
-    win32_bios: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_BIOS', { SMBIOSBIOSVersion: 'Hyper-V UEFI Release v4.1', Manufacturer: 'Microsoft Corporation', Name: 'Hyper-V UEFI Release v4.1', SerialNumber: '6587-3459-1201-8879-6125-2187-35', Version: 'VRTUAL - 4001628' })],
-    win32_processor: () => [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', { DeviceID: 'CPU0', Name: 'Intel(R) Xeon(R) CPU E5-2673 v4 @ 2.30GHz', Caption: 'Intel64 Family 6 Model 79 Stepping 1', MaxClockSpeed: 2295, SocketDesignation: 'None', Manufacturer: 'GenuineIntel', NumberOfCores: 4 })],
+    win32_operatingsystem: () => { const inf = WS.sys.info(); return [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_OperatingSystem', { SystemDirectory: 'C:\\Windows\\system32', Organization: '', BuildNumber: inf.buildNumber, RegisteredUser: inf.registeredOwner, SerialNumber: inf.productId, Version: inf.version, Caption: inf.caption, OSArchitecture: inf.osArchitecture, CSName: WS.sys.name, LastBootUpTime: new Date(WS.sys.view().lastBoot || new Date()), LocalDateTime: new Date(), InstallDate: new Date(WS.sys.view().installDate), TotalVisibleMemorySize: inf.totalVisibleMemoryKB, FreePhysicalMemory: 2366512, ProductType: inf.productType })]; },
+    win32_computersystem: () => { const inf = WS.sys.info(); return [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_ComputerSystem', { Name: WS.sys.name, PrimaryOwnerName: inf.registeredOwner, Domain: WS.sys.view().domain || WS.sys.view().workgroup, TotalPhysicalMemory: inf.totalPhysicalMemory, Model: inf.model, Manufacturer: inf.manufacturer, PartOfDomain: inf.partOfDomain, DomainRole: WS.sys.isDC() ? 5 : (inf.partOfDomain ? (inf.productType === 1 ? 1 : 3) : (inf.productType === 1 ? 0 : 2)), Workgroup: WS.sys.view().workgroup, NumberOfLogicalProcessors: inf.logicalProcessors, NumberOfProcessors: 1, HypervisorPresent: inf.hypervisorPresent })]; },
+    win32_logicaldisk: () => [...WS.fs.drives().map(l => { const v = WS.storage.volume(l); return psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogicalDisk', { DeviceID: l + ':', DriveType: 3, ProviderName: null, FreeSpace: v ? v.free : 0, Size: v ? v.size : 0, VolumeName: v ? v.label : '', FileSystem: 'NTFS' }); }), psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogicalDisk', { DeviceID: 'D:', DriveType: 5, ProviderName: null, FreeSpace: null, Size: null, VolumeName: null })],
+    win32_bios: () => { const inf = WS.sys.info(); return [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_BIOS', { SMBIOSBIOSVersion: inf.biosVersion, Manufacturer: inf.biosManufacturer, Name: inf.biosVersion, SerialNumber: '6587-3459-1201-8879-6125-2187-35', Version: 'VRTUAL - 4001628' })]; },
+    win32_processor: () => { const inf = WS.sys.info(); return [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', { DeviceID: 'CPU0', Name: inf.processorName, Caption: inf.processorCaption, MaxClockSpeed: inf.maxClockSpeed, SocketDesignation: 'None', Manufacturer: 'GenuineIntel', NumberOfCores: inf.cores, NumberOfLogicalProcessors: inf.logicalProcessors, AddressWidth: 64, DataWidth: 64 })]; },
     win32_process: () => procList().sort((a, b) => a.started - b.started || a.pid - b.pid).map(q => { const lv = WS.proc.live(q); return psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Process', { ProcessId: q.pid, Name: q.key === 'idle' ? 'System Idle Process' : q.image, HandleCount: q.handles, WorkingSetSize: Math.round(lv.memKB * 1208), VirtualSize: 2203318222848 + q.threads * 1048576, ParentProcessId: q.ppid, CommandLine: q.protected || q.key === 'idle' || q.key === 'system' ? null : q.cmdLine || q.path, ExecutablePath: q.protected || q.key === 'idle' || q.key === 'system' ? null : q.path, SessionId: q.session, ThreadCount: q.threads, Priority: q.key === 'idle' ? 0 : WS.proc.PRIORITIES[q.priority].base, CreationDate: q.started, CSName: WS.sys.name, Caption: q.key === 'idle' ? 'System Idle Process' : q.image }); }),
     win32_startupcommand: () => WS.proc.startupApps().map(e => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_StartupCommand', { Command: e.command, User: e.location === 'HKCU' ? `${WS.proc.accountDomain()}\\Administrator` : 'Public', Caption: e.name, Name: e.name, Location: e.location === 'HKCU' ? 'HKU\\S-1-5-21-3623811015-3361044348-30300820-500\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' : e.location === 'Startup' ? 'Startup' : 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run', UserSID: e.location === 'HKCU' ? 'S-1-5-21-3623811015-3361044348-30300820-500' : 'Public' })),
     win32_service: () => WS.svc.list().map(s => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Service', { ProcessId: s.status === 'Running' ? WS.proc.pidOfService(s.name) : 0, Name: s.name, StartMode: s.startType === 'Automatic' || s.startType === 'AutomaticDelayedStart' ? 'Auto' : s.startType, DelayedAutoStart: s.startType === 'AutomaticDelayedStart', State: s.status, Status: 'OK', DisplayName: s.display, Description: s.description, PathName: s.path, ServiceType: s.serviceType === 'share' ? 'Share Process' : 'Own Process', StartName: s.logon === 'Local System' ? 'LocalSystem' : 'NT AUTHORITY\\' + s.logon.replace(/ /g, '') })),
@@ -2129,6 +2153,7 @@
         if (name === 'Get-WmiObject') ctx.throw({ message: 'Invalid class "' + p.ClassName + '"', category: 'InvalidType', target: '', exception: 'ManagementException', id: 'GetWMIManagementException,Microsoft.PowerShell.Commands.GetWmiObjectCommand' });
         ctx.throw({ message: 'Invalid class ', category: 'MetadataError', target: `root\\cimv2:${p.ClassName}`, targetType: 'String', exception: 'CimException', id: 'HRESULT 0x80041010,Microsoft.Management.Infrastructure.CimCmdlets.GetCimInstanceCommand' });
       }
+      if (WS.sys.recordQuery) WS.sys.recordQuery('get-ciminstance', p.ClassName + (p.Filter ? '|' + p.Filter : ''), ctx.session.identity || WS.session);
       let items = f();
       if (p.Filter) { const m = p.Filter.match(/^\s*(\w+)\s*=\s*['"]?([^'"]*)['"]?\s*$/); if (m) items = items.filter(o => toStr(getProp(o, m[1])).toLowerCase() === m[2].toLowerCase()); }
       ctx.outMany(items);
@@ -2137,6 +2162,26 @@
   cimCmd('Get-WmiObject', MGMT, 'Microsoft.PowerShell.Commands.GetWmiObjectCommand');
   PS.aliases.gwmi = 'Get-WmiObject';
   PS.aliases.gcim = 'Get-CimInstance';
+  cmdlet({ name: 'Get-CimClass', module: 'CimCmdlets', params: { ClassName: { pos: 0 }, Namespace: {} },
+    process(ctx, p) {
+      const names = Object.keys(CIM);
+      const hits = p.ClassName ? names.filter(n => wild(p.ClassName, n)) : names;
+      if (WS.sys.recordQuery) WS.sys.recordQuery('get-cimclass', p.ClassName || 'all', ctx.session.identity || WS.session, hits.length > 0);
+      if (p.ClassName && !hits.length && !/[*?]/.test(p.ClassName))
+        ctx.throw({ message: 'Invalid class ', category: 'MetadataError', target: `root\\cimv2:${p.ClassName}`, targetType: 'String', exception: 'CimException', id: 'HRESULT 0x80041010,Microsoft.Management.Infrastructure.CimCmdlets.GetCimClassCommand' });
+      for (const n of hits) {
+        const sample = CIM[n]()[0] || {};
+        const props = Object.keys(sample).filter(k => !k.startsWith('__')).map(k =>
+          psobj('Microsoft.Management.Infrastructure.CimPropertyDeclaration', { Name: k, CimType: typeof sample[k] === 'number' ? 'UInt64' : typeof sample[k] === 'boolean' ? 'Boolean' : 'String' }));
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimClass#root/cimv2/' + n,
+          { CimClassName: n.replace(/(^|_)(\w)/g, (m, a, b) => (a ? '_' : '') + b.toUpperCase()).replace('Win32', 'Win32'),
+            CimClassProperties: props, CimClassMethods: [] },
+          { str: 'root/cimv2:' + n }));
+      }
+    } });
+  view('Microsoft.Management.Infrastructure.CimClass#root/cimv2/win32_logicaldisk', { table: { columns: [
+    { label: 'NameSpace', value: () => 'ROOT/cimv2' }, { label: 'CimClassName', value: 'CimClassName' },
+    { label: 'CimClassMethods', value: () => '{}' }, { label: 'CimClassProperties', value: o => '{' + o.CimClassProperties.map(x => x.Name).join(', ') + '}' }] } });
   cmdlet({ name: 'Enable-PSRemoting', module: CORE, shouldProcess: true, params: { Force: { type: 'switch' }, SkipNetworkProfileCheck: { type: 'switch' } },
     process(ctx) {
       WS.svc.setStartup('WinRM', 'Automatic'); WS.svc.start('WinRM');

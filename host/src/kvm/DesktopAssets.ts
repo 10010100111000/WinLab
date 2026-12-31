@@ -110,6 +110,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/apps/notepad.js',
   'js/apps/regedit.js',
   'js/apps/taskschd.js',
+  'js/apps/msinfo32.js',
   'js/apps/gpmc.js',
   'js/apps/gpme.js',
   'js/apps/taskmgr.js',

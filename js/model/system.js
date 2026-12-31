@@ -41,7 +41,7 @@
       workgroup: 'WORKGROUP',
       domain: null,              // FQDN once the server is a domain controller, e.g. 'contoso.local'
       domainRole: 'StandaloneServer', // StandaloneServer | PrimaryDomainController
-      edition: 'Windows Server 2025 Datacenter Evaluation',
+      edition: (WS.kvm?.machine()?.kind === 'windows-workstation' || WS.kvm?.machine()?.osProfileId === 'windows-11-workstation') ? 'Windows 11 Pro' : 'Windows Server 2025 Datacenter Evaluation',
       version: '10.0.26100',
       build: '26100.1742',
       timeZone: '(UTC-08:00) Pacific Time (US & Canada)',
@@ -83,8 +83,88 @@
     if (!p.includes(tag)) update({ pendingReboot: [...p, tag] });
   }
 
+
+  /* ---- Lab 12: one system-information model. winver, Settings About,
+   * msinfo32, systeminfo, Get-ComputerInfo, CIM classes and the
+   * CurrentVersion registry key are projections of this state, never
+   * per-tool fixed text. Product/edition follow the machine profile;
+   * build/UBR split from the same build string updates raise. */
+  const queryAudit = [];
+  function isWorkstation() {
+    const m = machine();
+    return !!m && (m.kind === 'windows-workstation' || m.osProfileId === 'windows-11-workstation');
+  }
+  function info() {
+    const s = view();
+    const ws = isWorkstation();
+    const [buildNumber, ubr] = String(s.build || '26100.1742').split('.');
+    const reg = name => {
+      try { const v = WS.registry && WS.registry.getValue('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', name); return v ? v.data : null; }
+      catch (e) { return null; }
+    };
+    return {
+      computerName: s.computerName, workgroup: s.workgroup, domain: s.domain || null,
+      partOfDomain: !!s.domain,
+      domainRole: WS.sys.isDC() ? 'PrimaryDomainController' : (s.domain ? (ws ? 'MemberWorkstation' : 'MemberServer') : (ws ? 'StandaloneWorkstation' : 'StandaloneServer')),
+      caption: ws ? 'Microsoft Windows 11 Pro' : 'Microsoft Windows Server 2025 Datacenter Evaluation',
+      productName: reg('ProductName') || (ws ? 'Windows 11 Pro' : 'Windows Server 2025 Datacenter'),
+      editionId: reg('EditionID') || (ws ? 'Professional' : 'ServerDatacenterEval'),
+      displayVersion: reg('DisplayVersion') || '24H2',
+      installationType: reg('InstallationType') || (ws ? 'Client' : 'Server'),
+      version: '10.0.' + buildNumber, buildNumber, ubr: Number(reg('UBR') ?? ubr ?? 0),
+      fullBuild: buildNumber + '.' + Number(reg('UBR') ?? ubr ?? 0),
+      osArchitecture: '64-bit', productType: WS.sys.isDC() ? 2 : (ws ? 1 : 3),
+      manufacturer: 'Microsoft Corporation', model: 'Virtual Machine',
+      processorName: 'Intel(R) Xeon(R) CPU E5-2673 v4 @ 2.30GHz',
+      processorCaption: 'Intel64 Family 6 Model 79 Stepping 1',
+      cores: 4, logicalProcessors: 4, maxClockSpeed: 2295,
+      totalPhysicalMemory: 4294430720, totalVisibleMemoryKB: 4193780,
+      biosManufacturer: 'Microsoft Corporation', biosVersion: 'Hyper-V UEFI Release v4.1',
+      hypervisorPresent: true,
+      installDate: s.installDate || null, lastBoot: s.lastBoot || null,
+      timeZone: s.timeZone, timeZoneId: s.timeZoneId,
+      registeredOwner: 'Windows User', productId: '00454-40000-00001-AA000'
+    };
+  }
+  /** Record a system-information query (tool + target + caller) and
+   * publish the Lab 12 checker snapshot: real info state, registry
+   * CurrentVersion values, hotfix/package projections, report files. */
+  function recordQuery(action, detail, identity, ok = true) {
+    const id = identity || WS.session || {};
+    queryAudit.push({ action, detail: detail || null, ok: !!ok,
+      principalName: id.principalName || id.user || null,
+      principalSid: id.principalSid || null,
+      elevated: !!(id.isElevated || id.elevated || (id.uac && id.uac.currentToken && id.uac.currentToken.isElevated)), at: new Date().toISOString() });
+    if (queryAudit.length > 400) queryAudit.splice(0, queryAudit.length - 400);
+    publishInfo();
+  }
+  function publishInfo() {
+    try {
+      if (!WS.context || WS.context.labId !== 'windows-system-info') return;
+      const m = machine(); if (!m) return;
+      const cv = {};
+      try {
+        for (const v of WS.registry.listValues('HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'))
+          cv[v.name] = { type: v.type, data: v.data };
+      } catch (e) { /* registry not ready */ }
+      const read = path => { try { return WS.fs.readFile(path); } catch (e) { return null; } };
+      const alice = WS.sam && WS.sam.user ? WS.sam.user('alice') : null;
+      const labadmin = WS.sam && WS.sam.user ? WS.sam.user('labadmin') : null;
+      m.setVolatile('lab.systeminfo', {
+        info: info(), audit: queryAudit.slice(), currentVersion: cv,
+        aliceSid: alice ? alice.sid : null, labadminSid: labadmin ? labadmin.sid : null,
+        hotfixes: WS.wu ? WS.wu.hotfixes().map(x => ({ kb: x.kb, kind: x.kind, by: x.by,
+          installedOn: x.installedOn ? new Date(x.installedOn).toISOString() : null })) : [],
+        packages: WS.wu && WS.wu.packages ? WS.wu.packages() : [],
+        reportCsv: read('C:\\Users\\labadmin\\winlab-system.csv') || read('C:\\Users\\alice\\winlab-system.csv'),
+        reviewCsv: read('C:\\Users\\labadmin\\winlab-review.csv') || read('C:\\Users\\alice\\winlab-review.csv'),
+        disk: (() => { try { const v = WS.storage.volume('C'); return v ? { size: v.size, free: v.free, label: v.label } : null; } catch (e) { return null; } })()
+      });
+    } catch (e) { /* checker snapshot is best-effort */ }
+  }
+
   WS.sys = {
-    machineView, view, update,
+    machineView, view, update, info, recordQuery, publishInfo, isWorkstation,
     timeZones: TIME_ZONES,
     get name() { return view().computerName; },
     isDC: () => view().domainRole === 'PrimaryDomainController',
