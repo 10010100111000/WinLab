@@ -385,6 +385,29 @@
     exists: path => !!WS.fs.stat(toStr(path)),
     readalltext: path => WS.fs.readFile(toStr(path))
   };
+
+  // [System.Security.Principal.WindowsIdentity]::GetCurrent() reads the
+  // calling session's captured logon token (runas/elevated differ).
+  STATICS['security.principal.windowsidentity'] = {
+    getcurrent: function () {
+      const identity = (this && this.identity) || WS.session || {};
+      const cur = identity.uac && identity.uac.currentToken;
+      const sids = (cur && cur.tokenSids) || identity.tokenSids || [];
+      const sidObj = sid => psobj('System.Security.Principal.SecurityIdentifier',
+        { Value: sid }, { str: sid });
+      if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('windows-identity', 'GetCurrent', identity);
+      return psobj('System.Security.Principal.WindowsIdentity', {
+        Name: (WS.sys.name + '\\' + (identity.principalName || identity.user || '')).toLowerCase(),
+        User: sidObj(identity.principalSid),
+        Owner: sidObj((cur && cur.ownerSid) || identity.principalSid),
+        Groups: sids.filter(x => x !== identity.principalSid).map(sidObj),
+        AuthenticationType: 'NTLM', IsAuthenticated: true,
+        IsSystem: identity.principalSid === 'S-1-5-18',
+        ImpersonationLevel: 'None',
+        dispose: () => undefined
+      }, { str: identity.principalName || '' });
+    }
+  };
   STATICS['system.math'] = STATICS.math;
   STATICS['microsoft.win32.registryvalueoptions'] = { none: 'None', donotexpandenvironmentnames: 'DoNotExpandEnvironmentNames' };
 

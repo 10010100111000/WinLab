@@ -4,7 +4,7 @@
 
 ## 实验环境
 
-SERVER01，Windows Server 2025 Desktop Experience，64 位 Windows PowerShell 5.1。独立工作组环境，不依赖域控制器。Alice 和 Bob 为普通本地用户，LabAdmin 为启用管理员审批模式的本地管理员（不是内置 RID 500 账户）。实验使用专用目录 `C:\WinLab-Token`，不要在生产系统执行。所有输出均为说明字段含义的示例，SID、PID、LUID 和特权集合以实际环境为准。
+WS01，Windows 11 Pro，64 位 Windows PowerShell 5.1。独立工作组环境，不依赖域控制器。alice 和 bob 为普通本地用户，labadmin 为启用管理员审批模式的本地管理员（不是内置 RID 500 账户）。以 labadmin 登录桌面，alice/bob 用 runas 打开独立窗口（新登录会话）；旧窗口的令牌不会因组成员变化而改变，这正是 Task 3 要观察的现象。实验使用专用目录 `C:\WinLab-Token`，不要在生产系统执行。所有输出均为说明字段含义的示例，SID、PID、LUID 和特权集合以实际环境为准。
 
 本课的 Token Inspector 是待实现的教学观察工具，非 Windows 自带程序；其界面和数据要求见附录。基础命令可在真实 Windows 上独立完成。实验环境预置账户及密码，由平台提供，不在命令行传递密码。
 
@@ -24,7 +24,7 @@ whoami /priv
 - `/groups`：显示令牌中的组 SID 及属性。
 - `/priv`：显示令牌中存在的特权及状态。
 
-假设 `/user` 显示 `server01\alice`，SID 为 `S-1-5-21-111-222-333-1001`。这里的 SID 是安全主体的标识符，而不是密码，也不是令牌本身。访问令牌是 Windows 用来描述安全上下文的内核对象，包含用户 SID、组 SID、特权等信息。用户账户记录存储在 SAM 或目录服务中；访问令牌则是运行时对象。
+假设 `/user` 显示 `ws01\alice`，SID 为 `S-1-5-21-111-222-333-1001`。这里的 SID 是安全主体的标识符，而不是密码，也不是令牌本身。访问令牌是 Windows 用来描述安全上下文的内核对象，包含用户 SID、组 SID、特权等信息。用户账户记录存储在 SAM 或目录服务中；访问令牌则是运行时对象。
 
 试着修改当前 CMD 的环境变量：
 
@@ -73,11 +73,11 @@ $id.Groups | ForEach-Object { $_.Value }
 
 `GetCurrent()` 获取当前 Windows 身份；如果线程正在模拟其他身份，其结果可能反映线程上下文。`Groups` 返回 SID 集合，但不会完整展示每个组的属性，因此仍需结合 `whoami /groups`。`AuthenticationType` 不是登录类型编号。完成后执行 `$id.Dispose()` 释放对象资源。
 
-在教学观察器中选择当前进程，展开令牌字段。比较观察器与命令输出：哪些字段可以直接对应，哪些必须通过令牌查询接口取得？
+在 PowerShell 或 CMD 执行 `token-inspector` 打开 Token Inspector（WinLab 教学工具），选择当前进程，展开令牌字段。比较观察器与命令输出：哪些字段可以直接对应，哪些必须通过令牌查询接口取得？
 
 ## Task 3：组成员身份与令牌中的组不是同一回事
 
-在 Alice 的窗口执行 `whoami /groups` 并保留窗口。由 LabAdmin 在提升后的 CMD 中执行：
+在 Alice 的窗口执行 `whoami /groups` 并保留窗口。由 labadmin 在提升后的 CMD 中执行：
 
 ```cmd
 net localgroup WinLabReaders /add
@@ -94,12 +94,12 @@ net localgroup WinLabReaders
 
 ### 验证访问结果
 
-由 LabAdmin 在提升后的 PowerShell 中建立专用目录和文件：
+由 labadmin 在提升后的 PowerShell 中建立专用目录和文件：
 
 ```powershell
 New-Item -ItemType Directory -Path C:\WinLab-Token -ErrorAction Stop
 Set-Content C:\WinLab-Token\report.txt 'Training report'
-icacls C:\WinLab-Token /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 'SERVER01\WinLabReaders:(OI)(CI)RX'
+icacls C:\WinLab-Token /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' 'WS01\WinLabReaders:(OI)(CI)RX'
 icacls C:\WinLab-Token\report.txt
 ```
 
@@ -123,7 +123,7 @@ Alice 已有窗口通常仍能读取；完整注销并重新登录后应被拒�
 
 ## Task 4：组 SID 的属性决定如何参与访问检查
 
-使用 LabAdmin 登录，分别打开普通 CMD 和通过右键「以管理员身份运行」打开的 CMD。两个窗口分别执行：
+使用 labadmin 登录，分别打开普通 CMD 和通过右键「以管理员身份运行」打开的 CMD。两个窗口分别执行：
 
 ```cmd
 whoami /user
@@ -146,11 +146,11 @@ whoami /priv
 
 ## Task 5：特权存在与特权启用
 
-在两个 LabAdmin 窗口分别查询 `whoami /priv`。选择实际存在的特权，例如 SeChangeNotifyPrivilege，记录其状态。再观察提升窗口中是否有处于 Disabled 状态的特权。
+在两个 labadmin 窗口分别查询 `whoami /priv`。选择实际存在的特权，例如 SeChangeNotifyPrivilege，记录其状态。再观察提升窗口中是否有处于 Disabled 状态的特权。
 
 特权是系统授予安全主体的某类系统操作能力，不是文件 ACL 中的读取、写入权限。令牌中存在但未启用的特权，与令牌中完全不存在的特权是不同状态。某些系统操作需要调用者先启用相应特权；有些特权默认启用。具体行为由相关 API 和安全检查决定。
 
-教学观察器提供一个仅针对自身实验令牌的特权调整演示：选择一个预置的、当前存在且可调整的特权，观察启用、禁用前后的属性。随后选择一个不存在的特权，观察调整失败或未全部分配的结果。不要通过演示执行特权对应的敏感系统操作。
+Token Inspector 提供一个仅针对自身实验令牌的特权调整演示（Privilege adjust 按钮）：选择一个预置的、当前存在且可调整的特权，观察启用、禁用前后的属性。随后选择一个不存在的特权，观察调整失败或未全部分配的结果。不要通过演示执行特权对应的敏感系统操作。
 
 在真实 Windows API 中，`AdjustTokenPrivileges` 不能向令牌添加原本不存在的特权。即使函数返回非零，也要检查 `GetLastError()` 是否为 `ERROR_NOT_ALL_ASSIGNED`。本课只观察属性；特权的分配策略和具体使用条件留到 Lab 14。
 
@@ -178,7 +178,7 @@ Start-Process cmd.exe
 由 Alice 使用以下命令启动 Bob 的窗口（输入平台提供的密码）：
 
 ```cmd
-runas /user:SERVER01\Bob cmd.exe
+runas /user:WS01\Bob cmd.exe
 ```
 
 在 Bob 的窗口执行 `whoami /user`，并比较 AuthenticationId。`runas` 在此用于使用另一账户的凭据启动程序，不是 UAC 同意提升。实验要求 Secondary Logon 服务可用。
@@ -187,7 +187,7 @@ runas /user:SERVER01\Bob cmd.exe
 
 ## Task 7：线程模拟为什么不等于整个进程切换用户
 
-以下为教学观察器提供的受控演示，不是 Windows 自带 GUI。观察器以 Alice 运行，预置一个经过授权的 Bob 教学客户端，并在本地受控请求中建立可用于模拟的客户端上下文。
+以下为 Token Inspector 提供的受控演示（Impersonation demo 按钮），不是 Windows 自带 GUI。观察器以 alice 的令牌为进程主令牌，预置一个经过授权的 Bob 教学客户端，并在本地受控请求中建立可用于模拟的客户端上下文。
 
 1. 选择工作线程 A，查看有效身份，初始为 Alice。
 2. 让 Bob 客户端发起读取教学报告的请求，观察线程 A 在处理请求期间的模拟令牌。
@@ -256,7 +256,7 @@ Remove-Item "$env:TEMP\WinLab-token-demo.txt"
 
 ## Task 10：独立调查——三个窗口，三种安全上下文
 
-平台预置三个命令窗口，不直接标注其权限状态。学员不得仅凭窗口标题判断身份。分别调查用户 SID、Administrators SID 属性、完整性级别、特权状态和登录 SID；再使用观察器记录令牌类型及 AuthenticationId。对每个窗口尝试读取专用报告文件，不修改 ACL。
+使用前面三个窗口：alice 的 runas 窗口、labadmin 普通窗口、labadmin 提升窗口，不凭标题判断。学员不得仅凭窗口标题判断身份。分别调查用户 SID、Administrators SID 属性、完整性级别、特权状态和登录 SID；再使用观察器记录令牌类型及 AuthenticationId。对每个窗口尝试读取专用报告文件，不修改 ACL。
 
 提交一份调查记录，至少包含：
 

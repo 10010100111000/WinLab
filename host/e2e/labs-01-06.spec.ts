@@ -1356,3 +1356,156 @@ test('Lab 12 system information', async ({ page }) => {
   expect(out).toContain('26100.1742');
   await check(page, 'complete');
 });
+
+/* Lab 13 expected values per Microsoft docs: whoami reads the captured
+ * access token (user/groups/privileges), /logonid prints the logon SID
+ * S-1-5-5-X-Y; group membership changes do not rewrite existing tokens
+ * (new logon required); deny-only SIDs match deny ACEs only, never
+ * allow ACEs; AdjustTokenPrivileges cannot add a privilege the token
+ * does not hold; impersonation is thread-scoped and Identification
+ * level cannot access objects as the client. */
+test('Lab 13 access token', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-token');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runasCmd = async (user: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\${user} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill('WinLab2026!');
+    await psWin.locator('.term-kbd').press('Enter');
+    const win = termWindow(page, title);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+
+  // Task 1: alice token identity; USERNAME string does not change it
+  await runasCmd('alice', 'TokenAliceOld');
+  const aliceOld = await markWindow(page, 'TokenAliceOld', 'token-alice-old');
+  await typeInWin(aliceOld, 'whoami & whoami /user & whoami /groups & whoami /priv');
+  await expect(aliceOld).toContainText(/ws01\\alice\s+S-1-5-21-[\d-]+-1003/, { timeout: 30_000 });
+  await expect(aliceOld).toContainText('SeChangeNotifyPrivilege');
+  await typeInWin(aliceOld, 'set "USERNAME=Bob" & echo %USERNAME% & whoami');
+  await expect(aliceOld).toContainText('ws01\\alice', { timeout: 30_000 });
+  await check(page, 'Task 2');
+
+  // Task 2: whoami /all + WindowsIdentity + Token Inspector GUI
+  await typeInWin(aliceOld, 'whoami /all');
+  await expect(aliceOld).toContainText('PRIVILEGES INFORMATION', { timeout: 30_000 });
+  await typeInWin(aliceOld, 'powershell.exe -NoProfile -NoExit');
+  await expect(aliceOld).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  await typeInWin(aliceOld, "$id = [System.Security.Principal.WindowsIdentity]::GetCurrent(); $id | Select-Object Name, User, Owner, AuthenticationType, ImpersonationLevel | Format-List | Out-String -Width 200; $id.Groups | ForEach-Object { $_.Value }; $id.Dispose()");
+  await expect(aliceOld).toContainText('ws01\\alice', { timeout: 30_000 });
+  await expect(aliceOld).toContainText(/S-1-5-21-[\d-]+-1003/);
+  await typeInWin(aliceOld, 'exit');
+  let out = await runPs(page, 'token-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Token Inspector' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('TokenId');
+  await expect(inspector).toContainText('DefaultDacl');
+  await expect(inspector).toContainText('AuthenticationId');
+  await check(page, 'Task 3');
+
+  // Task 3: group membership vs captured token
+  await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+  await psWin.locator('.term-kbd').press('Enter');
+  const uacYes = page.getByRole('button', { name: /^(Yes|是)$/ });
+  await expect(uacYes).toBeVisible({ timeout: 30_000 });
+  await uacYes.click();
+  const elevWin = termWindow(page, /Administrator:.*PowerShell/);
+  await expect(elevWin).toBeVisible({ timeout: 30_000 });
+  const runElev = async (line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = elevWin.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  out = await runElev('net localgroup WinLabReaders /add; net localgroup WinLabReaders alice /add; net localgroup WinLabReaders; icacls C:\\WinLab-Token /grant "WS01\\WinLabReaders:(OI)(CI)RX"; icacls C:\\WinLab-Token\\report.txt');
+  expect(out).toContain('WinLabReaders');
+  expect(out).toContain('(RX)');
+  await typeInWin(aliceOld, 'cls & whoami /groups & type C:\\WinLab-Token\\report.txt');
+  await expect(aliceOld).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  const aliceNew = await runasCmd('alice', 'TokenAliceNew');
+  await typeInWin(aliceNew, 'whoami /groups & type C:\\WinLab-Token\\report.txt');
+  await expect(aliceNew).toContainText('WinLabReaders', { timeout: 30_000 });
+  await expect(aliceNew).toContainText('Training report');
+  const bobWin = await runasCmd('bob', 'TokenBob');
+  await typeInWin(bobWin, 'whoami /user & type C:\\WinLab-Token\\report.txt');
+  await expect(bobWin).toContainText(/bob\s+S-1-5-21-[\d-]+-1004/, { timeout: 30_000 });
+  await expect(bobWin).toContainText(/Access is denied|denied/i);
+  out = await runElev('net localgroup WinLabReaders alice /delete; net localgroup WinLabReaders');
+  await typeInWin(aliceNew, 'type C:\\WinLab-Token\\report.txt');
+  await expect(aliceNew).toContainText('Training report', { timeout: 30_000 });
+  const aliceFresh = await runasCmd('alice', 'TokenAliceFresh');
+  await typeInWin(aliceFresh, 'cls & whoami /groups & type C:\\WinLab-Token\\report.txt');
+  await expect(aliceFresh).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  out = await runElev('net localgroup WinLabReaders; icacls C:\\WinLab-Token\\report.txt; whoami /groups');
+  expect(out).toContain('WinLabReaders:(I)(RX)');
+  await check(page, 'Task 4');
+
+  // Task 4: filtered vs elevated labadmin
+  out = await runPs(page, 'whoami /user; whoami /groups; whoami /priv');
+  expect(out).toMatch(/labadmin\s+S-1-5-21-[\d-]+-1002/);
+  expect(out).toContain('Group used for deny only');
+  expect(out).toContain('S-1-16-8192');
+  out = await runPs(page, 'Get-Content C:\\WinLab-Token\\report.txt');
+  expect(out).toMatch(/denied/i);
+  out = await runElev('whoami /user; whoami /groups; whoami /priv; Get-Content C:\\WinLab-Token\\report.txt');
+  expect(out).toMatch(/labadmin\s+S-1-5-21-[\d-]+-1002/);
+  expect(out).toContain('S-1-16-12288');
+  expect(out).not.toContain('deny only');
+  expect(out).toContain('Training report');
+  await check(page, 'Task 5');
+
+  // Task 5: privilege adjust demo in Inspector
+  await inspector.getByRole('button', { name: 'Privilege adjust demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('PrivilegeNotHeld', { timeout: 30_000 });
+  await expect(inspector).toContainText('SeChangeNotifyPrivilege enable: ok');
+  out = await runElev('whoami /priv');
+  expect(out).toContain('SeDebugPrivilege');
+  await check(page, 'Task 6');
+
+  // Task 6: primary token / child / runas bob already evidenced
+  out = await runPs(page, '$PID; Get-CimInstance Win32_Process -Filter "ProcessId=$PID" | Select-Object ProcessId, ParentProcessId, SessionId, Name | Format-List | Out-String -Width 200');
+  expect(out).toContain('SessionId');
+  await typeInWin(bobWin, 'whoami /user & whoami /logonid');
+  await expect(bobWin).toContainText(/S-1-5-5-\d+-\d+/, { timeout: 30_000 });
+  await check(page, 'Task 7');
+
+  // Task 7: impersonation demo
+  await inspector.getByRole('button', { name: 'Impersonation demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(inspector).toContainText('Thread A impersonating bob', { timeout: 30_000 });
+  await expect(inspector).toContainText('allowed');
+  await expect(inspector).toContainText('BadImpersonationLevel');
+  await check(page, 'Task 8');
+
+  // Task 8: logon ids + query session
+  await typeInWin(aliceOld, 'whoami /logonid');
+  await expect(aliceOld).toContainText(/S-1-5-5-\d+-\d+/, { timeout: 30_000 });
+  out = await runPs(page, 'whoami /logonid; query session');
+  expect(out).toMatch(/S-1-5-5-\d+-\d+/);
+  expect(out).toContain('console');
+  await check(page, 'Task 9');
+
+  // Task 9: default DACL vs file DACL (alice TEMP)
+  await typeInWin(aliceOld, 'powershell.exe -NoProfile -NoExit');
+  await expect(aliceOld).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  await typeInWin(aliceOld, "Set-Content \"$env:TEMP\\WinLab-token-demo.txt\" 'demo'; Get-Acl \"$env:TEMP\\WinLab-token-demo.txt\" | Format-List Owner,AccessToString,Sddl | Out-String -Width 200; Remove-Item \"$env:TEMP\\WinLab-token-demo.txt\"; Test-Path \"$env:TEMP\\WinLab-token-demo.txt\"");
+  await expect(aliceOld).toContainText('Sddl', { timeout: 30_000 });
+  await expect(aliceOld).toContainText('False');
+  await typeInWin(aliceOld, 'exit');
+  await check(page, 'Task 10');
+
+  // Task 10: three contexts review
+  await typeInWin(aliceFresh, 'whoami /user & whoami /groups & whoami /priv & whoami /logonid & type C:\\WinLab-Token\\report.txt');
+  await expect(aliceFresh).toContainText(/S-1-5-5-\d+-\d+/, { timeout: 30_000 });
+  out = await runPs(page, 'whoami /user; whoami /groups; whoami /priv; whoami /logonid');
+  expect(out).toContain('deny only');
+  out = await runElev('whoami /user; whoami /groups; whoami /priv; whoami /logonid; Get-Content C:\\WinLab-Token\\report.txt');
+  expect(out).toContain('Training report');
+  await check(page, 'complete');
+});
