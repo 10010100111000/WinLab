@@ -21,6 +21,8 @@
       ['LogonSid', f.logonSid],
       ['SessionId', '1'],
       ['IntegrityLevel', f.integrityLevel],
+      ['TokenIntegrityLevel', f.integritySid + ' (SE_GROUP_INTEGRITY | SE_GROUP_INTEGRITY_ENABLED)'],
+      ['TokenMandatoryPolicy', f.mandatoryPolicy == null ? '' : '0x' + f.mandatoryPolicy.toString(16) + ' (TOKEN_MANDATORY_POLICY_NO_WRITE_UP)'],
       ['ElevationType', f.elevationType],
       ['Owner', f.ownerSid],
       ['PrimaryGroup', f.primaryGroupSid],

@@ -2399,3 +2399,156 @@ test('Lab 18 Inheritance', async ({ page }) => {
   expect(out).toContain('January report');
   await check(page, 'complete');
 });
+
+/* Lab 19 expected values per Microsoft MIC docs: integrity SIDs
+ * S-1-16-4096/8192/12288 (Low/Medium/High); the label is a
+ * SYSTEM_MANDATORY_LABEL_ACE in the SACL, SDDL (ML;;NW;;;HI);
+ * NW (0x1) is the default policy and blocks write-up only, NR
+ * (0x2) blocks read-up, NX (0x4) blocks execute-up; an unlabeled
+ * object is treated as Medium; icacls /setintegritylevel sets
+ * L/M/H with NW only and does not touch the DACL.
+ * [Mandatory Integrity Control / icacls] */
+test('Lab 19 MIC', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-mic');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  const elevatePs = async () => {
+    await psWin.locator('.term-kbd').fill('Start-Process powershell -Verb RunAs');
+    await psWin.locator('.term-kbd').press('Enter');
+    const yes = page.getByRole('button', { name: /^(Yes|是)$/ });
+    await expect(yes).toBeVisible({ timeout: 30_000 });
+    await yes.click();
+    const win = termWindow(page, /Administrator:.*PowerShell/);
+    await expect(win).toBeVisible({ timeout: 30_000 });
+    return win;
+  };
+  const runasPs = async (user: string, title: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\${user} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill('WinLab2026!');
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(termWindow(page, title)).toBeVisible({ timeout: 30_000 });
+    const win = await markWindow(page, title, 'mic-' + user);
+    await typeInWin(win, 'powershell');
+    await expect(win).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+    return win;
+  };
+
+  // Task 1: labadmin filtered Medium vs elevated High, same SID
+  let out = await runPs(page, 'whoami /user; whoami /groups');
+  expect(out).toContain('S-1-16-8192');
+  expect(out).toMatch(/deny only/i);
+  const elevWin = await elevatePs();
+  out = await runIn(elevWin, 'whoami /user; whoami /groups');
+  expect(out).toContain('S-1-16-12288');
+  await check(page, 'Task 2');
+
+  // Task 2: process ids + MIC Probe token facts (alice Low)
+  out = await runPs(page, '$PID; Get-Process -Id $PID | Select-Object Id,ProcessName,SessionId');
+  expect(out).toMatch(/powershell/i);
+  await runPs(page, 'mic-probe');
+  const probe = page.locator('.win:visible').filter({ hasText: 'MIC Probe' }).last();
+  await expect(probe).toBeVisible({ timeout: 30_000 });
+  await probe.getByRole('button', { name: 'Show tokens / UIPI' }).evaluate(el => (el as HTMLElement).click());
+  await expect(probe).toContainText('integrity Low S-1-16-4096');
+  await check(page, 'Task 3');
+
+  // Task 3: label location, SDDL ML ACE, unlabeled has no label line
+  out = await runIn(elevWin, "icacls.exe 'C:\\WinLab-MIC\\high.txt'; (Get-Acl -LiteralPath 'C:\\WinLab-MIC\\high.txt').Sddl; icacls.exe 'C:\\WinLab-MIC\\private.txt'; icacls.exe 'C:\\WinLab-MIC\\unlabeled.txt'; icacls.exe 'C:\\WinLab-MIC\\low.txt'");
+  expect(out).toContain('Mandatory Label\\High Mandatory Level:(NW)');
+  expect(out).toContain('(ML;;NW;;;HI)');
+  expect(out).toContain('Mandatory Label\\High Mandatory Level:(NW,NR)');
+  expect(out).toContain('Mandatory Label\\Low Mandatory Level:(NW)');
+  await check(page, 'Task 4');
+
+  // Task 4: No Write Up — alice Medium read ok / append denied,
+  // elevated append ok, alice Low probe matrix
+  const aliceWin = await runasPs('alice', 'MicAlice');
+  out = await runIn(aliceWin, "Get-Content -LiteralPath 'C:\\WinLab-MIC\\high.txt'; Add-Content -LiteralPath 'C:\\WinLab-MIC\\high.txt' -Value 'medium test'");
+  expect(out).toContain('High report');
+  expect(out).toMatch(/denied/i);
+  out = await runIn(elevWin, "Add-Content -LiteralPath 'C:\\WinLab-MIC\\high.txt' -Value 'high test'; Get-Content -LiteralPath 'C:\\WinLab-MIC\\high.txt'");
+  expect(out).toContain('high test');
+  await probe.getByRole('button', { name: 'Run alice Low probe' }).evaluate(el => (el as HTMLElement).click());
+  await expect(probe).toContainText('alice-Low read C:\\WinLab-MIC\\high.txt -> ALLOWED');
+  await expect(probe).toContainText('alice-Low append C:\\WinLab-MIC\\low.txt -> ALLOWED');
+  await expect(probe).toContainText('alice-Low append C:\\WinLab-MIC\\medium.txt -> DENIED');
+  await expect(probe).toContainText('alice-Low append C:\\WinLab-MIC\\unlabeled.txt -> DENIED');
+  await check(page, 'Task 5');
+
+  // Task 5: No Read Up (private NW+NR) + execute demo (NX)
+  out = await runIn(aliceWin, "Get-Content -LiteralPath 'C:\\WinLab-MIC\\private.txt'");
+  expect(out).toMatch(/denied/i);
+  out = await runIn(elevWin, "Get-Content -LiteralPath 'C:\\WinLab-MIC\\private.txt'");
+  expect(out).toContain('Private report');
+  await probe.getByRole('button', { name: 'Run execute demo' }).evaluate(el => (el as HTMLElement).click());
+  await expect(probe).toContainText('NW    + Medium execute -> ALLOWED');
+  await expect(probe).toContainText('NW+NX + Medium execute -> DENIED');
+  await expect(probe).toContainText('NW+NX + High   execute -> ALLOWED');
+  await check(page, 'Task 6');
+
+  // Task 6: relabel medium.txt L (alice cannot, elevated can),
+  // Low probe append succeeds, restore M, denied again
+  out = await runIn(aliceWin, "icacls.exe 'C:\\WinLab-MIC\\medium.txt' /setintegritylevel L");
+  expect(out).toMatch(/Access is denied/i);
+  out = await runIn(elevWin, "icacls.exe 'C:\\WinLab-MIC\\medium.txt' /setintegritylevel L; icacls.exe 'C:\\WinLab-MIC\\medium.txt'");
+  expect(out).toContain('Mandatory Label\\Low Mandatory Level:(NW)');
+  await probe.getByRole('button', { name: 'Run alice Low probe' }).evaluate(el => (el as HTMLElement).click());
+  await expect(probe).toContainText('alice-Low append C:\\WinLab-MIC\\medium.txt -> ALLOWED');
+  out = await runIn(elevWin, "icacls.exe 'C:\\WinLab-MIC\\medium.txt' /setintegritylevel M; icacls.exe 'C:\\WinLab-MIC\\medium.txt'");
+  expect(out).toContain('Mandatory Label\\Medium Mandatory Level:(NW)');
+  expect(out).toMatch(/alice:\(M\)/i);
+  await probe.getByRole('button', { name: 'Run alice Low probe' }).evaluate(el => (el as HTMLElement).click());
+  await expect(probe).toContainText('alice-Low append C:\\WinLab-MIC\\medium.txt -> DENIED');
+  await check(page, 'Task 7');
+
+  // Task 7: MIC passes but DACL denies; bob High still DACL-denied
+  out = await runIn(aliceWin, "Add-Content -LiteralPath 'C:\\WinLab-MIC\\denied-low.txt' -Value 'alice test'; Add-Content -LiteralPath 'C:\\WinLab-MIC\\low.txt' -Value 'alice test'; Get-Content -LiteralPath 'C:\\WinLab-MIC\\low.txt'");
+  expect(out).toMatch(/denied/i);
+  expect(out).toContain('alice test');
+  await probe.getByRole('button', { name: 'Run bob High probe' }).evaluate(el => (el as HTMLElement).click());
+  await expect(probe).toContainText('bob-High read C:\\WinLab-MIC\\low.txt -> DENIED');
+  await check(page, 'Task 8');
+
+  // Task 8: whoami /all both tokens, Token Inspector, UIPI boundary
+  out = await runPs(page, 'whoami /all');
+  expect(out).toContain('S-1-16-8192');
+  out = await runIn(elevWin, 'whoami /all');
+  expect(out).toContain('S-1-16-12288');
+  await runPs(page, 'token-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Token Inspector' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('TokenMandatoryPolicy');
+  await probe.getByRole('button', { name: 'Show tokens / UIPI' }).evaluate(el => (el as HTMLElement).click());
+  await expect(probe).toContainText('UIPI boundary');
+  await check(page, 'Task 9');
+
+  // Task 9: investigate report-a (MIC) / report-b (DACL) / report-c (allow)
+  out = await runIn(aliceWin, "Get-Content C:\\WinLab-MIC\\report-a.txt; Add-Content C:\\WinLab-MIC\\report-a.txt -Value 'alice test'; Get-Content C:\\WinLab-MIC\\report-b.txt; Add-Content C:\\WinLab-MIC\\report-b.txt -Value 'alice test'; Get-Content C:\\WinLab-MIC\\report-c.txt; Add-Content C:\\WinLab-MIC\\report-c.txt -Value 'alice test'; Get-Content C:\\WinLab-MIC\\report-c.txt");
+  expect(out).toContain('Report A');
+  expect(out).toContain('Report B');
+  expect(out).toContain('alice test');
+  expect(out).toMatch(/denied/i);
+  out = await runIn(elevWin, "icacls C:\\WinLab-MIC\\report-a.txt; icacls C:\\WinLab-MIC\\report-b.txt; icacls C:\\WinLab-MIC\\report-c.txt; Add-Content C:\\WinLab-MIC\\report-a.txt -Value 'high test'");
+  expect(out).toContain('Mandatory Label\\High Mandatory Level:(NW)');
+  expect(out).toContain('Mandatory Label\\Low Mandatory Level:(NW)');
+  await check(page, 'Task 10');
+
+  // Task 10: restore state intact
+  out = await runIn(elevWin, "icacls.exe 'C:\\WinLab-MIC\\medium.txt'");
+  expect(out).toContain('Mandatory Label\\Medium Mandatory Level:(NW)');
+  out = await runIn(aliceWin, "Get-Content -LiteralPath 'C:\\WinLab-MIC\\medium.txt'");
+  expect(out).toContain('Medium report');
+  await check(page, 'complete');
+});

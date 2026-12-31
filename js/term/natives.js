@@ -1015,6 +1015,7 @@
     if (WS.sys.recordQuery) WS.sys.recordQuery('whoami', argv.join(' '), identity);
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('whoami', argv.join(' ') || '(none)', identity);
     if (WS.sec && WS.sec.recordPrivilegeQuery) WS.sec.recordPrivilegeQuery('whoami', argv.join(' ') || '(none)', identity);
+    if (WS.fs && WS.fs.recordMic) WS.fs.recordMic('whoami', argv.join(' ') || '(none)', true);
     const writePrivilegeBlock = token => {
       if (!token || !Array.isArray(token.privileges)) {
         io.writeLine('ERROR: The current logon token privilege list is unavailable.');
@@ -1218,9 +1219,11 @@
       const ilIdx = args.findIndex(a => lc(a) === '/setintegritylevel');
       if (ilIdx >= 0) {
         const spec = String(args[ilIdx + 1] || '').toUpperCase();
-        const level = { L: 'Low', M: 'Medium', H: 'High' }[spec.replace(/\((OI|CI)\)/g, '')];
+        const level = { L: 'Low', M: 'Medium', H: 'High' }[
+          spec.replace(/\((OI|CI|IO|NP)\)/g, '').replace(/:.*$/, '')];
         if (!level) { io.writeLine('Invalid parameter.'); return 1; }
-        WS.fs.setIntegrityLevel(path, io.cwd, level);
+        WS.fs.setIntegrityLevel(path, io.cwd, level,
+          { oi: /\(OI\)/.test(spec), ci: /\(CI\)/.test(spec) });
       }
     } catch (e) {
       if (e instanceof WS.fs.Error) {
@@ -1272,7 +1275,12 @@
     }
     const lines = security.aces.map(ace =>
       `${WS.fs.sidName(ace.sid)}:${ace.type === 'deny' ? '(DENY)' : ''}${icaclsRightsText(ace)}`);
-    if (security.integrity) lines.push('Mandatory Label\\' + security.integrity + ' Mandatory Level:(NW)');
+    if (security.integrity) {
+      const policy = security.integrityPolicy == null ? 1 : security.integrityPolicy;
+      const policyText = [policy & 1 ? 'NW' : '', policy & 2 ? 'NR' : '', policy & 4 ? 'NX' : '']
+        .filter(Boolean).join(',');
+      lines.push('Mandatory Label\\' + security.integrity + ' Mandatory Level:(' + policyText + ')');
+    }
     io.writeLine(full + ' ' + (lines[0] || ''));
     for (const line of lines.slice(1)) io.writeLine(' '.repeat(full.length + 1) + line);
     io.writeLine('');
@@ -3240,7 +3248,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],
