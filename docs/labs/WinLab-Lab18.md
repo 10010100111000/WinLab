@@ -6,7 +6,7 @@
 
 ## 实验环境
 
-SERVER01，Windows Server 2025 Desktop Experience，NTFS，Windows PowerShell 5.1。Alice、Bob 为普通本地用户，LabAdmin 为管理员。WinLabReaders 包含 Alice，WinLabEditors 包含 Bob。使用新登录会话确保组 SID 已进入令牌。管理员操作在提升窗口执行，访问验证在对应普通用户窗口执行。
+WS01，Windows 11 Pro，NTFS，Windows PowerShell 5.1，独立工作组。alice、bob 为普通本地用户，labadmin 为管理员。WinLabReaders 包含 Alice，WinLabEditors 包含 Bob。使用新登录会话确保组 SID 已进入令牌。管理员操作在提升窗口执行，访问验证在对应普通用户窗口执行。
 
 实验专用目录为 `C:\WinLab-Inherit`，另有 NTFS 卷 D: 用于跨卷实验。所有数据均为无害教学文件。不要对系统目录执行递归权限修改。下文输出为预期教学示例，并非实机采集。
 
@@ -51,7 +51,7 @@ $p = 'C:\WinLab-Inherit\Department'
 - `InheritanceFlags`：描述可以传播到哪些类型的子对象。
 - `PropagationFlags`：描述传播深度和规则是否仅用于继承。
 
-再执行 `icacls "$p\Reports\january.txt"`。示例中可见 `SERVER01\WinLabReaders:(I)(RX)`。`I` 表示继承，`RX` 表示读取和执行的组合权限。文件自身通常没有继续传播给子对象的标志。
+再执行 `icacls "$p\Reports\january.txt"`。示例中可见 `WS01\WinLabReaders:(I)(RX)`。`I` 表示继承，`RX` 表示读取和执行的组合权限。文件自身通常没有继续传播给子对象的标志。
 
 请回答：如果父目录有一条允许读取的规则，为什么不能仅凭这一条就断言所有后代都可读？提示：子对象可能受保护，也可能存在其他 ACE；实际访问还需要令牌和完整访问检查。
 
@@ -73,11 +73,11 @@ $p = 'C:\WinLab-Inherit\Department'
 
 ```powershell
 $base = 'C:\WinLab-Inherit\Flags'
-icacls "$base\Both" /grant 'SERVER01\WinLabReaders:(OI)(CI)(RX)'
-icacls "$base\FolderOnly" /grant 'SERVER01\WinLabReaders:(CI)(IO)(RX)'
-icacls "$base\FileOnly" /grant 'SERVER01\WinLabReaders:(OI)(IO)(RX)'
-icacls "$base\ChildrenOnly" /grant 'SERVER01\WinLabReaders:(OI)(CI)(IO)(RX)'
-icacls "$base\OneLevel" /grant 'SERVER01\WinLabReaders:(OI)(CI)(NP)(RX)'
+icacls "$base\Both" /grant 'WS01\WinLabReaders:(OI)(CI)(RX)'
+icacls "$base\FolderOnly" /grant 'WS01\WinLabReaders:(CI)(IO)(RX)'
+icacls "$base\FileOnly" /grant 'WS01\WinLabReaders:(OI)(IO)(RX)'
+icacls "$base\ChildrenOnly" /grant 'WS01\WinLabReaders:(OI)(CI)(IO)(RX)'
+icacls "$base\OneLevel" /grant 'WS01\WinLabReaders:(OI)(CI)(NP)(RX)'
 ```
 
 `/grant` 添加授权或扩展已有显式授权；`/grant:r` 替换指定主体已有的显式允许权限，不等于清除所有 ACE。括号中的标志是 icacls 的语法，PowerShell 中应整体引用，避免括号被解释为表达式。
@@ -102,7 +102,7 @@ Department 允许 WinLabReaders 读取。现在管理员在 Reports 上显式允
 
 ```powershell
 $p = 'C:\WinLab-Inherit\Department\Reports'
-icacls $p /grant 'SERVER01\WinLabEditors:(M)'
+icacls $p /grant 'WS01\WinLabEditors:(M)'
 icacls $p
 icacls "$p\january.txt"
 ```
@@ -145,7 +145,7 @@ icacls "$p\PrivateRemove" /inheritancelevel:r
 在 Department 增加 WinLabEditors 的读取规则，范围为本文件夹、子文件夹和文件。修改前先记录 Reports、PrivateConvert、PrivateRemove 的 DACL。
 
 ```powershell
-icacls 'C:\WinLab-Inherit\Department' /grant 'SERVER01\WinLabEditors:(OI)(CI)(RX)'
+icacls 'C:\WinLab-Inherit\Department' /grant 'WS01\WinLabEditors:(OI)(CI)(RX)'
 ```
 
 再次检查三个目录。Reports 应获得适用的继承规则；两个受保护目录不应从 Department 获得这条新规则。受保护目录仍然可以把自己拥有的可继承规则传播给其未受保护的子对象。保护是针对对象的继承边界，不是禁止所有向下传播的开关。

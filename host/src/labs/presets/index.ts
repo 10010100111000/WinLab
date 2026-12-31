@@ -15,6 +15,7 @@ import { WINDOWS_PRIVILEGES_LAB } from './windows-privileges';
 import { WINDOWS_SECURITY_DESCRIPTOR_LAB } from './windows-security-descriptor';
 import { WINDOWS_DACL_LAB } from './windows-dacl';
 import { WINDOWS_SACL_LAB } from './windows-sacl';
+import { WINDOWS_INHERITANCE_LAB } from './windows-inheritance';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -38,7 +39,8 @@ export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_PRIVILEGES_LAB,
   WINDOWS_SECURITY_DESCRIPTOR_LAB,
   WINDOWS_DACL_LAB,
-  WINDOWS_SACL_LAB
+  WINDOWS_SACL_LAB,
+  WINDOWS_INHERITANCE_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;

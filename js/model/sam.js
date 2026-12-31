@@ -154,7 +154,10 @@
       const token = new Set(sids.map(lower));
       return view.groups.filter(item => item.memberSids.some(sid => token.has(lower(sid))));
     },
-    principalSid: name => user(name)?.sid || group(name)?.sid || Object.keys(logonPrincipals).find(sid => sid === memberReference(name)) || null,
+    principalSid: name => user(name)?.sid || group(name)?.sid
+      || ({ 'creator owner': 'S-1-3-0', 'creator group': 'S-1-3-1', everyone: 'S-1-1-0',
+        system: 'S-1-5-18', 'authenticated users': 'S-1-5-11' })[String(name).trim().toLowerCase()]
+      || Object.keys(logonPrincipals).find(sid => sid === memberReference(name)) || null,
     createUser, setPassword, setUser: updateUser,
     renameUser: (username, name) => request('user.rename', { username: localName(username), name }),
     deleteUser: username => request('user.delete', { username: localName(username) },

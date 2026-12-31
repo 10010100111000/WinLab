@@ -406,6 +406,38 @@ loopback                 127
       ace(USERS_SID, 'RX', false, false)], saclProtected: true, sacl: [] };
     root.children['winlab-audit'] = dir;
   }
+  /** Lab 18 (windows-inheritance) seed skeleton: C:\WinLab-Inherit
+   *  tree (Department/Flags/Source/Destination/DropBox/AuditDemo/
+   *  AuditParent/CaseStudy). Only well-known SIDs exist at fs
+   *  creation; ensureLabFixtures() writes the real descriptors once
+   *  SAM resolves WinLabReaders/WinLabEditors/alice/bob, then runs
+   *  the real propagation engine so inherited ACEs are computed,
+   *  never hand-written. D:\Destination is seeded there too. */
+  function seedInheritLab(root) {
+    const flagsCase = name => D(name, F('direct.txt', name + ' direct.\r\n'),
+      D('Sub', F('deep.txt', name + ' deep.\r\n'), D('Deep')));
+    const dir = D('WinLab-Inherit',
+      D('Department',
+        D('Reports', F('january.txt', 'January report.\r\n')),
+        D('Private', F('budget.txt', 'Budget.\r\n')),
+        D('PrivateConvert', F('test.txt', 'Convert test.\r\n')),
+        D('PrivateRemove', F('test.txt', 'Remove test.\r\n'))),
+      D('Flags', flagsCase('Both'), flagsCase('FolderOnly'), flagsCase('FileOnly'),
+        flagsCase('ChildrenOnly'), flagsCase('OneLevel')),
+      D('Source', F('sample-copy.txt', 'Sample content.\r\n'),
+        F('sample-move.txt', 'Sample content.\r\n'), F('sample-cross.txt', 'Sample content.\r\n')),
+      D('Destination'),
+      D('DropBox'),
+      D('AuditDemo'),
+      D('AuditParent', D('DaclChild', F('note.txt', 'Dacl child.\r\n')),
+        D('SaclChild', F('note.txt', 'Sacl child.\r\n'))),
+      D('CaseStudy',
+        D('Current', F('report.txt', 'Current report.\r\n')),
+        D('Legacy', F('report.txt', 'Legacy report.\r\n')),
+        D('Restricted', F('report.txt', 'Restricted report.\r\n')),
+        D('Drop', F('report.txt', 'Drop report.\r\n'))));
+    root.children['winlab-inherit'] = dir;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
@@ -419,6 +451,7 @@ loopback                 127
     if (WS.context && WS.context.labId === 'windows-security-descriptor') seedSdLab(c);
     if (WS.context && WS.context.labId === 'windows-dacl') seedDaclLab(c);
     if (WS.context && WS.context.labId === 'windows-sacl') seedSaclLab(c);
+    if (WS.context && WS.context.labId === 'windows-inheritance') seedInheritLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -767,17 +800,42 @@ loopback                 127
     { sid: 'S-1-5-32-545', type: 'allow', rights: 'RX', oi: true, ci: true, inherited: true },
     { sid: 'S-1-5-11', type: 'allow', rights: 'M', oi: true, ci: true, inherited: true }
   ];
+  /** ACE inheritance (MS-DTYP ComputeInheritedAclFromParent): a file
+   *  takes OI ACEs as effective entries with propagation flags
+   *  cleared; a directory takes CI ACEs (flags kept unless NP clears
+   *  them) and OI-only ACEs as inherit-only carriers so they can
+   *  still reach files below — an OI+NP ACE does not enter a
+   *  directory at all. IO is cleared on the effective copy. An
+   *  effective CREATOR OWNER (S-1-3-0) copy is substituted with the
+   *  child owner's SID; an inherit-only carrier keeps the
+   *  placeholder for the next level. Same rules for DACL and SACL. */
+  function inheritAces(list, isDir, ownerSid) {
+    const out = [];
+    for (const ace of list || []) {
+      if (!isDir) {
+        if (!ace.oi) continue;
+        out.push({ sid: ace.sid === 'S-1-3-0' && ownerSid ? ownerSid : ace.sid,
+          type: ace.type, rights: ace.rights,
+          oi: false, ci: false, io: false, np: false, inherited: true });
+      } else if (ace.ci) {
+        const effective = !ace.io || ace.np;
+        out.push({ sid: ace.sid === 'S-1-3-0' && ownerSid && effective ? ownerSid : ace.sid,
+          type: ace.type, rights: ace.rights,
+          oi: ace.np ? false : !!ace.oi, ci: ace.np ? false : true,
+          io: false, np: false, inherited: true });
+      } else if (ace.oi && !ace.np) {
+        out.push({ sid: ace.sid, type: ace.type, rights: ace.rights,
+          oi: true, ci: false, io: true, np: false, inherited: true });
+      }
+    }
+    return out;
+  }
   function inheritSecurity(parent, isDir) {
     const creator = (currentIdentity() && currentIdentity().principalSid) || 'S-1-5-18';
     const source = parent && parent.security ? parent.security.aces : defaultAces();
-    const inherit = list => (list || [])
-      .filter(ace => (isDir ? ace.ci : ace.oi))
-      .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
-        oi: isDir && !ace.np ? !!ace.oi : false, ci: isDir && !ace.np ? !!ace.ci : false,
-        io: false, inherited: true }));
     const saclSource = parent && parent.security ? parent.security.sacl : [];
-    return { owner: creator, protected: false, aces: inherit(source),
-      saclProtected: false, sacl: inherit(saclSource) };
+    return { owner: creator, protected: false, aces: inheritAces(source, isDir, creator),
+      saclProtected: false, sacl: inheritAces(saclSource, isDir, creator) };
   }
   function securityOf(path, cwd) {
     const w = walk(path, cwd);
@@ -804,7 +862,8 @@ loopback                 127
     'S-1-1-0': 'Everyone', 'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
     'S-1-5-18': 'NT AUTHORITY\\SYSTEM', 'S-1-5-19': 'NT AUTHORITY\\LOCAL SERVICE',
     'S-1-5-20': 'NT AUTHORITY\\NETWORK SERVICE', 'S-1-5-32-544': 'BUILTIN\\Administrators',
-    'S-1-5-32-545': 'BUILTIN\\Users', 'S-1-5-32-546': 'BUILTIN\\Guests'
+    'S-1-5-32-545': 'BUILTIN\\Users', 'S-1-5-32-546': 'BUILTIN\\Guests',
+    'S-1-3-0': 'CREATOR OWNER', 'S-1-3-1': 'CREATOR GROUP'
   };
   /** SID -> display name; an unresolvable SID (deleted account) stays numeric, as icacls shows it. */
   function sidName(sid) {
@@ -1267,8 +1326,77 @@ loopback                 127
     }
     if (isSaclPath(path))
       recordSacl(right === 'read' ? 'read' : 'write', path, ok, { right, events });
-    if (events.length) { publishSaclLab(); publishSdLab(); publishDaclLab(); }
+    if (isInheritPath(path))
+      recordInherit(right === 'read' ? 'read' : 'write', path, ok, { right, events });
+    if (events.length) { publishSaclLab(); publishSdLab(); publishDaclLab(); publishInheritLab(); }
     return events;
+  }
+
+  /* ---------------- Lab 18 inheritance teaching state ----------------
+   * Operation audit + full descriptor tree of C:\WinLab-Inherit and
+   * D:\Destination, published as lab.inherit for the checker. The
+   * descriptors are the real engine state after propagation. */
+  const inheritAudit = [];
+  let inheritDemos = {};
+  const isInheritPath = path => /^[CD]:\\(WinLab-Inherit|Destination)(\\|$)/i.test(String(path || ''));
+  function publishInheritLab() {
+    try {
+      if (!WS.context || WS.context.labId !== 'windows-inheritance') return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      const tree = {};
+      const collect = (node, path) => {
+        if (!node) return;
+        tree[path.toLowerCase()] = node.security
+          ? JSON.parse(JSON.stringify(node.security)) : null;
+        if (node.type === 'dir' && node.children)
+          for (const child of Object.values(node.children))
+            if (!child.junction && !child.mount)
+              collect(deref(child), path + '\\' + child.name);
+      };
+      try { collect(walk('C:\\WinLab-Inherit').node, 'C:\\WinLab-Inherit'); } catch (e) {}
+      try { collect(walk('D:\\Destination').node, 'D:\\Destination'); } catch (e) {}
+      const users = WS.sam && WS.sam.users ? WS.sam.users().map(u => ({ name: u.name, sid: u.sid })) : [];
+      const groups = WS.sam && WS.sam.groups ? WS.sam.groups().map(g => ({
+        name: g.name, sid: g.sid, memberSids: g.memberSids || [] })) : [];
+      let events = [];
+      try {
+        events = (WS.evt.list('Security') || [])
+          .filter(e => [4656, 4663, 4670].includes(e.id))
+          .map(e => ({ id: e.id, record: e.record, level: e.level, data: e.data || null }));
+      } catch (e) {}
+      m.setVolatile('lab.inherit', { audit: inheritAudit.slice(-400), users, groups,
+        tree, events, demos: inheritDemos,
+        policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null });
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  function recordInherit(action, detail, ok, extra) {
+    if (!WS.context || WS.context.labId !== 'windows-inheritance') return;
+    const id = currentIdentity() || {};
+    const token = id.uac && id.uac.currentToken;
+    inheritAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+      principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
+      isElevated: !!(token && token.isElevated),
+      policy: WS.evt.auditSubcategoryMode ? WS.evt.auditSubcategoryMode('File System') : null,
+      ...(extra || {}) });
+    if (inheritAudit.length > 600) inheritAudit.splice(0, inheritAudit.length - 600);
+    publishInheritLab();
+  }
+  /** Task 3 observer: explicit Allow Alice READ stored before an
+   *  inherited Deny WinLabReaders READ, run through the real
+   *  sequential access-check engine (Lab 16). */
+  function inheritDemo() {
+    const alice = samUser('alice'), readers = samGroup('winlabreaders');
+    if (!alice || !readers) throw new FsError('NotFound', 'SAM fixtures are not ready yet.');
+    const token = subjectToken('alice');
+    const aces = [
+      { sid: alice.sid, type: 'allow', mask: 0x1, inherited: false },
+      { sid: readers.sid, type: 'deny', mask: 0x1, inherited: true }];
+    const result = { read: accessCheck(aces, token, 0x1, 'file'),
+      readWrite: accessCheck(aces, token, 0x3, 'file'),
+      denyFirst: accessCheck([...aces].reverse(), token, 0x1, 'file') };
+    inheritDemos = { ...inheritDemos, order: JSON.parse(JSON.stringify(result)) };
+    recordInherit('demo-order', 'explicit-allow-vs-inherited-deny', true);
+    return result;
   }
   const samUser = name => WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === name);
   const samGroup = name => WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === name);
@@ -1357,15 +1485,13 @@ loopback                 127
     for (const entry of Object.values(node.children)) {
       const child = deref(entry); // a hard link's descriptor lives on the shared record
       if (!child.security) continue;
-      const inherit = list => (list || [])
-        .filter(ace => (entry.type === 'dir' ? ace.ci : ace.oi))
-        .map(ace => ({ sid: ace.sid, type: ace.type, rights: ace.rights,
-          oi: entry.type === 'dir' && !ace.np ? !!ace.oi : false,
-          ci: entry.type === 'dir' && !ace.np ? !!ace.ci : false, io: false, inherited: true }));
+      const isDir = entry.type === 'dir';
       if (!child.security.protected)
-        child.security.aces = [...child.security.aces.filter(ace => !ace.inherited), ...inherit(node.security.aces)];
+        child.security.aces = [...child.security.aces.filter(ace => !ace.inherited),
+          ...inheritAces(node.security.aces, isDir, child.security.owner)];
       if (!child.security.saclProtected)
-        child.security.sacl = [...(child.security.sacl || []).filter(ace => !ace.inherited), ...inherit(node.security.sacl)];
+        child.security.sacl = [...(child.security.sacl || []).filter(ace => !ace.inherited),
+          ...inheritAces(node.security.sacl, isDir, child.security.owner)];
       if (!entry.junction) propagateInheritance(child);
     }
   }
@@ -1407,6 +1533,8 @@ loopback                 127
     if (isSaclPath(fmt(w.p)) && oldSddl !== newSddl)
       recordSacl('security-edit', fmt(w.p), true,
         { events: event4670 ? [event4670] : [], oldSddl, newSddl });
+    if (isInheritPath(fmt(w.p)) && oldSddl !== newSddl)
+      recordInherit('security-edit', fmt(w.p), true, { oldSddl, newSddl });
     else if (event4670) publishSaclLab();
     return w.node.security;
   }
@@ -1799,6 +1927,22 @@ loopback                 127
       delete placed.mount;
       if (opts.shallow && placed.children) placed.children = {};
       if (!move) placed.created = new Date().toISOString();
+      // A copy (and a cross-volume move, which is copy+delete) is a
+      // new object: it inherits the destination parent's inheritable
+      // ACEs and is owned by the creator, it does not clone the
+      // source descriptor (robocopy /COPYALL is the explicit
+      // exception and does not go through here). A same-volume move
+      // above keeps the original descriptor untouched. Only modelled
+      // descriptors are rebuilt; unmodelled trees stay unmodelled.
+      if (!opts.preserveSecurity && (placed.security || parent.security)) {
+        const rebuild = (node, parentNode) => {
+          node.security = inheritSecurity(parentNode, node.type === 'dir');
+          if (node.type === 'dir' && node.children)
+            for (const child of Object.values(node.children))
+              if (!child.junction && !child.mount) rebuild(deref(child), node);
+        };
+        rebuild(placed, parent);
+      }
     }
     if (existing && existing !== sEntry) releaseEntry(existing);
     parent.children[name.toLowerCase()] = placed;
@@ -1809,6 +1953,9 @@ loopback                 127
       touch(s.parent);
     }
     changed();
+    if (isInheritPath(fmt(s.p)) || isInheritPath(dstPath))
+      recordInherit(move ? 'move' : 'copy', fmt(s.p) + ' -> ' + dstPath, true,
+        { sameVolume: sameVolume(WS.fs.volumeOf(src, cwd), WS.fs.volumeOf(dstPath)) });
   }
   function setAttrs(path, attrs, cwd) {
     const w = walk(path, cwd);
@@ -2013,6 +2160,84 @@ loopback                 127
       changed(); publishSaclLab();
       return;
     }
+    if (WS.context && WS.context.labId === 'windows-inheritance') {
+      let rootNode;
+      try { rootNode = walk('C:\\').node; } catch (e) { return; }
+      if (!rootNode) return;
+      if (!rootNode.children['winlab-inherit']) { seedInheritLab(rootNode); changed(); }
+      const base = rootNode.children['winlab-inherit'];
+      if (base.labSeeded) { publishInheritLab(); return; }
+      const readers = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabreaders');
+      const editors = WS.sam && WS.sam.groups().find(g => g.name.toLowerCase() === 'winlabeditors');
+      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
+      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
+      if (!readers || !editors || !alice || !bob || !labadmin) return;
+      const A = (sid, rights, oi, ci, io, np) => ({ sid, type: 'allow', rights,
+        oi: !!oi, ci: !!ci, io: !!io, np: !!np, inherited: false });
+      const mgmt = () => [A(ADMIN_SID, 'F', true, true), A(SYSTEM_SID, 'F', true, true)];
+      const sec = (aces, prot, sacl, saclProt) => ({ owner: labadmin.sid, group: ADMIN_SID,
+        protected: !!prot, aces, saclProtected: !!saclProt, sacl: sacl || [] });
+      const auditAce = (sid, rights, oi, ci) => ({ sid, type: 'success', rights,
+        oi: !!oi, ci: !!ci, io: false, np: false, inherited: false });
+      // Root: traverse for ordinary users, no data grant below root.
+      base.security = sec([...mgmt(), A(USERS_SID, 'RX')], true);
+      const dept = base.children.department;
+      dept.security = sec([...mgmt(), A(readers.sid, 'RX', true, true)], true);
+      // Flags cases: protected, management only; learner adds the
+      // teaching rule per case and propagation computes the rest.
+      const flags = base.children.flags;
+      flags.security = sec([...mgmt(), A(USERS_SID, 'RX')], true);
+      for (const name of ['both', 'folderonly', 'fileonly', 'childrenonly', 'onelevel'])
+        flags.children[name].security = sec(mgmt(), true);
+      const source = base.children.source;
+      source.security = sec([...mgmt(), A(USERS_SID, 'RX')], true);
+      for (const name of ['sample-copy.txt', 'sample-move.txt', 'sample-cross.txt'])
+        source.children[name].security = sec([...mgmt(), A(readers.sid, 'R')], true);
+      base.children.destination.security = sec(
+        [...mgmt(), A(editors.sid, 'RX', true, true), A(USERS_SID, 'RX')], true);
+      // DropBox: alice/bob may create (write, no read/list grant);
+      // CREATOR OWNER (OI)(IO) Modify resolves to each file's owner.
+      base.children.dropbox.security = sec([...mgmt(),
+        A(alice.sid, 'W'), A(bob.sid, 'W'), A('S-1-3-0', 'M', true, false, true)], true);
+      base.children.auditdemo.security = sec(
+        [...mgmt(), A(readers.sid, 'RX', true, true), A(USERS_SID, 'RX')], true,
+        [auditAce(readers.sid, 'RD', true, true)], true);
+      const auditParent = base.children.auditparent;
+      auditParent.security = sec([...mgmt(), A(readers.sid, 'RX', true, true), A(USERS_SID, 'RX', true, true)], true,
+        [auditAce(readers.sid, 'RD', true, true)], true);
+      const caseStudy = base.children.casestudy;
+      caseStudy.security = sec([...mgmt(), A(readers.sid, 'RX', true, true)], true);
+      caseStudy.children.legacy.security = sec([...mgmt(), A(editors.sid, 'RX', true, true)], true);
+      caseStudy.children.restricted.security = sec(mgmt(), true);
+      caseStudy.children.drop.security = sec([...mgmt(), A(readers.sid, 'RX', true, true)], true);
+      // D: volume with its own Destination (editors rule) for the
+      // cross-volume move: copy+delete, new object inherits there.
+      const drives = WS.store.machineDomain('fs').drives;
+      if (!drives.D) {
+        const dRoot = D('');
+        const dest = D('Destination');
+        dest.security = sec([...mgmt(), A(editors.sid, 'RX', true, true), A(USERS_SID, 'RX')], true);
+        dRoot.children.destination = dest;
+        drives.D = dRoot;
+      }
+      // Every node carries a descriptor; inherited ACEs below the
+      // explicitly configured ones are computed by the engine.
+      const fill = node => {
+        if (!node.security) node.security = sec([], false);
+        if (node.type === 'dir' && node.children)
+          for (const child of Object.values(node.children)) fill(child);
+      };
+      fill(base);
+      propagateInheritance(base);
+      // Initial File System audit policy: success only (Task 8).
+      try {
+        if (WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 1);
+      } catch (e) {}
+      base.labSeeded = true;
+      changed(); publishInheritLab();
+      return;
+    }
     if (!WS.context || WS.context.labId !== 'windows-access') return;
     let rootNode;
     try { rootNode = walk('C:\\').node; } catch (e) { return; }
@@ -2086,11 +2311,13 @@ loopback                 127
         if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
         if (isDaclPath(r.path)) recordDacl('get-acl', r.path, false);
         if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+        if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
         throw e;
       }
       if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
       if (isDaclPath(r.path)) recordDacl('get-acl', r.path, true);
       if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+      if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
       const out = { path: r.path, ...r.security };
       if (!wantAudit) delete out.sacl;
       return out;
@@ -2098,6 +2325,7 @@ loopback                 127
     recordSd, publishSdLab, parseSddl, sddlBinary, parseBinarySd, sdVirtualDemo, sdSddlDemo,
     recordDacl, publishDaclLab, daclDemo, accessCheck, mapGenericMask, isCanonical, aceMask,
     recordSacl, publishSaclLab,
+    recordInherit, publishInheritLab, inheritDemo,
     /** Effective access for a principal: the rights the DACL grants the
      *  given token SIDs (user + groups), evaluated by the same access
      *  check real I/O uses. Owner implicit READ_CONTROL/WRITE_DAC and
