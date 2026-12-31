@@ -98,7 +98,8 @@ export class LabServices {
     this.machineStateEngine = new MachineStateEngine(repository);
     this.machineSamEngine = new MachineSamEngine(repository, this.secretVault, this.lsassSessionEngine, {
       now: id => world.requireMachine(id).clock.now().getTime(),
-      policy: id => world.requireMachine(id).getExtensionState<{ policy?: Partial<LocalAccountPolicy> }>('os.security')?.policy ?? {}
+      policy: id => world.requireMachine(id).getExtensionState<{ policy?: Partial<LocalAccountPolicy> }>('os.security')?.policy ?? {},
+      machine: id => world.getMachine(id)
     });
     this.networkEngine = new NetworkEngine(repository, undefined, world.network);
     this.directoryEngine = new DirectoryEngine(repository, this.secretVault);

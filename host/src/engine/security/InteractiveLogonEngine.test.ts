@@ -9,6 +9,7 @@ import { LabRecordSchema } from '../../storage/lab-schema';
 import { prepareLabRecordFromSpec } from '../provisioning/LabProvisioner';
 import { MachineStateEngine } from '../machine/MachineStateEngine';
 import { MachineSamEngine } from '../machine/MachineSamEngine';
+import { MachineKernel } from '../machine/MachineKernel';
 import { NetworkEngine } from '../network/NetworkEngine';
 import { DnsServiceEngine } from '../protocol/DnsServiceEngine';
 import { DcLocatorEngine } from '../protocol/DcLocatorEngine';
@@ -94,7 +95,16 @@ describe('InteractiveLogonEngine — real protocol boundaries', () => {
 
     const lsass = new LsassSessionEngine();
     const machineStateEngine = new MachineStateEngine(repo as LabRepository);
-    const machineSamEngine = new MachineSamEngine(repo as LabRepository, secretVault, lsass);
+    const kernels = new Map<string, MachineKernel>();
+    const machineSamEngine = new MachineSamEngine(repo as LabRepository, secretVault, lsass, {
+      now: () => Date.now(), policy: () => ({}),
+      machine: id => {
+        if (!kernels.has(id)) kernels.set(id, new MachineKernel({
+          id, kind: 'windows-workstation', osProfileId: 'windows-11-workstation',
+          computerName: id.toUpperCase() }));
+        return kernels.get(id);
+      }
+    });
     const networkEngine = new NetworkEngine(repo as LabRepository);
     const dnsServiceEngine = new DnsServiceEngine(repo as LabRepository, networkEngine);
     const dcLocatorEngine = new DcLocatorEngine(dnsServiceEngine);

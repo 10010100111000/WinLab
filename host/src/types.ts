@@ -90,6 +90,9 @@ export interface LocalSamUserRecord {
   homeDirectory?: string;
   passwordLastSet?: string;
   passwordHistory?: SecretRef[];
+  /** NT hash (NTOWFv1) hex, stored inside the SAM hive container. */
+  ntHashHex?: string;
+  ntPasswordHistory?: string[];
   badPasswordCount?: number;
   lastBadPasswordAt?: number;
   lockedAt?: number;

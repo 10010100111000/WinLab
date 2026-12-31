@@ -125,7 +125,8 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - 新建 SAM 时生成并持久化本机 SID。读档沿用已有 SID。用户与自定义组共享递增 RID，改名保留 SID，删除后重新创建分配新 RID。
 - `MachineSamEngine` 从目标机器的 `os.security.policy` 读取策略，以机器时钟判断密码期限和锁定窗口。失败记录与密码历史引用随本机账户持久化。管理工具只能获取投影，不能读取凭据引用或历史引用。
 - 用户改密通过 `machine.sam.user.change-password` 校验原密码、改密权、最短期限及历史。强制首次改密不受最短期限限制。管理员重置走 `machine.sam.user.set-password`，仍检查长度和复杂度。重置密码与解除锁定是独立操作。
-- 模拟器使用 SecretVault 的 PBKDF2 验证器。它不复现 Windows SAM 的磁盘格式或 NT 哈希存储，不应作为底层凭据格式的教学依据。
+- 账户数据库的唯一权威是机器注册表 `os.registry` 的 sam Hive 容器（`HKLM\SAM\Domains\Account\Users\<RID hex>` 等键，`SamDatabase`/`SamHive` 负责加载、持久化与迁移）；SAMR 与注册表视图读同一容器，无双写。普通注册表写操作对 SAM/SECURITY 容器一律拒绝，账户只能经 SAMR 修改。`LabRecord.localSam` 只是读时投影（剥离凭据字段），供旧 checker/认证消费方使用，不是权威。
+- 新密码以真实 NT 哈希（NTOWFv1，MD4/UTF-16LE，16 字节）存于 SAM 容器内的用户键。旧账户的 SecretVault PBKDF2 验证器不可逆转、不能冒充 NTLM 材料；用户以原密码成功登录或改密时升级为 NT 哈希并退役旧验证器。不伪造 F/V 二进制记录。
 
 ### 交互式登录事务
 
@@ -147,4 +148,4 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 - `RegistryHandleTable.ts` 只保存键对象 ID、提供者与访问掩码。打开句柄以调用者 Token、有效 DACL 和请求的访问掩码授权；后续操作校验已授予权限；句柄关闭和机器关机后失效，删除后重建同名键不复活旧对象引用。SYSTEM 以显式主体参与 DACL 授权，不享有无条件绕过。
 - `RegistryAccess.ts` 实施 M1 注册表权限检查，后续统一 SRM 应复用其公共访问语义，不在桌面 JS 中再构造令牌或计算 DACL。适配器不提供隐式 SYSTEM：调用方必须显式声明 `{user:true}`（交互令牌）或 `{system:true}`（系统上下文），都不传或都传直接报错；服务、GPO、环境预置等系统模型显式标注 system，最终仍需经过 DACL；用户命令必须提供现有访问令牌，不凭空添加管理员组。
 - `RegistryRegFile.ts` 仅负责 .reg 文本的导入导出，`RegistryLabCheck.ts` 从相同 Machine-owned RegistryEngine 读取事实并计算检查结果，不再依赖桌面发布的易失快照。
-- M1 不将真实 SAM 账户数据或 LSA 密钥复制进 `HKLM\\SAM`/`HKLM\\SECURITY`。sam/security 容器根自预置起为 SYSTEM 独占 DACL（protected），后续 SAM/LSA 权威数据直接落入这两个容器并经专属 Provider 暴露，不另建第二份存储。
+- sam/security 容器根自预置起为 SYSTEM 独占 DACL（protected）。M2 起 SAM 账户数据直接落入 sam 容器并经 `SamProvider` 受控视图暴露；LSA 密钥待 M3 落入 security 容器，不另建第二份存储。

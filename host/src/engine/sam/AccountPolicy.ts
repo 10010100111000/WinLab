@@ -1,4 +1,5 @@
 import type { LocalSamUserRecord } from '../../types';
+import type { MachineKernel } from '../machine/MachineKernel';
 
 export interface LocalAccountPolicy {
   minLength: number;
@@ -14,6 +15,8 @@ export interface LocalAccountPolicy {
 export interface SamEnvironment {
   now(machineId: string): number;
   policy(machineId: string): Partial<LocalAccountPolicy>;
+  /** Machine whose SAM hive container holds the account database. */
+  machine?(machineId: string): MachineKernel | undefined;
 }
 
 export const defaultPolicy: LocalAccountPolicy = {

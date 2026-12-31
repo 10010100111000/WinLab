@@ -148,7 +148,7 @@ describe('M1 RegistryEngine authority and handles',()=>{
     r.initialize();
     expect(r.getValue('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa','RunAsPPL',sys)?.data).toBe(0);
     r.deleteValue('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa','RunAsPPL',sys);
-    expect(r.deleteKey('HKLM\\SAM',true,sys)).toBe(false);
+    expect(()=>r.deleteKey('HKLM\\SAM',true,sys)).toThrow(/Access is denied/);
     r.initialize();
     expect(r.getValue('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa','RunAsPPL',sys)).toBe(null);
     expect(r.keyExists('HKLM\\SAM',sys)).toBe(true);

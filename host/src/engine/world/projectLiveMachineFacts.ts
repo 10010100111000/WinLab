@@ -1,6 +1,8 @@
-import type { LabRecord, MachineCapabilitySnapshot } from '../../types';
+import type { LabRecord, LocalSamState, MachineCapabilitySnapshot } from '../../types';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { LabWorld } from './LabWorld';
+import { ensureRegistryState } from '../objects/registry/RegistryEngine';
+import { loadSamFromHive } from '../sam/SamHive';
 
 const powerStates = {
   stopped: { powerState: 'stopped', bootState: 'off' },
@@ -18,6 +20,12 @@ export function projectLiveMachineFacts(world: LabWorld, lab: LabRecord): void {
     if (!runtime || !definition) continue;
 
     Object.assign(runtime, powerStates[machine.powerState], { workgroup: machine.identity.workgroup });
+    // SAM authority is the machine's SAM hive container; project a
+    // credential-free copy for legacy LabRecord consumers (checkers, auth
+    // dispatch). The projection is overwritten on every read and is never
+    // written back as authority.
+    const sam = loadSamFromHive(ensureRegistryState(machine).sam);
+    if (sam) runtime.localSam = projectSam(sam);
     definition.displayName = machine.identity.computerName;
 
     const previous = lab.runtimeState.machineCapabilities[machine.id];
@@ -75,4 +83,15 @@ function projectNics(machine: MachineKernel, lab: LabRecord): void {
         metric: 0, origin: 'static', interface: { kind: 'machine-nic', interfaceId: entry.interfaceId } });
     }
   }
+}
+
+function projectSam(sam: LocalSamState): LocalSamState {
+  const users: LocalSamState['users'] = {};
+  for (const [key, user] of Object.entries(sam.users)) {
+    const { credentialRef: _ref, passwordHistory: _history,
+      ntHashHex: _hash, ntPasswordHistory: _ntHistory, ...rest } = user;
+    users[key] = rest;
+  }
+  return { machineSid: sam.machineSid, nextRid: sam.nextRid, users,
+    groups: structuredClone(sam.groups) };
 }

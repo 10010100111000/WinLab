@@ -79,3 +79,24 @@ export function buildDefaultSam(machineId: string, workstation = false): LocalSa
   };
 }
 
+
+import type { HiveState } from '../objects/registry/RegistryHive';
+import { loadSamFromHive, saveSamToHive } from './SamHive';
+
+/**
+ * The sole local account database, persisted inside the SAM hive container
+ * of the machine registry state. SAMR (MachineSamEngine) and the HKLM\SAM
+ * registry view read this same container; there is no second copy to sync.
+ */
+export class SamDatabase {
+  constructor(
+    private readonly hive: HiveState,
+    private readonly dirty: () => void,
+    private readonly now: () => number
+  ) {}
+  load(): LocalSamState | null { return loadSamFromHive(this.hive); }
+  save(sam: LocalSamState): void {
+    saveSamToHive(this.hive, sam, this.now());
+    this.dirty();
+  }
+}

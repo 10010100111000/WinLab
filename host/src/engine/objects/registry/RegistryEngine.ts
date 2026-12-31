@@ -17,6 +17,25 @@ function fold(s: string): string { return s.toUpperCase(); }
 /** Machine-owned registry. Persisted facts are stored only in os.registry.
  * Every public operation receives a caller token; SYSTEM is an explicit caller
  * and must pass the same DACL checks as interactive callers. */
+/** Load (migrating if needed) the machine registry state and guarantee the
+ * SAM/SECURITY hive roots are SYSTEM-only from provisioning, before any
+ * logon. Shared by RegistryEngine and the SAM database binding. */
+export function ensureRegistryState(machine: MachineKernel): RegistryState {
+  const current = machine.getExtensionState<unknown>('os.registry');
+  if (current === undefined) machine.setExtensionState('os.registry', emptyRegistryState());
+  else if ((current as RegistryState).version !== 3) machine.setExtensionState('os.registry', migrateRegistryState(current));
+  const state = machine.getOrCreatePluginState('os.registry', emptyRegistryState);
+  for (const name of ['sam', 'security'] as const) {
+    const root = state[name].keys.find(k => k.id === '0');
+    if (root && !root.security) {
+      root.security = { owner: SYSTEM_SID, protected: true,
+        aces: [{ sid: SYSTEM_SID, type: 'allow', rights: ['FullControl'] }] };
+      machine.markPluginStateDirty();
+    }
+  }
+  return state;
+}
+
 export class RegistryEngine {
   readonly state: RegistryState;
   readonly namespace: RegistryNamespace;
@@ -24,22 +43,9 @@ export class RegistryEngine {
   private readonly providers: RegistryProviders;
   private readonly unsubscribe: () => void;
   constructor(private readonly machine: MachineKernel) {
-    const current = machine.getExtensionState<unknown>('os.registry');
-    if (current === undefined) machine.setExtensionState('os.registry', emptyRegistryState());
-    else if ((current as RegistryState).version !== 3) machine.setExtensionState('os.registry', migrateRegistryState(current));
-    this.state = machine.getOrCreatePluginState('os.registry', emptyRegistryState);
+    this.state = ensureRegistryState(machine);
     this.namespace = new RegistryNamespace(this.state);
     this.providers = new RegistryProviders(this.state, () => machine.markPluginStateDirty(), () => machine.clock.now().getTime());
-    // SAM and SECURITY hive roots are SYSTEM-only from provisioning, before
-    // any logon; an explicitly changed descriptor is persisted and kept.
-    for (const name of ['sam', 'security'] as const) {
-      const root = this.state[name].keys.find(k => k.id === '0');
-      if (root && !root.security) {
-        root.security = { owner: SYSTEM_SID, protected: true,
-          aces: [{ sid: SYSTEM_SID, type: 'allow', rights: ['FullControl'] }] };
-        machine.markPluginStateDirty();
-      }
-    }
     this.unsubscribe = machine.events.on('volatile:cleared', () => this.handles.invalidateAll());
   }
   dispose(): void { this.unsubscribe(); this.handles.invalidateAll(); }
@@ -52,6 +58,12 @@ export class RegistryEngine {
     return { store: machineHives.includes(ref.hive) ? 'machine' : ref.hive === 'users-root' ? 'users-root' : 'user',
       sid: ref.sid, path: [...(ref.top ? [ref.top] : []), ...ref.parts].join('\\'),
       hive: ref.alias, ...(ref.classes ? { classes: true } : {}) };
+  }
+  /** SAM/SECURITY containers are managed only by their providers (SAMR/LSA);
+   * ordinary registry writes must not bypass account or secret rules. */
+  private rejectRestrictedWrite(ref: ResolvedRegistryPath): void {
+    if (ref.hive === 'sam' || ref.hive === 'security')
+      fail('AccessDenied', 'Access is denied.');
   }
   private provider(ref: ResolvedRegistryPath, create = false): RegistryProvider | undefined {
     if (ref.hive === 'users-root' || ref.hive === 'machine-root' || ref.hive === 'machine-unknown')
@@ -152,6 +164,7 @@ export class RegistryEngine {
       if (ref.hive === 'machine-root') return { ok: true as const, path };
       if (ref.hive === 'machine-unknown')
         fail('NotSupported', 'Cannot create a new top-level key under HKEY_LOCAL_MACHINE.');
+      this.rejectRestrictedWrite(ref);
       const provider = this.provider(ref, true)!;
       provider.createPath(ref.parts, parent => this.grant(provider, parent, caller, RIGHTS.CreateSubKey));
       return { ok: true as const, path };
@@ -165,6 +178,7 @@ export class RegistryEngine {
         fail('NotSupported', 'Cannot write through a virtual registry root.');
       if (ref.hive === 'machine-unknown')
         fail('NotSupported', 'Cannot create a new top-level key under HKEY_LOCAL_MACHINE.');
+      this.rejectRestrictedWrite(ref);
       let provider = this.provider(ref);
       let id = provider?.locate(ref.parts);
       if (!provider || id === undefined) {
@@ -243,14 +257,17 @@ export class RegistryEngine {
     return this.withHandle(path, RIGHTS.EnumerateSubKeys, caller, h => this.enumerateHandle(h));
   }
   deleteValue(path: string, name: string, caller: RegistryCaller): boolean {
-    return this.perform('deleteValue', path, name, caller, () =>
-      this.keyExists(path, caller) ? this.withHandle(path, RIGHTS.SetValue, caller, h => this.deleteValueHandle(h,name)) : false);
+    return this.perform('deleteValue', path, name, caller, () => {
+      this.rejectRestrictedWrite(this.reference(path, caller));
+      return this.keyExists(path, caller) ? this.withHandle(path, RIGHTS.SetValue, caller, h => this.deleteValueHandle(h,name)) : false;
+    });
   }
   deleteKey(path: string, recursive: boolean, caller: RegistryCaller): boolean {
     return this.perform('deleteKey', path, '', caller, () => {
       const ref = this.reference(path, caller);
       if (ref.classes || ref.hive === 'users-root' || ref.hive === 'machine-root')
         fail('NotSupported','Cannot delete virtual registry roots.');
+      this.rejectRestrictedWrite(ref);
       const provider = this.provider(ref), id = provider?.locate(ref.parts);
       if (!provider || id === undefined || id === '0') return false;
       // Authorize the whole subtree before deleting anything: one denied
@@ -280,6 +297,7 @@ export class RegistryEngine {
   setSecurity(path: string, changes: Partial<SecurityDescriptor>, caller: RegistryCaller): SecurityDescriptor {
     return this.perform('writeSecurity',path,'',caller,() => {
       const ref = this.reference(path,caller);
+      this.rejectRestrictedWrite(ref);
       const provider = this.provider(ref), id = provider?.locate(ref.parts);
       if (!provider || id === undefined) fail('KeyNotFound','Registry key not found.');
       this.grant(provider,id,caller,RIGHTS.WriteDac);
@@ -320,10 +338,6 @@ export class RegistryEngine {
     if (!this.state.seeded) {
       const set = (p:string,n:string,t:RegistryValue['type'],d:RegistryValue['data']) => this.setValue(p,n,t,d,system());
       const reg = (p:string) => this.createKey(p,system());
-      for (const key of ['SAM','SECURITY']) {
-        const path='HKLM\\'+key;
-        this.setSecurity(path,{ owner:SYSTEM_SID,protected:true,aces:[{sid:SYSTEM_SID,type:'allow',rights:['FullControl']}]},system());
-      }
       const lsa='HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa';
       set(lsa,'Authentication Packages','REG_MULTI_SZ',['msv1_0']);
       set(lsa,'Security Packages','REG_MULTI_SZ',['kerberos','msv1_0','schannel','wdigest','tspkg','pku2u']);
