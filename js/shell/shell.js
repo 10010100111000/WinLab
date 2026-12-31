@@ -21,8 +21,29 @@
       if (id === 'explorer' && WS.proc && !WS.proc.explorerRunning()) { WS.proc.startExplorer(); return null; }
       const blocked = restricted(id);
       if (blocked) { WS.ui.msgbox({ title: blocked[0], icon: 'warning', message: blocked[1] }); return null; }
-      if (app.singleton) { const w = WS.wm.find(id); if (w) { w.restore(); if (app.reuse) app.reuse(w, args || {}); return w; } }
-      return app.launch(args || {});
+      if (app.singleton) {
+        const w = WS.wm.find(id);
+        // An elevated (or runas) launch is a different security context:
+        // it must not silently reuse a window running with another token.
+        const sameIdentity = !args || !args.identity || (w && w.identity === args.identity);
+        if (w && sameIdentity) { w.restore(); if (app.reuse) app.reuse(w, args || {}); return w; }
+      }
+      const win = app.launch(args || {});
+      // Bind the creating identity to the window so its process carries
+      // that token (elevated/runas), even for apps that ignore args.
+      if (win && args && args.identity && !win.identity) win.identity = args.identity;
+      return win;
+    },
+    /** Run as administrator: host AppInfo elevation (consent for a
+     *  filtered admin token, credentials for a standard user); the app
+     *  launches only with the identity the host issued. Cancelling the
+     *  prompt launches nothing. */
+    async launchElevated(id) {
+      const app = apps[id];
+      if (!app || !WS.sec || !WS.sec.requestElevation) return null;
+      const identity = await WS.sec.requestElevation(app.name);
+      if (!identity) return null;
+      return WS.apps.launch(id, { identity });
     },
     list: () => Object.values(apps)
   };
@@ -838,6 +859,7 @@
           const w = wins[wins.length - 1];
           if (WS.wm.active === w && !w.minimized) w.minimize(); else w.restore();
         });
+        if (app) WS.ui.bindContextMenu(btn, e => appContextMenu(e, id));
         appsEl.appendChild(btn);
       }
     };
@@ -994,6 +1016,16 @@
     if (fly && fly.firstChild && !fly.contains(e.target) && !e.target.closest('#taskbar') && !e.target.closest('.menu.ctx')) closeFlyouts();
   });
 
+  /** Right-click menu for an app entry (Start pinned/search, taskbar):
+   *  Open, and Run as administrator through the host elevation flow. */
+  function appContextMenu(e, id) {
+    const app = WS.apps.get(id);
+    if (!app) return;
+    WS.ui.contextMenu(e.clientX, e.clientY, [
+      { label: '&Open', default: true, action: () => { closeFlyouts(); WS.apps.launch(id); } },
+      { label: 'Run as &administrator', action: () => { closeFlyouts(); WS.apps.launchElevated(id); } }
+    ]);
+  }
   const START_PINNED = pinnedApps(['explorer', 'settings', 'powershell', 'taskmgr', 'control', 'notepad', 'eventvwr']);
   function toggleStart() {
     const fly = document.getElementById('flyouts');
@@ -1009,7 +1041,9 @@
       for (const id of ids) {
         const app = WS.apps.get(id);
         if (!app || (q && !app.name.toLowerCase().includes(q) && !(app.keywords || []).some(k => k.includes(q)))) continue;
-        grid.appendChild(h('div.start-app', { html: app.icon, dataset: { app: id }, onClick: () => { closeFlyouts(); WS.apps.launch(id); } }, app.name));
+        const tile = h('div.start-app', { html: app.icon, dataset: { app: id }, onClick: () => { closeFlyouts(); WS.apps.launch(id); } }, app.name);
+        WS.ui.bindContextMenu(tile, e => appContextMenu(e, id));
+        grid.appendChild(tile);
       }
     };
     search.addEventListener('input', renderGrid);

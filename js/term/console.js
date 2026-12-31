@@ -228,6 +228,10 @@
       let handled = true;
       switch (k) {
         case 'Enter':
+          // Prevent the hidden textarea from also receiving the newline:
+          // its input event would insert it at the start of the next line,
+          // pushing the next command below the prompt.
+          e.preventDefault();
           if (e.shiftKey && r.o.multiline) { this.insert('\n'); break; }
           this.finishLine(r.buf); return;
         case 'Backspace':

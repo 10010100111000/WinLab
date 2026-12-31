@@ -704,7 +704,15 @@
     return ast;
   }
 
-  /** PSReadLine default colours for the line being typed. */
+  /** PSReadLine default token colours (Microsoft Learn, Get-PSReadLineOption
+   * defaults), rendered through the Windows Terminal Campbell palette in
+   * console.js: Command=bright yellow (93), Keyword/Variable=bright green
+   * (92), String=cyan (36), Number/Member=bright white (97),
+   * Parameter/Operator=bright black (90), Comment=green (32), Type=white
+   * (37), Default=terminal foreground. */
+  const TOKEN_COLORS = { command: 'Yellow', keyword: 'Green', variable: 'Green',
+    string: 'Cyan', number: 'White', member: 'White', parameter: 'DarkGray',
+    operator: 'DarkGray', comment: 'DarkGreen', type: 'Gray' };
   function highlight(line) {
     const out = [];
     const push = (text, fg) => { if (text) out.push({ text, fg }); };
@@ -713,22 +721,29 @@
       const rest = line.slice(i);
       let m;
       if ((m = rest.match(/^\s+/))) { push(m[0]); i += m[0].length; if (m[0].includes('\n')) expectCmd = true; continue; }
-      if ((m = rest.match(/^#.*/))) { push(m[0], 'DarkGreen'); i += m[0].length; continue; }
-      if ((m = rest.match(/^'(?:[^']|'')*'?/))) { push(m[0], 'DarkCyan'); i += m[0].length; expectCmd = false; continue; }
-      if ((m = rest.match(/^"(?:[^"`]|`.|"")*"?/))) { push(m[0], 'DarkCyan'); i += m[0].length; expectCmd = false; continue; }
-      if ((m = rest.match(/^\$(\{[^}]*\}?|[\w:?_^$]+)/))) { push(m[0], 'Green'); i += m[0].length; expectCmd = false; continue; }
-      if ((m = rest.match(/^[|;]/)) || (m = rest.match(/^[({]/))) { push(m[0], 'DarkGray'); i += 1; expectCmd = true; continue; }
-      if ((m = rest.match(/^[)}=,+*\/%!<>\[\]]+/))) { push(m[0], 'DarkGray'); i += m[0].length; expectCmd = false; continue; }
-      if ((m = rest.match(/^-[A-Za-z][\w:]*/))) {
-        const op = m[0].slice(1).toLowerCase();
-        push(m[0], DASH_OPS.includes(op.replace(/^[ci]/, '')) || ['and', 'or', 'not', 'f', 'xor'].includes(op) ? 'DarkGray' : 'DarkGray');
+      if ((m = rest.match(/^#.*/))) { push(m[0], TOKEN_COLORS.comment); i += m[0].length; continue; }
+      if ((m = rest.match(/^'(?:[^']|'')*'?/))) { push(m[0], TOKEN_COLORS.string); i += m[0].length; expectCmd = false; continue; }
+      if ((m = rest.match(/^"(?:[^"`]|`.|"")*"?/))) { push(m[0], TOKEN_COLORS.string); i += m[0].length; expectCmd = false; continue; }
+      if ((m = rest.match(/^\$(\{[^}]*\}?|[\w:?_^$]+)/))) { push(m[0], TOKEN_COLORS.variable); i += m[0].length; expectCmd = false; continue; }
+      if ((m = rest.match(/^\.([A-Za-z_]\w*)/))) { push('.', TOKEN_COLORS.operator); push(m[1], TOKEN_COLORS.member); i += m[0].length; expectCmd = false; continue; }
+      if ((m = rest.match(/^\[([A-Za-z_][\w.]*)(\])?/))) {
+        push('[', TOKEN_COLORS.operator); push(m[1], TOKEN_COLORS.type);
+        if (m[2]) push(']', TOKEN_COLORS.operator);
         i += m[0].length; continue;
       }
-      if ((m = rest.match(/^\d[\w.]*/)) && !expectCmd) { push(m[0], 'White'); i += m[0].length; continue; }
+      if ((m = rest.match(/^[|;]/)) || (m = rest.match(/^[({]/))) { push(m[0], TOKEN_COLORS.operator); i += 1; expectCmd = true; continue; }
+      if ((m = rest.match(/^[)}=,+*\/%!<>\[\]]+/))) { push(m[0], TOKEN_COLORS.operator); i += m[0].length; expectCmd = false; continue; }
+      if ((m = rest.match(/^-[A-Za-z][\w:]*/))) {
+        const op = m[0].slice(1).toLowerCase();
+        push(m[0], DASH_OPS.includes(op.replace(/^[ci]/, '')) || ['and', 'or', 'not', 'f', 'xor'].includes(op)
+          ? TOKEN_COLORS.operator : TOKEN_COLORS.parameter);
+        i += m[0].length; continue;
+      }
+      if ((m = rest.match(/^\d[\w.]*/))) { push(m[0], TOKEN_COLORS.number); i += m[0].length; expectCmd = false; continue; }
       if ((m = rest.match(/^[^\s|;(){},=]+/))) {
         const w = m[0];
-        if (KEYWORDS.has(w.toLowerCase()) && expectCmd) push(w, 'Green');
-        else if (expectCmd) { push(w, 'Yellow'); expectCmd = false; }
+        if (KEYWORDS.has(w.toLowerCase()) && expectCmd) push(w, TOKEN_COLORS.keyword);
+        else if (expectCmd) { push(w, TOKEN_COLORS.command); expectCmd = false; }
         else push(w);
         i += w.length;
         continue;

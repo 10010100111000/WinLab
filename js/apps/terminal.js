@@ -56,13 +56,13 @@
       return tab;
     }
     const plus = h('button.term-add', { title: 'New PowerShell tab (Ctrl+Shift+T)', 'aria-label': tr('New PowerShell tab'), onClick: () => add('ps') }, '+');
-    const dropdown = h('button.term-dropdown', { title: 'Select profile', 'aria-label': tr('Select terminal profile'), onClick: () => WS.ui.popupMenu(dropdown, [
-      { label: 'Windows PowerShell', action: () => add('ps') },
-      { label: 'Command Prompt', action: () => add('cmd') }
-    ]) }, '⌄');
-    const copy = h('button.term-clipboard', { title: 'Copy selected text', onPointerdown: e => e.preventDefault(), onClick: () => active.console.copy() }, 'Copy');
-    const paste = h('button.term-clipboard', { title: 'Paste', onPointerdown: e => e.preventDefault(), onClick: () => active.console.paste() }, 'Paste');
-    strip.append(plus, dropdown, copy, paste); win.body.append(strip, pages);
+    const dropdown = h('button.term-dropdown', { title: 'Select profile', 'aria-label': tr('Select terminal profile'),
+      html: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.5 8 10.5 12 6.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+      onClick: () => WS.ui.popupMenu(dropdown, [
+        { label: 'Windows PowerShell', action: () => add('ps') },
+        { label: 'Command Prompt', action: () => add('cmd') }
+      ]) });
+    strip.append(plus, dropdown); win.body.append(strip, pages);
     win.body.addEventListener('keydown', e => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 't') { e.preventDefault(); add('ps'); }
       else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'w') { e.preventDefault(); remove(active); }

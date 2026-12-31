@@ -9,9 +9,10 @@
 .term-tab { display:flex; align-items:center; gap:9px; padding:9px 12px; }
 .term-profile { font:12px Consolas,monospace; }
 .term-tabs .term-tab-close { font-size:18px; padding:3px 9px; margin-right:3px; border-radius:4px; }
-.term-tabs .term-add,.term-tabs .term-dropdown { font-size:20px; padding:4px 9px; border-radius:4px; }
+.term-tabs .term-add,.term-tabs .term-dropdown { display:grid; place-items:center; height:32px; min-width:34px; padding:0 9px; border-radius:4px; line-height:1; }
+.term-tabs .term-add { font-size:20px; }
+.term-tabs .term-dropdown svg { width:14px; height:14px; display:block; }
 .term-tabs button:hover { background:#ffffff18; }
-.term-tabs .term-clipboard { padding:7px 10px; border-radius:4px; }
 .term-tabs button:focus-visible { outline:1px solid #aaa; outline-offset:-2px; }
 .term-pages,.term-page { display:flex; flex:1; min-height:0; min-width:0; }
 .term-page[hidden] { display:none; }
