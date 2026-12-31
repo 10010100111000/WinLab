@@ -99,9 +99,15 @@ function resolveUser(lab: LabRecord, identity: string, selectedDomainControllerI
   return null;
 }
 
-export function buildTokenSids(lab: LabRecord, user: DirectoryObjectRecord, domainSid: string): string[] {
-  const replica = Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[user.id]);
-  if (!replica) return [];
+export function buildTokenSids(
+  lab: LabRecord, user: DirectoryObjectRecord, domainSid: string, replicaId?: string
+): string[] {
+  // Authentication must expand group membership from the replica used by the selected DC.
+  // Never silently fall back to another DC when a caller selected a specific replica.
+  const replica = replicaId
+    ? lab.runtimeState.directoryReplicas[replicaId]
+    : Object.values(lab.runtimeState.directoryReplicas).find(item => !!item.objects[user.id]);
+  if (!replica || replica.objects[user.id]?.lifecycle !== 'live') return [];
   const sids = new Set<string>(['S-1-1-0', 'S-1-5-11', 'S-1-5-4']);
   if (user.objectSid) sids.add(user.objectSid);
   const pending: Array<{ groupId: string; depth: number }> = [];
@@ -168,7 +174,7 @@ export function resolveJoinPrincipal(lab: LabRecord, domainId: string, dcId: str
   if (uac === null || (uac & ACCOUNT_DISABLED) !== 0 || !user.objectSid || user.credentialRef?.purpose !== 'directory-user-password') return null;
   return { reference: user.credentialRef, proof: {
     principalObjectId: user.id, principalSid: user.objectSid,
-    tokenSids: buildTokenSids(lab, user, domain.domainSid), credentialRefId: user.credentialRef.id,
+    tokenSids: buildTokenSids(lab, user, domain.domainSid, replica.id), credentialRefId: user.credentialRef.id,
     controlVersion: accountControlVersion(replica, user)
   } };
 }
@@ -455,7 +461,7 @@ export class DirectoryAuthenticationEngine {
         const principal = context && replica.objects[context.principalObjectId];
         const adminSid = domain.domainSid + '-512';
         if (!context || !principal || !context.tokenSids.includes(adminSid)
-          || !buildTokenSids(lab, principal, domain.domainSid).includes(adminSid)
+          || !buildTokenSids(lab, principal, domain.domainSid, replica.id).includes(adminSid)
           || !checkDirectoryObjectAccess(replica, user, context, DirectoryAccessMask.ControlAccess, DirectoryPasswordRight.Reset).granted) {
           return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Administrative password reset is not authorized.' };
         }
@@ -662,7 +668,7 @@ export class DirectoryAuthenticationEngine {
       labId, callerMachineId, runtimeId, domainControllerId: dc.id,
       domainControllerMachineId: dc.machineId, domainControllerRuntimeId: dcFacts.runtimeId, domainId: domain.id,
       principalObjectId: user.id, principalSid: user.objectSid || '',
-      tokenSids: buildTokenSids(lab, user, domain.domainSid),
+      tokenSids: buildTokenSids(lab, user, domain.domainSid, replica.id),
       authenticationType: 'password', credentialRefId: user.credentialRef.id,
       accountControlVersion: accountControlVersion(replica, user),
       sessionId, issuedAt, expiresAt: issuedAt + this.sessionTtlMs
@@ -674,7 +680,7 @@ export class DirectoryAuthenticationEngine {
     }
     const currentPrincipal = current.runtimeState.directoryReplicas[replica.id]?.objects[user.id];
     if (!currentPrincipal) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The account is unavailable.' };
-    context.tokenSids = buildTokenSids(current, currentPrincipal, domain.domainSid);
+    context.tokenSids = buildTokenSids(current, currentPrincipal, domain.domainSid, replica.id);
     this.sessions.set(sessionId, context);
     return { ok: true, session: {
       sessionId, principalSid: context.principalSid,
@@ -759,7 +765,7 @@ export class DirectoryAuthenticationEngine {
       labId, callerMachineId, runtimeId, domainControllerId: dc.id,
       domainControllerMachineId: dc.machineId, domainControllerRuntimeId: dcFacts.runtimeId, domainId: domain.id,
       principalObjectId: user.id, principalSid: user.objectSid || '',
-      tokenSids: buildTokenSids(lab, user, domain.domainSid),
+      tokenSids: buildTokenSids(lab, user, domain.domainSid, replica.id),
       authenticationType: 'kerberos', credentialRefId: user.credentialRef.id,
       accountControlVersion: accountControlVersion(replica, user),
       sessionId, issuedAt, expiresAt: issuedAt + this.sessionTtlMs
@@ -770,7 +776,7 @@ export class DirectoryAuthenticationEngine {
     }
     const currentPrincipal = current.runtimeState.directoryReplicas[replica.id]?.objects[user.id];
     if (!currentPrincipal) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The account is unavailable.' };
-    context.tokenSids = buildTokenSids(current, currentPrincipal, domain.domainSid);
+    context.tokenSids = buildTokenSids(current, currentPrincipal, domain.domainSid, replica.id);
     this.sessions.set(sessionId, context);
     return { ok: true, session: {
       sessionId, principalSid: context.principalSid,
@@ -802,7 +808,7 @@ export class DirectoryAuthenticationEngine {
     if (!domain || !replica || !principal || !target || target.lifecycle !== 'live'
       || !target.objectClasses.includes('user') || target.objectClasses.includes('computer')
       || !adminSid || !context.tokenSids.includes(adminSid)
-      || !buildTokenSids(lab, principal, domain.domainSid).includes(adminSid)) {
+      || !buildTokenSids(lab, principal, domain.domainSid, replica.id).includes(adminSid)) {
       return { ok: false, code: 'DIRECTORY_NOT_AUTHORIZED', message: 'Unlocking a Domain account requires current Domain Admins membership.' };
     }
     const state = await this.updateAccountLockout(labId, domain.id, context.domainControllerId, target.id, () => ({
