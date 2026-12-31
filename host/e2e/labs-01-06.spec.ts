@@ -3186,3 +3186,120 @@ test('Lab 23 logon session', async ({ page }) => {
   expect(out).toMatch(/No Auditing|no auditing/i);
   await check(page, 'complete');
 });
+
+/* Lab 24 expected values per Microsoft impersonation behaviour:
+ * process primary token vs thread impersonation token, levels
+ * Anonymous/Identification/Impersonation/Delegation (Identification
+ * cannot impersonate even with SeImpersonatePrivilege), ordinary
+ * CreateProcess inherits the process primary token, DuplicateTokenEx
+ * needs TOKEN_DUPLICATE and keeps AuthenticationId with a new
+ * TokenId, 4663 success use / failure 4656 handle request.
+ * [Impersonation Levels / ImpersonateLoggedOnUser / DuplicateTokenEx] */
+test('Lab 24 impersonation', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-impersonation');
+  await openPowerShell(page);
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  const runIn = async (win: Locator, line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = win.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'\" + marker.slice(4) + \"')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  const runasWindow = async (user: string, title: string, mark: string) => {
+    await psWin.locator('.term-kbd').fill(`runas /user:WS01\\${user} "cmd.exe /d /k title ${title}"`);
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+    await psWin.locator('.term-kbd').fill('WinLab2026!');
+    await psWin.locator('.term-kbd').press('Enter');
+    await expect(termWindow(page, title)).toBeVisible({ timeout: 30_000 });
+    return markWindow(page, title, mark);
+  };
+  const clickBtn = async (win: Locator, name: string) => {
+    await win.getByRole('button', { name, exact: true }).evaluate(el => (el as HTMLElement).click());
+  };
+
+  // Task 1: DACL + direct reads + service/client identity requests
+  let out = await runPs(page, "icacls 'C:\\WinLab-Impersonation\\report.txt'; Get-Acl -LiteralPath 'C:\\WinLab-Impersonation\\report.txt' | Format-List Owner,AccessToString");
+  expect(out).toContain('alice');
+  expect(out).toContain('DocService');
+  const aliceWin = await runasWindow('alice', 'ImpAlice', 'imp-alice');
+  await typeInWin(aliceWin, 'whoami /user & type C:\\WinLab-Impersonation\\report.txt');
+  await expect(aliceWin).toContainText(/ws01\\alice/i, { timeout: 30_000 });
+  await expect(aliceWin).toContainText('alice and DocService may read', { timeout: 30_000 });
+  const bobWin = await runasWindow('bob', 'ImpBob', 'imp-bob');
+  await typeInWin(bobWin, 'whoami /user & type C:\\WinLab-Impersonation\\report.txt');
+  await expect(bobWin).toContainText(/ws01\\bob/i, { timeout: 30_000 });
+  await expect(bobWin).toContainText('Access is denied', { timeout: 30_000 });
+  await runPs(page, 'impersonation-inspector');
+  const inspector = page.locator('.win:visible').filter({ hasText: 'Impersonation Inspector' }).last();
+  await expect(inspector).toBeVisible({ timeout: 30_000 });
+  await expect(inspector).toContainText('Process primary token: DocService');
+  await clickBtn(inspector, 'Service identity: alice');
+  await expect(inspector).toContainText('mode=service level=Impersonation authenticated=true result=ALLOWED effective=DocService');
+  await clickBtn(inspector, 'Service identity: bob');
+  await expect(inspector).toContainText('client=bob mode=service level=Impersonation authenticated=true result=ALLOWED effective=DocService');
+  await clickBtn(inspector, 'Client identity: alice');
+  await expect(inspector).toContainText('client=alice mode=client level=Impersonation authenticated=true result=ALLOWED effective=alice');
+  await clickBtn(inspector, 'Client identity: bob');
+  await expect(inspector).toContainText('client=bob mode=client level=Impersonation authenticated=true result=DENIED effective=bob');
+  await check(page, 'Task 2');
+
+  // Task 2: service object + thread tokens
+  out = await runPs(page, "Get-CimInstance -ClassName Win32_Service -Filter \"Name='WinLabDocService'\" | Select-Object Name,StartName,State,ProcessId");
+  expect(out).toContain('WinLabDocService');
+  expect(out).toContain('DocService');
+  expect(out).toContain('Running');
+  await clickBtn(inspector, 'Refresh');
+  await expect(inspector).toContainText('Thread B');
+  await expect(inspector).toContainText('ERROR_NO_TOKEN');
+  await check(page, 'Task 3');
+
+  // Task 3: lifecycle already traced; unauthenticated username denied
+  await clickBtn(inspector, 'Unauthenticated username: alice');
+  await expect(inspector).toContainText('UnauthenticatedClient');
+  await check(page, 'Task 4');
+
+  // Task 4: levels
+  await clickBtn(inspector, 'Levels');
+  await expect(inspector).toContainText('Identification: identify=alice localRead=false');
+  await expect(inspector).toContainText('BadImpersonationLevel');
+  await expect(inspector).toContainText('Delegation: identify=alice localRead=true remote=false');
+  await check(page, 'Task 5');
+
+  // Task 5: privileges
+  out = await runPs(page, 'whoami /priv');
+  expect(out).toContain('SeChangeNotifyPrivilege');
+  await clickBtn(inspector, 'Privileges');
+  await expect(inspector).toContainText('DocService SeImpersonatePrivilege=Enabled');
+  await expect(inspector).toContainText('DocService SeAssignPrimaryTokenPrivilege=Absent');
+  await check(page, 'Task 6');
+
+  // Task 6: duplicate token
+  await clickBtn(inspector, 'Duplicate token');
+  await expect(inspector).toContainText('TOKEN_QUERY-only handle duplicate: DENIED');
+  await expect(inspector).toContainText('child primary token=DocService');
+  await check(page, 'Task 7');
+
+  // Task 7: fresh client requests + structured events (elevated query)
+  await clickBtn(inspector, 'Client identity: alice');
+  await clickBtn(inspector, 'Client identity: bob');
+  out = await runPs(page, "$start = (Get-Date).AddMinutes(-10); Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4656,4663; StartTime=$start} | Select-Object Id,RecordId");
+  expect(out).toContain('4663');
+  expect(out).toContain('4656');
+  await check(page, 'Task 8');
+
+  // Task 8: investigate traces + handle after revert
+  await clickBtn(inspector, 'Investigate A/B/C + handle');
+  await expect(inspector).toContainText('BLOCKED before read');
+  await expect(inspector).toContainText('after RevertToSelf read=true');
+  await check(page, 'Task 9');
+
+  // Task 9: restore
+  await clickBtn(inspector, 'Close requests');
+  await expect(inspector).toContainText('RequestsClosed=true');
+  await check(page, 'complete');
+});

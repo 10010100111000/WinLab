@@ -1379,10 +1379,14 @@ loopback                 127
             ['Access Mask', '0x' + mask.toString(16)]]]
         ], outcome, {
           SubjectUserSid: id.principalSid || '-', SubjectUserName: id.principalName || id.user || '-',
-          SubjectDomainName: WS.sys.name, ObjectType: 'File', ObjectName: path,
+          SubjectDomainName: WS.sys.name,
+          SubjectLogonId: id.authenticationId
+            ? '0x' + (((BigInt(id.authenticationId.highPart >>> 0) << 32n)
+              | BigInt(id.authenticationId.lowPart >>> 0)).toString(16)) : '-',
+          ObjectType: 'File', ObjectName: path,
           HandleId: ok ? '0x4a8' : '0x0', AccessMask: '0x' + mask.toString(16),
           AccessList: AUDIT_ACCESS_NAMES[right] || right,
-          ProcessName: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+          ProcessName: id.auditProcessName || 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
         });
       return entry ? eventId : null;
     } catch (e) { return null; }
@@ -1893,6 +1897,8 @@ loopback                 127
       saclAccessHook(fmt(w.p), 'read', false, w.node);
       if (/^C:\\WinLab-Session\\/i.test(fmt(w.p)) && WS.sec && WS.sec.recordLogonSession)
         WS.sec.recordLogonSession('read', fmt(w.p), false, currentIdentity());
+      if (/^C:\\WinLab-Impersonation\\report\.txt$/i.test(fmt(w.p)) && WS.sec && WS.sec.recordImpersonation)
+        WS.sec.recordImpersonation('direct-read', fmt(w.p), false, currentIdentity());
     }
     if (!backupIntentAllowed('read', opts)) requireAccess(w.node, 'read', w.p);
     // Running-system hive files are held open exclusively: even an
@@ -1916,6 +1922,8 @@ loopback                 127
     saclAccessHook(fmt(w.p), 'read', true, w.node);
     if (/^C:\\WinLab-Session\\/i.test(fmt(w.p)) && WS.sec && WS.sec.recordLogonSession)
       WS.sec.recordLogonSession('read', fmt(w.p), true, currentIdentity());
+    if (/^C:\\WinLab-Impersonation\\report\.txt$/i.test(fmt(w.p)) && WS.sec && WS.sec.recordImpersonation)
+      WS.sec.recordImpersonation('direct-read', fmt(w.p), true, currentIdentity());
     return text;
   }
   /** The file's streams for Get-Item -Stream: the default stream first (':$DATA'), then named streams. */
