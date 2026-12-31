@@ -21,8 +21,9 @@
     return lines;
   }
 
-  function launch() {
-    if (WS.fs.recordDacl) WS.fs.recordDacl('inspector', 'open', true);
+  function launch(args) {
+    if (WS.fs.recordDacl) WS.fs.recordDacl('inspector', 'open', true, {},
+      (args && args.identity) || WS.session);
     const win = WS.wm.create({ app: 'daclinpector',
       title: 'Access Check Observer (WinLab teaching tool)', icon: ICON, width: 920, height: 640 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });

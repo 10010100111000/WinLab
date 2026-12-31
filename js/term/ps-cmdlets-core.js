@@ -398,6 +398,7 @@
           try { sec = WS.registry.getSecurity(full, { user: true }); }
           catch (e) { ctx.error({ message: e.message, category: 'PermissionDenied', target: raw, exception: 'UnauthorizedAccessException', id: 'RegistryAccessDenied,Microsoft.PowerShell.Commands.GetAclCommand' }); continue; }
           if (WS.fs.recordDacl) WS.fs.recordDacl('get-acl-registry', full, true);
+          if (WS.fs.recordSd) WS.fs.recordSd('get-acl-registry', full, true);
           recordQuery(ctx, 'get-acl', full);
           const access = sec.aces.map(ace => psobj('System.Security.AccessControl.RegistryAccessRule', {
             RegistryRights: ace.rights.join(', '),
@@ -987,7 +988,11 @@
       for (const raw of p.Path || []) {
         for (const path of expandPaths(ctx, raw)) {
           let text; try { text = WS.fs.readFile(path); } catch (e) { fsError(ctx, e, path); continue; }
-          text.split(/\r?\n/).forEach((l, i) => emit(l, i + 1, path));
+          let hits = 0;
+          text.split(/\r?\n/).forEach((l, i) => { if (test(l)) hits++; emit(l, i + 1, path); });
+          if (WS.sec && WS.sec.recordPrivilegeQuery)
+            WS.sec.recordPrivilegeQuery('select-string',
+              path + '|' + p.Pattern.join(','), ctx.session.identity || WS.session, hits > 0);
         }
       }
     },
@@ -1883,6 +1888,9 @@
       if (WS.sys.recordQuery) WS.sys.recordQuery('get-winevent',
         (logs.join(',') || '') + '|' + (provider ? provider.join(',') : '') + '|' + (ids ? ids.join(',') : ''),
         ctx.session.identity || WS.session, out.length > 0);
+      for (const rec of ['recordSd', 'recordSacl', 'recordInherit'])
+        if (WS.fs && WS.fs[rec]) WS.fs[rec]('get-winevent',
+          (ids ? ids.join(',') : 'all'), out.length > 0, {}, ctx.session.identity || WS.session);
       if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-winevent',
         (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
         { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
@@ -2151,6 +2159,9 @@
       }
       r.args = { ...(r.args || {}), parentPid: ctx.session.pid || undefined,
         identity: (r.args && r.args.identity) || ctx.session.identity || undefined };
+      if (WS.sec && WS.sec.recordTokenQuery)
+        WS.sec.recordTokenQuery('start-process', p.FilePath,
+          ctx.session.identity || WS.session);
       const before = new Set(WS.proc.list().map(x => x.pid));
       WS.term.launchResolved(r);
       if (!p.PassThru) return;

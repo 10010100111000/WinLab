@@ -1033,6 +1033,8 @@
       (io.session && io.session.identity) || WS.session, {});
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('query-session', 'query session', true,
       (io.session && io.session.identity) || WS.session, {});
+    if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('query-session', 'query session',
+      (io.session && io.session.identity) || WS.session);
     return 0;
   });
 
@@ -1061,6 +1063,10 @@
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('whoami', argv.join(' ') || '(none)', identity);
     if (WS.sec && WS.sec.recordPrivilegeQuery) WS.sec.recordPrivilegeQuery('whoami', argv.join(' ') || '(none)', identity);
     if (WS.fs && WS.fs.recordMic) WS.fs.recordMic('whoami', argv.join(' ') || '(none)', true);
+    // Lab 15-18 checkers bind whoami evidence in their own audits;
+    // each recorder is lab-gated, so this is a no-op elsewhere.
+    for (const rec of ['recordSd', 'recordDacl', 'recordSacl', 'recordInherit'])
+      if (WS.fs && WS.fs[rec]) WS.fs[rec]('whoami', argv.join(' ') || '(none)', true, {}, identity);
     if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('whoami', argv.join(' ') || '(none)', true, identity);
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('whoami', argv.join(' ') || '(none)', true, identity,
       { logonType: identity.logonType || 2, logonTypeName: identity.logonTypeName || 'Interactive',
@@ -1253,10 +1259,21 @@
     };
     const full = WS.fs.full(path, io.cwd);
     recordQuery(io, 'icacls', full + (opts.length ? '|' + opts.join(' ') : ''));
+    // Real icacls has /inheritance:e|d|r only; /inheritancelevel and
+    // other unknown switches are an invalid parameter, as on Windows.
+    const knownOpt = o => /^\/(grant|deny|remove)(:[rgd])?$/.test(o)
+      || ['/inheritance:e', '/inheritance:d', '/inheritance:r', '/reset',
+        '/verify', '/t', '/c', '/l', '/q', '/setintegritylevel'].includes(o);
+    const unmodelled = ['/save', '/restore', '/findsid', '/setowner', '/substitute'];
+    if (opts.some(o => unmodelled.includes(o))) {
+      io.writeLine('NotSupported: that icacls switch is not modelled in WinLab.');
+      return 1;
+    }
+    if (opts.some(o => !knownOpt(o))) { io.writeLine('Invalid parameter.'); return 1; }
     try {
-      if (opts.includes('/inheritance:r') || opts.includes('/inheritancelevel:r')) WS.fs.setInheritance(path, io.cwd, 'disable-remove');
-      if (opts.includes('/inheritance:d') || opts.includes('/inheritancelevel:d')) WS.fs.setInheritance(path, io.cwd, 'disable-convert');
-      if (opts.includes('/inheritance:e') || opts.includes('/inheritancelevel:e')) WS.fs.setInheritance(path, io.cwd, 'enable');
+      if (opts.includes('/inheritance:r')) WS.fs.setInheritance(path, io.cwd, 'disable-remove');
+      if (opts.includes('/inheritance:d')) WS.fs.setInheritance(path, io.cwd, 'disable-convert');
+      if (opts.includes('/inheritance:e')) WS.fs.setInheritance(path, io.cwd, 'enable');
       for (const { list, apply } of [
         { list: grants, apply: WS.fs.grantAccess },
         { list: denies, apply: WS.fs.denyAccess }
@@ -2363,6 +2380,7 @@
       const r = WS.svc.sdshow(s.name);
       if (!r || !r.ok) { io.writeLine(`[SC] QueryServiceObjectSecurity FAILED ${r && r.code || 5}:\n\n${r && r.error || 'Access is denied.'}\n`); return r && r.code || 5; }
       if (WS.fs.recordDacl) WS.fs.recordDacl('sdshow', s.name, true);
+      if (WS.fs.recordSd) WS.fs.recordSd('sdshow', s.name, true);
       recordQuery(io, 'sc-sdshow', s.name);
       io.writeLine(r.sddl + '\n');
       return 0;
@@ -3222,8 +3240,9 @@ MOUNTVOL drive: /S
       : mode === 1 ? 'Success' : mode === 2 ? 'Failure' : 'No Auditing';
     const record = (action, ok) => {
       if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession(action, args.join(' '), ok, identity, {});
-      if (WS.fs && WS.fs.recordSacl) WS.fs.recordSacl(action, 'File System', ok);
-      if (WS.fs && WS.fs.recordInherit) WS.fs.recordInherit(action, 'File System', ok);
+      if (WS.fs && WS.fs.recordSacl) WS.fs.recordSacl(action, 'File System', ok, {}, identity);
+      if (WS.fs && WS.fs.recordInherit) WS.fs.recordInherit(action, 'File System', ok, {}, identity);
+      if (WS.fs && WS.fs.recordSd) WS.fs.recordSd(action, 'File System', ok, {}, identity);
     };
     if (verb === 'list') {
       const verbose = args.some(a => lc(a) === '/v');

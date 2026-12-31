@@ -7,8 +7,10 @@
   const WS = window.WS, h = WS.h;
   const ICON = WS.icons.shield || WS.icons.gear;
 
-  function launch() {
-    const identity = WS.session;
+  function launch(args) {
+    // The inspector process carries the launching window's token:
+    // runas alice / elevated labadmin see their own captured token.
+    const identity = (args && args.identity) || WS.session;
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('token-inspector', 'open', identity);
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('token-inspector', 'open', true, identity);
     const f = WS.sec.tokenFacts(identity);
@@ -52,7 +54,7 @@
         r = WS.sec.adjustOwnPrivilege(identity, 'SeChangeNotifyPrivilege', true);
         lines.push('SeChangeNotifyPrivilege enable: ' + (r.ok ? 'ok, now Enabled' : r.code));
         r = WS.sec.adjustOwnPrivilege(identity, 'SeDebugPrivilege', true);
-        lines.push('SeDebugPrivilege enable: ' + (r.ok ? 'ok' : r.code + ' (not held by this token; AdjustTokenPrivileges cannot add it)'));
+        lines.push('SeDebugPrivilege enable: ' + (r.ok ? 'ok' : 'ERROR_NOT_ALL_ASSIGNED (1300) (not held by this token; AdjustTokenPrivileges cannot add it)'));
         return lines.join('\n');
       }),
       btn('Impersonation demo', async () => {

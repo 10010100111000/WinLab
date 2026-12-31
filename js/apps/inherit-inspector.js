@@ -10,8 +10,9 @@
   const flags = ace => [ace.oi ? 'OI' : '', ace.ci ? 'CI' : '', ace.np ? 'NP' : '',
     ace.io ? 'IO' : '', ace.inherited ? 'I' : ''].filter(Boolean).join(' ') || '-';
 
-  function launch() {
-    if (WS.fs.recordInherit) WS.fs.recordInherit('inspector', 'open', true);
+  function launch(args) {
+    if (WS.fs.recordInherit) WS.fs.recordInherit('inspector', 'open', true, {},
+      (args && args.identity) || WS.session);
     const win = WS.wm.create({ app: 'inheritinspector',
       title: 'Inheritance Observer (WinLab teaching tool)', icon: ICON, width: 920, height: 640 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });
@@ -32,9 +33,9 @@
       lines.push('');
       const walk = path => {
         let sec;
-        try { sec = WS.fs.getSecurity(path, null, { audit: true }); }
+        try { sec = WS.fs.getSecurity(path, null, { audit: true, quiet: true }); }
         catch (e) {
-          try { sec = WS.fs.getSecurity(path); } catch (e2) { lines.push(path + '  (cannot read descriptor)'); return; }
+          try { sec = WS.fs.getSecurity(path, null, { quiet: true }); } catch (e2) { lines.push(path + '  (cannot read descriptor)'); return; }
         }
         lines.push(path + '  owner=' + WS.fs.sidName(sec.owner)
           + ' DACL' + (sec.protected ? ' protected' : ' inheriting')

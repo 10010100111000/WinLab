@@ -8,8 +8,9 @@
   const WS = window.WS, h = WS.h;
   const ICON = WS.icons.shield || WS.icons.gear;
 
-  function launch() {
-    if (WS.fs.recordSd) WS.fs.recordSd('inspector', 'open', true);
+  function launch(args) {
+    if (WS.fs.recordSd) WS.fs.recordSd('inspector', 'open', true, {},
+      (args && args.identity) || WS.session);
     const win = WS.wm.create({ app: 'sdinspector',
       title: 'Security Descriptor Inspector (WinLab teaching tool)', icon: ICON, width: 900, height: 640 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });
@@ -19,11 +20,11 @@
         const path = 'C:\\WinLab-SD\\' + name;
         try {
           let sec, saclNote = null;
-          try { sec = WS.fs.getSecurity(path, null, { audit: true }); }
+          try { sec = WS.fs.getSecurity(path, null, { audit: true, quiet: true }); }
           catch (e) {
             // SACL needs SeSecurityPrivilege: show the DACL and mark
             // the SACL as not fetched, never as empty.
-            sec = WS.fs.getSecurity(path);
+            sec = WS.fs.getSecurity(path, null, { quiet: true });
             saclNote = '  SACL: not fetched (SeSecurityPrivilege required)';
           }
           lines.push(path,

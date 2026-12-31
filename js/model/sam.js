@@ -22,7 +22,8 @@
    * rename and delete+recreate sequence (a snapshot alone cannot). */
   const samAudit = [];
   const isSamLab = () => !!(WS.context
-    && ['windows-sam', 'windows-users-groups', 'windows-sid'].includes(WS.context.labId));
+    && ['windows-sam', 'windows-users-groups', 'windows-sid',
+      'windows-token', 'windows-privileges'].includes(WS.context.labId));
   function callerFacts() {
     const id = (WS.fs && WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session || {};
     const token = WS.sec.accessToken(id);
@@ -115,6 +116,7 @@
           operation === 'user.rename'
             ? `${beforeUser ? beforeUser.name : targetName} -> ${args.name}`
             : (beforeUser ? beforeUser.name : targetName), true, {
+            groupName: args.group || null, memberName: args.member || null,
             targetSid: (afterUser || beforeUser || {}).sid || null,
             targetEnabled: afterUser ? !!afterUser.enabled : null,
             passwordLastSetBefore: beforeUser ? beforeUser.passwordLastSet || null : null,

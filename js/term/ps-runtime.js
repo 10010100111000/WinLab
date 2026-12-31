@@ -482,6 +482,7 @@
       } else {
         parsed = WS.fs.parseSddl(toStr(args[0]));
         if (WS.fs.recordSd) WS.fs.recordSd('sddl-parse', parsed.sddl, true);
+        if (WS.fs.recordSacl) WS.fs.recordSacl('sddl-parse', parsed.sddl, true);
       }
       const sidObj = sid => sid ? psobj('System.Security.Principal.SecurityIdentifier',
         { Value: sid }, { str: sid }) : null;

@@ -10,8 +10,8 @@
   const WS = window.WS, h = WS.h;
   const ICON = WS.icons.shield || WS.icons.gear;
 
-  function launch() {
-    const identity = WS.session;
+  function launch(args) {
+    const identity = (args && args.identity) || WS.session;
     if (WS.sec && WS.sec.recordPrivilegeQuery)
       WS.sec.recordPrivilegeQuery('privilege-inspector', 'open', identity);
     const f = WS.sec.tokenFacts(identity);

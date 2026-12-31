@@ -1535,6 +1535,8 @@ test('Lab 13 access token', async ({ page }) => {
   await expect(aliceOld).toContainText('SeChangeNotifyPrivilege');
   await typeInWin(aliceOld, 'set "USERNAME=Bob" & echo %USERNAME% & whoami');
   await expect(aliceOld).toContainText('ws01\\alice', { timeout: 30_000 });
+  const aliceSid = (await aliceOld.innerText()).match(/S-1-5-21-[\d-]+-1003/)![0];
+  await runPs(page, `Set-Content C:\\Users\\labadmin\\lab13-answers.txt 'T1 alice SID=${aliceSid} integrity=Medium'`);
   await check(page, 'Task 2');
 
   // Task 2: whoami /all + WindowsIdentity + Token Inspector GUI
@@ -1546,7 +1548,8 @@ test('Lab 13 access token', async ({ page }) => {
   await expect(aliceOld).toContainText('ws01\\alice', { timeout: 30_000 });
   await expect(aliceOld).toContainText(/S-1-5-21-[\d-]+-1003/);
   await typeInWin(aliceOld, 'exit');
-  let out = await runPs(page, 'token-inspector');
+  await typeInWin(aliceOld, 'token-inspector');
+  let out = '';
   const inspector = page.locator('.win:visible').filter({ hasText: 'Token Inspector' }).last();
   await expect(inspector).toBeVisible({ timeout: 30_000 });
   await expect(inspector).toContainText('TokenId');
@@ -1576,7 +1579,8 @@ test('Lab 13 access token', async ({ page }) => {
   expect(out).toContain('(RX)');
   await typeInWin(aliceOld, 'cls & whoami /groups & type C:\\WinLab-Token\\report.txt');
   await expect(aliceOld).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
-  const aliceNew = await runasCmd('alice', 'TokenAliceNew');
+  await runasCmd('alice', 'TokenAliceNew');
+  const aliceNew = await markWindow(page, 'TokenAliceNew', 'token-alice-new');
   await typeInWin(aliceNew, 'whoami /groups & type C:\\WinLab-Token\\report.txt');
   await expect(aliceNew).toContainText('WinLabReaders', { timeout: 30_000 });
   await expect(aliceNew).toContainText('Training report');
@@ -1610,15 +1614,23 @@ test('Lab 13 access token', async ({ page }) => {
 
   // Task 5: privilege adjust demo in Inspector
   await inspector.getByRole('button', { name: 'Privilege adjust demo' }).evaluate(el => (el as HTMLElement).click());
-  await expect(inspector).toContainText('PrivilegeNotHeld', { timeout: 30_000 });
+  await expect(inspector).toContainText('ERROR_NOT_ALL_ASSIGNED (1300)', { timeout: 30_000 });
   await expect(inspector).toContainText('SeChangeNotifyPrivilege enable: ok');
   out = await runElev('whoami /priv');
   expect(out).toContain('SeDebugPrivilege');
   await check(page, 'Task 6');
 
-  // Task 6: primary token / child / runas bob already evidenced
-  out = await runPs(page, '$PID; Get-CimInstance Win32_Process -Filter "ProcessId=$PID" | Select-Object ProcessId, ParentProcessId, SessionId, Name | Format-List | Out-String -Width 200');
-  expect(out).toContain('SessionId');
+  // Task 6: alice Start-Process child inherits her logon; bob differs
+  await typeInWin(aliceNew, 'powershell.exe -NoProfile -NoExit');
+  await expect(aliceNew).toContainText(/PS [A-Z]:\\/, { timeout: 30_000 });
+  await typeInWin(aliceNew, '$PID; Get-CimInstance Win32_Process -Filter "ProcessId=$PID" | Select-Object ProcessId, ParentProcessId, SessionId, Name | Format-List | Out-String -Width 200');
+  await expect(aliceNew).toContainText('SessionId', { timeout: 30_000 });
+  await typeInWin(aliceNew, 'Start-Process cmd.exe');
+  const childWin = termWindow(page, /cmd\.exe|Command Prompt/i).last();
+  await expect(childWin).toBeVisible({ timeout: 30_000 });
+  await typeInWin(childWin, 'whoami /all');
+  await expect(childWin).toContainText('PRIVILEGES INFORMATION', { timeout: 30_000 });
+  await typeInWin(aliceNew, 'exit');
   await typeInWin(bobWin, 'whoami /user & whoami /logonid');
   await expect(bobWin).toContainText(/S-1-5-5-\d+-\d+/, { timeout: 30_000 });
   await check(page, 'Task 7');
@@ -1628,14 +1640,17 @@ test('Lab 13 access token', async ({ page }) => {
   await expect(inspector).toContainText('Thread A impersonating bob', { timeout: 30_000 });
   await expect(inspector).toContainText('allowed');
   await expect(inspector).toContainText('BadImpersonationLevel');
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab13-answers.txt 'T7 thread A as bob read ok; Identification refused'");
   await check(page, 'Task 8');
 
-  // Task 8: logon ids + query session
+  // Task 8: alice two logons + bob logonid + query session
   await typeInWin(aliceOld, 'whoami /logonid');
   await expect(aliceOld).toContainText(/S-1-5-5-\d+-\d+/, { timeout: 30_000 });
-  out = await runPs(page, 'whoami /logonid; query session');
-  expect(out).toMatch(/S-1-5-5-\d+-\d+/);
+  await typeInWin(aliceNew, 'whoami /logonid');
+  await expect(aliceNew).toContainText(/S-1-5-5-\d+-\d+/, { timeout: 30_000 });
+  out = await runPs(page, 'query session');
   expect(out).toContain('console');
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab13-answers.txt 'T8 same SessionId, different AuthenticationId per logon'");
   await check(page, 'Task 9');
 
   // Task 9: default DACL vs file DACL (alice TEMP)
@@ -1654,6 +1669,8 @@ test('Lab 13 access token', async ({ page }) => {
   expect(out).toContain('deny only');
   out = await runElev('whoami /user; whoami /groups; whoami /priv; whoami /logonid; Get-Content C:\\WinLab-Token\\report.txt');
   expect(out).toContain('Training report');
+  const adminSid = out.match(/S-1-5-21-[\d-]+-1002/)![0];
+  await runPs(page, `Add-Content C:\\Users\\labadmin\\lab13-answers.txt 'T10 alice=${aliceSid} Medium; labadmin=${adminSid} Medium deny-only / High elevated'`);
   await check(page, 'complete');
 });
 
@@ -1720,6 +1737,7 @@ test('Lab 14 privileges', async ({ page }) => {
   let out = await runIn(elevWin, 'secedit /export /cfg C:\\WinLab-Privileges\\rights.inf /areas USER_RIGHTS; Select-String -Path C:\\WinLab-Privileges\\rights.inf -Pattern \'^SeTimeZonePrivilege\\s*=\'');
   expect(out).toContain('SeTimeZonePrivilege = *S-1-5-32-544');
   expect(out).toContain('*S-1-5-19');
+  await runPs(page, "Set-Content C:\\Users\\labadmin\\lab14-answers.txt 'T2 SeNetworkLogonRight is a logon right, absent from whoami /priv'");
   await check(page, 'Task 3');
 
   // Task 3: add WinLabOperators in secpol, old token unchanged, new logon gains
@@ -1786,6 +1804,7 @@ test('Lab 14 privileges', async ({ page }) => {
   await expect(inspector).toContainText('ERROR_NOT_ALL_ASSIGNED', { timeout: 30_000 });
   await expect(inspector).toContainText('partial success');
   await expect(inspector).toContainText('TOKEN_ADJUST_PRIVILEGES');
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab14-answers.txt 'T5 absent privilege: ERROR_NOT_ALL_ASSIGNED 1300, not added'");
   await check(page, 'Task 6');
 
   // Task 6: traverse known path vs list, demo disables privilege
@@ -1814,6 +1833,7 @@ test('Lab 14 privileges', async ({ page }) => {
   await inspector.getByRole('button', { name: 'Service contexts' }).evaluate(el => (el as HTMLElement).click());
   await expect(inspector).toContainText('LOCAL SERVICE', { timeout: 30_000 });
   await expect(inspector).toContainText('SeImpersonatePrivilege');
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab14-answers.txt 'T8 SeImpersonatePrivilege in service contexts; verify reachable interface'");
   await check(page, 'Task 9');
 
   // Task 9: three contexts review
@@ -1823,9 +1843,13 @@ test('Lab 14 privileges', async ({ page }) => {
   expect(out).toContain('deny only');
   out = await runIn(elevWin, 'whoami /user; whoami /groups; whoami /priv');
   expect(out).toContain('SeDebugPrivilege');
+  const aliceSid14 = (await aliceFresh.innerText()).match(/S-1-5-21-[\d-]+-1003/)![0];
+  const adminSid14 = out.match(/S-1-5-21-[\d-]+-1002/)![0];
+  await runPs(page, `Add-Content C:\\Users\\labadmin\\lab14-answers.txt 'T9 alice=${aliceSid14} Medium; labadmin=${adminSid14} Medium deny-only / High SeDebugPrivilege'`);
   await check(page, 'Task 10');
 
-  // Task 10: restore (delete rights.inf, fresh alice token clean)
+  // Task 10: restore (bob out of Backup Operators, delete rights.inf)
+  out = await runIn(elevWin, 'net localgroup "Backup Operators" bob /delete; net localgroup "Backup Operators"');
   out = await runIn(elevWin, 'del C:\\WinLab-Privileges\\rights.inf; Test-Path C:\\WinLab-Privileges\\rights.inf');
   expect(out).toContain('False');
   const aliceFinal = await runasCmd('alice', 'PrivAliceFinal');
@@ -1908,6 +1932,7 @@ test('Lab 15 security descriptor', async ({ page }) => {
   out = await runPs(page, "$sd.GetOwner([System.Security.Principal.SecurityIdentifier]).Value; $sd.GetGroup([System.Security.Principal.SecurityIdentifier]).Value");
   expect(out).toMatch(/S-1-5-21-[\d-]+-1002/);
   expect(out).toContain('S-1-5-32-544');
+  await runPs(page, "Set-Content C:\\Users\\labadmin\\lab15-answers.txt 'T3 owner implicit READ_CONTROL and WRITE_DAC, no data right'");
   await check(page, 'Task 4');
 
   // Task 4: mask read ok, append denied
@@ -1917,6 +1942,7 @@ test('Lab 15 security descriptor', async ({ page }) => {
   out = await runPs(page, "icacls C:\\WinLab-SD\\report.txt; $sd.Access | ForEach-Object { '{0} {1} 0x{2:X8}' -f $_.IdentityReference, $_.AccessControlType, [int]$_.FileSystemRights }");
   expect(out).toContain('WinLabReaders:(R)');
   expect(out).toContain('0x00120089');
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab15-answers.txt 'T4 FILE_READ_DATA 0x1 granted, append 0x2 denied'");
   await check(page, 'Task 5');
 
   // Task 5: three DACL states
@@ -1924,11 +1950,14 @@ test('Lab 15 security descriptor', async ({ page }) => {
   await expect(inspector).toContainText('absent-dacl', { timeout: 30_000 });
   await expect(inspector).toContainText('null-dacl: DACL_PRESENT=true pointer=null');
   await expect(inspector).toContainText('empty-dacl: DACL_PRESENT=true pointer=present ACEs=0 -> DACL check failed');
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab15-answers.txt 'T5 NULL DACL grants, empty DACL denies'");
   await check(page, 'Task 6');
 
   // Task 6: SACL audit event + privilege-gated query
   await typeInWin(aliceWin, 'cls & type C:\\WinLab-SD\\audit.txt');
   await expect(aliceWin).toContainText('Audited document', { timeout: 30_000 });
+  await typeInWin(bobWin, 'cls & type C:\\WinLab-SD\\audit.txt');
+  await expect(bobWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
   out = await runPs(page, "Get-Acl -LiteralPath 'C:\\WinLab-SD\\audit.txt' -Audit");
   expect(out).toMatch(/unauthorized|denied/i);
   const elevWin = await elevatePs();
@@ -1947,6 +1976,7 @@ test('Lab 15 security descriptor', async ({ page }) => {
   expect(out).toContain('AccessAllowed');
   await inspector.getByRole('button', { name: 'SDDL + binary demo' }).evaluate(el => (el as HTMLElement).click());
   await expect(inspector).toContainText('Invalid SDDL rejected: true', { timeout: 30_000 });
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab15-answers.txt 'T7 BA=S-1-5-32-544 SY=S-1-5-18'");
   await check(page, 'Task 8');
 
   // Task 8: disable inheritance, convert explicit, alice still reads
@@ -1974,6 +2004,7 @@ test('Lab 15 security descriptor', async ({ page }) => {
   out = await runPs(page, "Get-Acl 'HKLM:\\SOFTWARE' | Format-List Owner,Group,Sddl | Out-String -Width 200; sc.exe sdshow WinLabDemo");
   expect(out).toContain('Sddl');
   expect(out).toContain('D:(A;;');
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab15-answers.txt 'T10 report readable, private denied, owner-test owner no data; HKLM registry, WinLabDemo service'");
   await check(page, 'complete');
 });
 
@@ -2031,6 +2062,7 @@ test('Lab 16 DACL', async ({ page }) => {
   const bobWin = await runasCmd('bob', 'DaclBob');
   await typeInWin(bobWin, 'whoami /user & type C:\\WinLab-DACL\\report.txt');
   await expect(bobWin).toContainText(/Access is denied|denied/i, { timeout: 30_000 });
+  await runPs(page, "Get-Acl -LiteralPath 'C:\\WinLab-DACL\\report.txt' | Format-List Owner,AccessToString | Out-String -Width 200");
   await check(page, 'Task 2');
 
   // Task 2: mask arithmetic + raw ACE masks + observer
@@ -2046,6 +2078,7 @@ test('Lab 16 DACL', async ({ page }) => {
   await inspector.getByRole('button', { name: 'Access mask' }).evaluate(el => (el as HTMLElement).click());
   await expect(inspector).toContainText('narrow.txt alice request 0x1: GRANTED', { timeout: 30_000 });
   await expect(inspector).toContainText('narrow.txt alice request 0x3: DENIED');
+  await runPs(page, "Set-Content C:\\Users\\labadmin\\lab16-answers.txt 'T2 request 0x3, remaining 0x2'");
   await check(page, 'Task 3');
 
   // Task 3: generic mapping
@@ -2053,6 +2086,7 @@ test('Lab 16 DACL', async ({ page }) => {
   await expect(inspector).toContainText('file GENERIC_READ -> 0x00120089', { timeout: 30_000 });
   await expect(inspector).toContainText('narrow.txt alice request GENERIC_READ: DENIED');
   await expect(inspector).toContainText('report.txt alice request GENERIC_READ: GRANTED');
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab16-answers.txt 'T3 FILE_GENERIC_READ 0x00120089'");
   await check(page, 'Task 4');
 
   // Task 4: manual derivation
@@ -2061,6 +2095,7 @@ test('Lab 16 DACL', async ({ page }) => {
   await expect(inspector).toContainText('second ACE deny request 0x3: DENIED');
   await expect(inspector).toContainText('second ACE wrong bit request 0x3: DENIED');
   await expect(inspector).toContainText('deny write, request 0x1 only: GRANTED');
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab16-answers.txt 'T4 granted denied denied granted'");
   await check(page, 'Task 5');
 
   // Task 5: ACE order + canonical + verify
@@ -2316,6 +2351,7 @@ test('Lab 17 SACL', async ({ page }) => {
   out = await runIn(elevWin, "$acl = Get-Acl -LiteralPath C:\\WinLab-Audit\\report.txt -Audit; $sddl = $acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::All); $sddl; $raw = [System.Security.AccessControl.RawSecurityDescriptor]::new($sddl); $raw.SystemAcl | Format-List AceType,AceFlags,AccessMask,SecurityIdentifier | Out-String -Width 200");
   expect(out).toContain('(AU;');
   expect(out).toContain('SystemAudit');
+  await runPs(page, "Set-Content C:\\Users\\labadmin\\lab17-answers.txt 'T7 bob SA success write, alice FA failure'");
   await check(page, 'Task 8');
 
   // Task 8: labadmin WRITE_DAC audit ACE, grant alice RA, 4670
@@ -2329,13 +2365,30 @@ test('Lab 17 SACL', async ({ page }) => {
   expect(out).toContain('Practice report');
   out = await runIn(bobWin, 'Add-Content -LiteralPath C:\\WinLab-Audit\\practice.txt -Value \'Bob test\'; Get-Content -LiteralPath C:\\WinLab-Audit\\practice.txt');
   expect(out).toContain('Practice report');
-  out = await runIn(elevWin, "Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4656,4663,4670 } | Select-Object -First 15 Id,RecordId,Message | Format-List | Out-String -Width 200 | Select-String practice");
-  expect(out).toContain('practice.txt');
+  out = await runIn(elevWin, "Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4656,4663,4670 } | Where-Object { $_.Message -match 'practice' } | Select-Object Id,RecordId | Format-Table -AutoSize | Out-String -Width 200");
+  const practiceIds = [...new Set([...out.matchAll(/^\s*(?:4656|4663|4670)\s+(\d+)\s*$/gm)]
+    .map(m => m[1]))];
+  expect(practiceIds.length).toBeGreaterThanOrEqual(3);
+  await runPs(page, `Add-Content C:\\Users\\labadmin\\lab17-answers.txt 'T9 ${practiceIds.join(' ')} quiet none'`);
   await check(page, 'Task 10');
 
-  // Task 10: restore policy off, DACL results unchanged
+  // Task 10: restore policy off + remove audit ACEs + drop RA grant
   out = await runIn(elevWin, 'auditpol /set "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}" /success:disable /failure:disable; auditpol /get "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}"');
   expect(out).toContain('No Auditing');
+  {
+    const { props, advanced } = await openAdvanced();
+    await advanced.getByText(/^(Auditing|审核)$/).first().click();
+    { const yes = page.getByRole('button', { name: /^(Yes|是)$/ }).first(); if (await yes.isVisible({ timeout: 5_000 }).catch(() => false)) await yes.click(); }
+    for (const name of [/alice/i, /bob/i, /labadmin/i]) {
+      await advanced.locator('tr').filter({ hasText: name }).first().click();
+      await advanced.getByRole('button', { name: /^(Remove|删除)$/ }).click();
+    }
+    await advanced.getByRole('button', { name: /^(OK|确定)$/ }).click();
+    await expect(advanced).toHaveCount(0, { timeout: 30_000 });
+    await props.getByRole('button', { name: /^(OK|确定|Cancel|取消)$/ }).last().evaluate(el => (el as HTMLElement).click());
+  }
+  out = await runIn(elevWin, "icacls C:\\WinLab-Audit\\report.txt /grant:r 'WS01\\Alice:(RD,RC)'; icacls C:\\WinLab-Audit\\report.txt");
+  expect(out).not.toContain('(RA)');
   out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Audit\\report.txt; Add-Content -LiteralPath C:\\WinLab-Audit\\report.txt -Value \'Alice test\'');
   expect(out).toContain('Quarterly report');
   expect(out).toMatch(/denied/i);
@@ -2419,7 +2472,7 @@ test('Lab 18 Inheritance', async ({ page }) => {
   let out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\Reports\\january.txt');
   expect(out).toContain('January report');
   const elevWin = await elevatePs();
-  out = await runIn(elevWin, "$p='C:\\WinLab-Inherit\\Department'; (Get-Acl -LiteralPath $p).Access | Format-Table IdentityReference,FileSystemRights,IsInherited,InheritanceFlags -AutoSize | Out-String -Width 200; icacls \"$p\\Reports\\january.txt\"");
+  out = await runIn(elevWin, "$p='C:\\WinLab-Inherit\\Department'; (Get-Acl -LiteralPath $p).Access | Format-Table IdentityReference,FileSystemRights,IsInherited,InheritanceFlags -AutoSize | Out-String -Width 200; Get-Acl -LiteralPath \"$p\\Reports\\january.txt\" | Format-List Owner,AccessToString | Out-String -Width 200; icacls \"$p\\Reports\\january.txt\"");
   expect(out).toMatch(/WinLabReaders/i);
   expect(out).toContain('(I)(RX)');
   await check(page, 'Task 2');
@@ -2439,10 +2492,11 @@ test('Lab 18 Inheritance', async ({ page }) => {
   await expect(inspector).toBeVisible({ timeout: 30_000 });
   await expect(inspector).toContainText('request READ        -> GRANTED');
   await expect(inspector).toContainText('request READ|WRITE  -> DENIED');
+  await runPs(page, "Set-Content C:\\Users\\labadmin\\lab18-answers.txt 'T3 explicit ACEs evaluated before inherited ACEs'");
   await check(page, 'Task 4');
 
   // Task 4: convert vs remove
-  out = await runIn(elevWin, "$p='C:\\WinLab-Inherit\\Department'; icacls \"$p\\PrivateConvert\" /inheritancelevel:d; icacls \"$p\\PrivateRemove\" /inheritancelevel:r; (Get-Acl \"$p\\PrivateConvert\").AreAccessRulesProtected; (Get-Acl \"$p\\PrivateRemove\").AreAccessRulesProtected; (Get-Acl \"$p\\PrivateConvert\").Sddl");
+  out = await runIn(elevWin, "$p='C:\\WinLab-Inherit\\Department'; icacls \"$p\\PrivateConvert\" /inheritance:d; icacls \"$p\\PrivateRemove\" /inheritance:r; (Get-Acl \"$p\\PrivateConvert\").AreAccessRulesProtected; (Get-Acl \"$p\\PrivateRemove\").AreAccessRulesProtected; (Get-Acl \"$p\\PrivateConvert\").Sddl");
   expect(out).toContain('True');
   expect(out).toContain('D:P');
   out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\PrivateConvert\\test.txt; Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\PrivateRemove\\test.txt');
@@ -2453,6 +2507,8 @@ test('Lab 18 Inheritance', async ({ page }) => {
   // Task 5: parent editors rule propagates except protected; new files
   out = await runIn(elevWin, "icacls C:\\WinLab-Inherit\\Department /grant 'WS01\\WinLabEditors:(OI)(CI)(RX)'; New-Item -ItemType File C:\\WinLab-Inherit\\Department\\Reports\\new.txt | Out-Null; New-Item -ItemType File C:\\WinLab-Inherit\\Department\\PrivateConvert\\new.txt | Out-Null; icacls C:\\WinLab-Inherit\\Department\\Reports\\new.txt; icacls C:\\WinLab-Inherit\\Department\\PrivateConvert\\new.txt");
   expect(out).toMatch(/WinLabEditors:\(I\)\(RX\)/i);
+  out = await runIn(bobWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\Reports\\january.txt');
+  expect(out).toContain('January report');
   await check(page, 'Task 6');
 
   // Task 6: DropBox CREATOR OWNER
@@ -2484,7 +2540,7 @@ test('Lab 18 Inheritance', async ({ page }) => {
   out = await runIn(elevWin, "New-Item -ItemType File C:\\WinLab-Inherit\\AuditDemo\\child.txt | Out-Null; $sd=Get-Acl -LiteralPath C:\\WinLab-Inherit\\AuditDemo\\child.txt -Audit; $sd | Format-List AreAccessRulesProtected,AreAuditRulesProtected | Out-String -Width 200; $sd.Audit | Format-Table IdentityReference,AuditFlags,IsInherited -AutoSize | Out-String -Width 200");
   expect(out).toMatch(/WinLabReaders/i);
   expect(out).toContain('True');
-  out = await runIn(elevWin, 'icacls C:\\WinLab-Inherit\\AuditParent\\DaclChild /inheritancelevel:d');
+  out = await runIn(elevWin, 'icacls C:\\WinLab-Inherit\\AuditParent\\DaclChild /inheritance:d');
   expect(out).toContain('Successfully processed 1 files');
   { // SaclChild: disable auditing inheritance (convert) in Advanced dialog
     const { props, advanced } = await openAdvanced('C:\\WinLab-Inherit\\AuditParent', 'SaclChild');
@@ -2537,13 +2593,18 @@ test('Lab 18 Inheritance', async ({ page }) => {
   expect(out).toMatch(/denied/i);
   out = await runIn(elevWin, "icacls C:\\WinLab-Inherit\\CaseStudy\\Current; icacls C:\\WinLab-Inherit\\CaseStudy\\Legacy; icacls C:\\WinLab-Inherit\\CaseStudy\\Restricted; icacls C:\\WinLab-Inherit\\CaseStudy\\Drop");
   expect(out).toMatch(/WinLabReaders/i);
+  await runPs(page, "Add-Content C:\\Users\\labadmin\\lab18-answers.txt 'T9 Current inherited, Legacy foreign rule, Restricted removed, Drop converted'");
   await check(page, 'Task 10');
 
-  // Task 10: restore audit policy, january still readable
+  // Task 10: restore audit policy + editors rules, retest january
   out = await runIn(elevWin, 'auditpol /set "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}" /success:disable /failure:disable; auditpol /get "/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}"');
   expect(out).toContain('No Auditing');
+  out = await runIn(elevWin, "icacls C:\\WinLab-Inherit\\Department /remove:g 'WS01\\WinLabEditors'; icacls C:\\WinLab-Inherit\\Department\\Reports /remove:g 'WS01\\WinLabEditors'; icacls C:\\WinLab-Inherit\\Department\\Reports\\january.txt");
+  expect(out).not.toMatch(/WinLabEditors/i);
   out = await runIn(aliceWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\Reports\\january.txt');
   expect(out).toContain('January report');
+  out = await runIn(bobWin, 'Get-Content -LiteralPath C:\\WinLab-Inherit\\Department\\Reports\\january.txt');
+  expect(out).toMatch(/denied/i);
   await check(page, 'complete');
 });
 

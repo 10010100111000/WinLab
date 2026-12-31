@@ -20,14 +20,26 @@
     // rights use the host defaults; see effectiveUserRights()).
     return WS.context.securityPolicy.userRights();
   }
+  function recordUserRightsChange(update) {
+    // Lab 14: the policy change itself is audit evidence, so the
+    // checker can order old-token / new-logon queries around the
+    // assignment change instead of trusting record order alone.
+    if (!WS.context || WS.context.labId !== 'windows-privileges') return;
+    try {
+      recordPrivilegeQuery('user-rights-change',
+        JSON.stringify(update || {}), WS.session, true);
+    } catch (e) { /* audit best-effort during seeding */ }
+  }
   function replaceUserRights(rights) {
     const result = WS.context.securityPolicy.replaceUserRights(rights || {});
     WS.store.changed('security');
+    recordUserRightsChange(rights);
     return result;
   }
   function updateUserRights(update) {
     const result = WS.context.securityPolicy.updateUserRights(update || {});
     WS.store.changed('security');
+    recordUserRightsChange(update);
     return result;
   }
   function checkPassword(pw, ctx = {}) {
@@ -379,10 +391,10 @@
       })) : [];
       const users = WS.sam && WS.sam.users ? WS.sam.users().map(u => ({ name: u.name, sid: u.sid })) : [];
       let report = null, clientReport = null;
-      try { report = WS.fs.getSecurity('C:\\WinLab-Token\\report.txt'); } catch (e) { report = { error: String(e && e.message || e) }; }
-      try { clientReport = WS.fs.getSecurity('C:\\WinLab-Token\\client-report.txt'); } catch (e) { clientReport = { error: String(e && e.message || e) }; }
+      try { report = WS.fs.getSecurity('C:\\WinLab-Token\\report.txt', null, { quiet: true }); } catch (e) { report = { error: String(e && e.message || e) }; }
+      try { clientReport = WS.fs.getSecurity('C:\\WinLab-Token\\client-report.txt', null, { quiet: true }); } catch (e) { clientReport = { error: String(e && e.message || e) }; }
       let demoFile = null;
-      try { demoFile = WS.fs.readFile('C:\\Users\\alice\\AppData\\Local\\Temp\\WinLab-token-demo.txt'); } catch (e) {}
+      try { demoFile = WS.fs.readFile('C:\\Users\\alice\\AppData\\Local\\Temp\\WinLab-token-demo.txt', null, { quiet: true }); } catch (e) {}
       m.setVolatile('lab.token', {
         audit: tokenAudit.slice(-200), groups, users, report, clientReport,
         impersonation: impersonationDemo, demoFilePresent: demoFile != null
@@ -400,7 +412,12 @@
    *  client at Impersonation level and reads the bob-only report via
    *  the real DACL check; Identification level is refused; thread B
    *  (alice) is refused; after revert thread A is alice again. */
-  async function runImpersonationDemo() {
+  async function quietDemoOps(fn) {
+    WS.__winlabDemoOps = true;
+    try { return await fn(); } finally { WS.__winlabDemoOps = false; }
+  }
+  async function runImpersonationDemo() { return quietDemoOps(runImpersonationDemoInner); }
+  async function runImpersonationDemoInner() {
     const alice = WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
     const bob = WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
     if (!alice || !bob) return { ok: false, error: 'alice/bob not found' };
@@ -439,7 +456,10 @@
   function adjustOwnPrivilege(identity, name, enable) {
     const cur = accessToken(identity);
     const r = adjustTokenPrivilege(cur, name, enable);
-    recordTokenQuery('adjust-privilege', name + '=' + (enable ? 'enable' : 'disable') + ':' + (r.ok ? 'ok' : r.code), identity, r.ok);
+    // AdjustTokenPrivileges on an absent privilege: the call itself
+    // succeeds but GetLastError is ERROR_NOT_ALL_ASSIGNED (1300).
+    recordTokenQuery('adjust-privilege', name + '=' + (enable ? 'enable' : 'disable') + ':'
+      + (r.ok ? 'ok' : 'ERROR_NOT_ALL_ASSIGNED(1300)'), identity, r.ok);
     return r;
   }
 
@@ -457,10 +477,10 @@
       })) : [];
       const users = WS.sam && WS.sam.users ? WS.sam.users().map(u => ({ name: u.name, sid: u.sid })) : [];
       const secOf = path => {
-        try { return WS.fs.getSecurity(path); } catch (e) { return { error: String(e && e.message || e) }; }
+        try { return WS.fs.getSecurity(path, null, { quiet: true }); } catch (e) { return { error: String(e && e.message || e) }; }
       };
       let rightsInf = null;
-      try { rightsInf = WS.fs.readFile('C:\\WinLab-Privileges\\rights.inf'); } catch (e) {}
+      try { rightsInf = WS.fs.readFile('C:\\WinLab-Privileges\\rights.inf', null, { quiet: true }); } catch (e) {}
       m.setVolatile('lab.privileges', {
         audit: privilegeAudit.slice(-300), groups, users,
         userRights: effectiveUserRights(),
@@ -517,9 +537,13 @@
     r = adjustTokenPrivileges(copy, [
       { name: held.name, attributes: SE_PRIVILEGE_ENABLED },
       { name: absentName, attributes: SE_PRIVILEGE_ENABLED }]);
+    const mixedPartial = r.lastError === 1300
+      && copy.privileges.some(p => p.name === held.name && p.enabled)
+      && !copy.privileges.some(p => p.name === absentName);
     lines.push('mixed request: lastError=' + r.lastError + ', ' + held.name
       + ' adjusted (partial success), ' + absentName + ' still absent');
     r = adjustTokenPrivileges(queryOnly.token, [{ name: held.name, attributes: 0 }]);
+    const handleDenied = !r.ok;
     WS.context.accessTokens.close(queryOnly.token);
     lines.push('handle without TOKEN_ADJUST_PRIVILEGES: ' + r.code + ' (' + r.errorCode + ')');
     r = adjustTokenPrivileges(copy, [{ name: held.name, attributes: SE_PRIVILEGE_REMOVED }]);
@@ -528,8 +552,8 @@
     lines.push(held.name + ' removed from copy; re-enable lastError=' + afterRemove.lastError
       + ' (removal is irreversible)');
     privilegeDemos = { ...privilegeDemos, adjust: {
-      held: held.name, absent: absentName, mixedPartial: true,
-      handleDenied: true, removedIrreversible: afterRemove.lastError === 1300,
+      held: held.name, absent: absentName, mixedPartial,
+      handleDenied, removedIrreversible: afterRemove.lastError === 1300,
       at: new Date().toISOString() } };
     recordPrivilegeQuery('adjust-demo', held.name + '/' + absentName, identity, true);
     return { ok: true, lines };
@@ -538,7 +562,8 @@
    *  SeChangeNotifyPrivilege enabled (traverse bypass), then disabled
    *  (traverse check applies), then re-enabled. Listing Traverse is
    *  denied either way: the privilege grants no list/read right. */
-  async function runTraverseDemo() {
+  async function runTraverseDemo() { return quietDemoOps(runTraverseDemoInner); }
+  async function runTraverseDemoInner() {
     const alice = samLogonIdentity('alice');
     if (!alice) return { ok: false, error: 'alice not found' };
     const note = 'C:\\WinLab-Privileges\\Traverse\\Known\\note.txt';
@@ -565,7 +590,8 @@
    *  denied by the DACL whether SeBackupPrivilege is enabled or not;
    *  backup-intent open (FILE_FLAG_BACKUP_SEMANTICS) succeeds only with
    *  the privilege enabled. Restore-intent write mirrors it. */
-  async function runBackupDemo() {
+  async function runBackupDemo() { return quietDemoOps(runBackupDemoInner); }
+  async function runBackupDemoInner() {
     const bob = samLogonIdentity('bob');
     if (!bob) return { ok: false, error: 'bob not found' };
     const path = 'C:\\WinLab-Privileges\\BackupDemo.txt';

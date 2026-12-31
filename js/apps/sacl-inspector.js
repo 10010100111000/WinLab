@@ -11,8 +11,9 @@
   const setting = mode => mode === 3 ? 'Success and Failure'
     : mode === 1 ? 'Success' : mode === 2 ? 'Failure' : 'No Auditing';
 
-  function launch() {
-    if (WS.fs.recordSacl) WS.fs.recordSacl('inspector', 'open', true);
+  function launch(args) {
+    if (WS.fs.recordSacl) WS.fs.recordSacl('inspector', 'open', true, {},
+      (args && args.identity) || WS.session);
     const win = WS.wm.create({ app: 'saclinspector',
       title: 'Audit Observer (WinLab teaching tool)', icon: ICON, width: 920, height: 640 });
     const out = h('div', { style: { padding: '8px 12px', fontFamily: 'Consolas, monospace', fontSize: '13px', whiteSpace: 'pre-wrap' } });
@@ -26,7 +27,7 @@
         const path = 'C:\\WinLab-Audit\\' + name;
         lines.push(path);
         try {
-          const sec = WS.fs.getSecurity(path, null, { audit: true });
+          const sec = WS.fs.getSecurity(path, null, { audit: true, quiet: true });
           const sacl = sec.sacl || [];
           if (!sacl.length) lines.push('  SACL: (no audit ACEs)');
           for (const ace of sacl)

@@ -123,18 +123,18 @@ Private 包含预算文件。管理员希望该目录不再随 Department 的读
 
 ```powershell
 $p = 'C:\WinLab-Inherit\Department'
-icacls "$p\PrivateConvert" /inheritancelevel:d
-icacls "$p\PrivateRemove" /inheritancelevel:r
+icacls "$p\PrivateConvert" /inheritance:d
+icacls "$p\PrivateRemove" /inheritance:r
 (Get-Acl "$p\PrivateConvert").AreAccessRulesProtected
 (Get-Acl "$p\PrivateRemove").AreAccessRulesProtected
 ```
 
-- `/inheritancelevel:d`：禁用继承，并复制继承 ACE 为显式 ACE。
-- `/inheritancelevel:r`：禁用继承，并删除继承 ACE。
-- `/inheritancelevel:e`：启用继承。
+- `/inheritance:d`：禁用继承，并复制继承 ACE 为显式 ACE。
+- `/inheritance:r`：禁用继承，并删除继承 ACE。
+- `/inheritance:e`：启用继承。
 - `AreAccessRulesProtected`：DACL 是否受到继承保护。
 
-部分 Windows 版本的 icacls 帮助显示 `/inheritance:e|d|r` 形式；以实验系统 `icacls /?` 为准。
+真实 Windows 的 icacls 开关就是 `/inheritance:e|d|r`（启用/禁用并转换/禁用并删除），不存在 `/inheritancelevel` 形式。
 
 两者的保护状态均应为 True，但 Convert 保留了转换后的读取规则，Remove 不再包含该继承授权。Alice 分别尝试读取两个目录中预置的测试文件。为了避免把子文件的独立权限混入实验，先在目录自身验证列举权限，再检查每个文件实际 DACL；不能仅凭目录的保护状态推断整个子树已经隔离。
 
@@ -204,7 +204,7 @@ Get-Acl -LiteralPath 'C:\WinLab-Inherit\Destination\sample.txt' |
 
 ## Task 8：DACL 与 SACL 的继承相互独立
 
-复习 Lab 17。管理员在 AuditDemo 上设置可继承的成功读取审计 ACE，并启用有效的 File System 成功审计策略。保留正常读取 DACL。创建 child.txt 后检查审计规则：
+复习 Lab 17。管理员在 AuditDemo 上设置可继承的成功读取审计 ACE；本实验预置 File System 成功审计策略已开启（真实机器需管理员自行启用，Task 10 关闭）。保留正常读取 DACL。创建 child.txt 后检查审计规则：
 
 ```powershell
 $sd = Get-Acl -LiteralPath 'C:\WinLab-Inherit\AuditDemo\child.txt' -Audit

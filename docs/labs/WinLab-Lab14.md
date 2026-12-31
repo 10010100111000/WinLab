@@ -88,7 +88,7 @@ Select-String -Path C:\WinLab-Privileges\rights.inf -Pattern '^SeTimeZonePrivile
 
 ## Task 3：策略改变后，已有令牌会发生什么？
 
-本实验使用 SeTimeZonePrivilege（更改时区），只观察授权变化，不实际改变时区。初始快照应确保 Alice 没有通过其他组获得该特权；若默认 Users 组已有该权利，开发者应在专用快照中预先调整并保留恢复记录。
+本实验使用 SeTimeZonePrivilege（更改时区），只观察授权变化，不实际改变时区。本实验快照把该权利只分配给 Administrators 与 Local Service，移除了真实 Windows 默认分配中的 Users，否则 Alice 初始即持有该特权、变化不可观察；Task 10 的恢复目标是这一快照状态，不是真实机器默认。
 
 1. Alice 登录，执行 `whoami /priv`，确认没有 SeTimeZonePrivilege。
 2. 保留 Alice 的登录会话，管理员在「用户权限分配」→「更改时区」中添加 WinLabOperators。
@@ -121,7 +121,7 @@ Select-String -Path C:\WinLab-Privileges\rights.inf -Pattern '^SeTimeZonePrivile
 | LUID | 本地唯一标识符，用于在系统中标识该特权 |
 | Attributes | 特权状态位 |
 
-LUID 是 Locally Unique Identifier。程序通常通过 `LookupPrivilegeValue` 将名称解析为 LUID，而不是依赖硬编码数字。LUID 不应被当成跨机器的永久身份标识。
+LUID 是 Locally Unique Identifier。特权 LUID 是系统定义的固定值（如 SeDebugPrivilege 为 20），不是每次登录随机分配的；但程序仍应通过 `LookupPrivilegeValue` 将名称解析为 LUID，而不是硬编码。登录会话的 AuthenticationId 才是每次登录不同的 LUID。
 
 特权属性包含 `SE_PRIVILEGE_ENABLED_BY_DEFAULT`、`SE_PRIVILEGE_ENABLED`、`SE_PRIVILEGE_REMOVED`（用于移除操作）和 `SE_PRIVILEGE_USED_FOR_ACCESS` 等标志。最后一项用于表示特权在相应访问检查中的使用情况，不是所有系统操作的通用历史记录。
 
@@ -135,7 +135,7 @@ LUID 是 Locally Unique Identifier。程序通常通过 `LookupPrivilegeValue` �
 
 ## Task 5：程序如何启用已有特权？
 
-执行 `privilege-inspector` 打开特权观察器，选择自身令牌中的一个可调整特权（优先使用专门分配给教学账户的 SeTimeZonePrivilege）。观察器提供启用、禁用和恢复原状态操作，不改变真实系统时间。
+执行 `privilege-inspector` 打开特权观察器，在提升窗口运行，演示使用令牌中实际持有的一个特权（由观察器选取）。观察器提供启用、禁用和恢复原状态操作，不改变真实系统时间。
 
 真实 Windows 的 API 调用关系如下：
 
