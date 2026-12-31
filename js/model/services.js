@@ -78,7 +78,14 @@
       serviceType: 'share', initialStatus: 'running',
       description: 'Teaching service sharing a svchost process with WinLabHostA.' }
   ];
+  const CORE_SERVICES = [
+    { name: 'Winmgmt', displayName: 'Windows Management Instrumentation', defaultStartupType: 'auto',
+      logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
+      serviceType: 'share', initialStatus: 'running',
+      description: 'Provides a common interface and object model to access management information about operating system, devices, applications and services.' }
+  ];
   let labSeededFor = null;
+  let coreSeededFor = null;
   function syncRegistry(view) {
     if (!WS.registry) return;
     const key = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\' + view.name;
@@ -122,16 +129,19 @@
   function ensureLabServices() {
     const machine = WS.kvm && WS.kvm.machine();
     if (!machine || !manager()) return;
-    if (!WS.context || WS.context.labId !== 'windows-services') return;
-    if (labSeededFor === machine) { return; }
-    labSeededFor = machine;
-    for (const def of LAB_SERVICES) {
+    const defs = [];
+    if (coreSeededFor !== machine) { coreSeededFor = machine; defs.push(...CORE_SERVICES); }
+    if (WS.context && WS.context.labId === 'windows-services' && labSeededFor !== machine) {
+      labSeededFor = machine; defs.push(...LAB_SERVICES);
+    }
+    if (!defs.length) return;
+    for (const def of defs) {
       if (!manager().has(def.name)) {
         const { initialStatus, ...plugin } = def;
         manager().register(plugin);
       }
     }
-    for (const def of LAB_SERVICES) {
+    for (const def of defs) {
       const view = manager().get(def.name);
       syncRegistry(kernelView(view));
       if (def.initialStatus === 'running' && view.status !== 'running' && view.startupType !== 'disabled') {

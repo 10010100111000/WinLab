@@ -51,6 +51,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/model/gpo-catalog.js',
   'js/model/registry-pol.js',
   'js/model/registry.js',
+  'js/model/environment.js',
   'js/model/gpo.js',
   'js/model/gpo-report.js',
   'js/model/processes.js',

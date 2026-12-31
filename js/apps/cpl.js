@@ -62,7 +62,7 @@
             F().group('Performance', h('p', 'Visual effects, processor scheduling, memory usage, and virtual memory'), h('div', { style: 'text-align:right' }, F().button('Settings...', stub('Performance Options')))),
             F().group('User Profiles', h('p', 'Desktop settings related to your sign-in'), h('div', { style: 'text-align:right' }, F().button('Settings...', stub('User Profiles')))),
             F().group('Startup and Recovery', h('p', 'System startup, system failure, and debugging information'), h('div', { style: 'text-align:right' }, F().button('Settings...', stub('Startup and Recovery')))),
-            h('div', { style: 'text-align:right' }, F().button('Environment Variables...', stub('Environment Variables'))))
+            h('div', { style: 'text-align:right' }, F().button('Environment Variables...', () => environmentVariables(args.identity))))
         },
         {
           label: 'Remote',
@@ -306,7 +306,68 @@
     return true;
   }
 
-  WS.apps.register({ id: 'sysdm', name: 'System Properties', icon: I.computer, launch: sysdm, keywords: ['sysdm.cpl', 'rename', 'computer name', 'remote desktop'] });
+  /* Environment Variables editor: User variables (HKCU\Environment)
+   * and System variables (HKLM Session Manager\Environment), one
+   * registry state behind GUI/reg/setx/[Environment]. System edits
+   * require an elevated administrator token, as on real Windows. */
+  async function environmentVariables(launchIdentity) {
+    const identity = launchIdentity || (WS.fs.currentIdentity && WS.fs.currentIdentity()) || WS.session || {};
+    const user = identity.principalName || identity.user || 'Administrator';
+    const elevated = !!(identity.uac && identity.uac.currentToken && identity.uac.currentToken.isElevated);
+    const lists = {};
+    const section = (scope, title) => {
+      const sel = document.createElement('select');
+      sel.className = 'env-var-list'; sel.size = 7; sel.style.width = '100%';
+      sel.setAttribute('aria-label', title);
+      lists[scope] = sel;
+      const refresh = () => {
+        const values = WS.env.persistent(scope, identity);
+        sel.innerHTML = '';
+        for (const name of Object.keys(values).sort((a, b) => a.localeCompare(b))) {
+          const opt = document.createElement('option');
+          opt.value = name; opt.textContent = name + ' = ' + values[name].data;
+          sel.appendChild(opt);
+        }
+      };
+      refresh();
+      const canEdit = scope === 'User' || elevated;
+      const edit = async (isNew) => {
+        const current = isNew ? '' : sel.value;
+        if (!isNew && !current) return;
+        const values = WS.env.persistent(scope, identity);
+        const nameIn = F().text({ value: current, disabled: !isNew });
+        nameIn.classList.add('env-var-name');
+        const valueIn = F().text({ value: current && values[current] ? values[current].data : '' });
+        valueIn.classList.add('env-var-value');
+        const r = await WS.ui.dialog({ title: isNew ? 'New ' + (scope === 'User' ? 'User' : 'System') + ' Variable' : 'Edit ' + (scope === 'User' ? 'User' : 'System') + ' Variable',
+          width: 460, className: 'w32-dlg',
+          content: h('div.w32', F().stack('Variable name:', nameIn), F().stack('Variable value:', valueIn)),
+          buttons: [{ label: 'OK', primary: true, value: 'ok' }, { label: 'Cancel', cancel: true, value: null }] });
+        if (r !== 'ok' || !nameIn.value.trim()) return;
+        try {
+          WS.env.setPersistent(nameIn.value.trim(), valueIn.value, scope, identity, { source: 'gui' });
+          refresh();
+        } catch (e) { await WS.ui.msgbox({ title: 'Environment Variables', icon: 'error', message: 'Access is denied.' }); }
+      };
+      const del = async () => {
+        if (!sel.value) return;
+        try { WS.env.setPersistent(sel.value, null, scope, identity, { source: 'gui' }); refresh(); }
+        catch (e) { await WS.ui.msgbox({ title: 'Environment Variables', icon: 'error', message: 'Access is denied.' }); }
+      };
+      const newBtn = F().button('New...', () => edit(true), { disabled: !canEdit });
+      newBtn.classList.add('env-new-' + scope.toLowerCase());
+      const editBtn = F().button('Edit...', () => edit(false), { disabled: !canEdit });
+      const delBtn = F().button('Delete', del, { disabled: !canEdit });
+      return F().group(title, sel,
+        h('div', { style: 'display:flex;gap:8px;justify-content:flex-end;margin-top:6px' }, newBtn, editBtn, delBtn));
+    };
+    await WS.ui.dialog({ title: 'Environment Variables', width: 560, className: 'w32-dlg',
+      content: h('div.w32', section('User', 'User variables for ' + user), section('Machine', 'System variables')),
+      buttons: [{ label: 'OK', primary: true, value: 'ok' }, { label: 'Cancel', cancel: true, value: null }] });
+    if (WS.env) WS.env.publish();
+  }
+
+  WS.apps.register({ id: 'sysdm', name: 'System Properties', icon: I.computer, launch: sysdm, keywords: ['sysdm.cpl', 'rename', 'computer name', 'remote desktop', 'environment variables', 'edit the system environment variables', 'edit environment variables for your account'] });
   WS.apps.register({ id: 'timedate', name: 'Date and Time', icon: I.task, launch: timedate, keywords: ['timedate.cpl', 'time zone', 'clock'] });
-  WS.cpl = { sysdm, nameDialog, rdpUsers, timedate, timeZoneDialog };
+  WS.cpl = { sysdm, nameDialog, rdpUsers, timedate, timeZoneDialog, environmentVariables };
 })();

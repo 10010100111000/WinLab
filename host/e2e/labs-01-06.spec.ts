@@ -1084,3 +1084,156 @@ test('Lab 09 scheduled tasks', async ({ page }) => {
   expect(out).toContain('practice');
   await check(page, 'complete');
 });
+
+/* Lab 10 expected values per Microsoft docs: User variables in
+ * HKCU\Environment, Machine in HKLM\...\Session Manager\Environment;
+ * logon environment merges Machine+User Path (Machine first), User
+ * wins otherwise; setx writes persistent config without changing the
+ * calling process; where.exe searches cwd then PATH, PATHEXT appended
+ * when no extension; PowerShell where is Where-Object alias. */
+test('Lab 10 environment variables', async ({ page }) => {
+  test.setTimeout(300_000);
+  await openLab(page, 'windows-environment');
+  await openPowerShell(page);
+
+  // alice CMD + PowerShell via runas (real logon identities)
+  const psWin = psWindow(page).locator('.term-page:visible').last();
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\alice "cmd.exe /d /k title WinLab-AliceEnv"');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('WinLab2026!');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(termWindow(page, 'WinLab-AliceEnv')).toBeVisible({ timeout: 30_000 });
+  const aliceCmd = await markWindow(page, 'WinLab-AliceEnv', 'alice-env');
+  await typeInWin(aliceCmd, 'whoami & echo %COMPUTERNAME% & echo %USERNAME% & echo %USERPROFILE% & echo %SystemRoot% & echo %TEMP% & set USER');
+  await expect(aliceCmd).toContainText('ws01\\alice', { timeout: 30_000 });
+  await expect(aliceCmd).toContainText('C:\\Users\\alice');
+  await expect(aliceCmd).toContainText('C:\\Windows');
+  await expect(aliceCmd).toContainText('USERNAME=alice');
+  await typeInWin(aliceCmd, 'set "USERNAME=TrainingName" & echo %USERNAME% & whoami');
+  await expect(aliceCmd).toContainText('TrainingName', { timeout: 30_000 });
+  await expect(aliceCmd).toContainText('ws01\\alice');
+  await check(page, 'Task 2');
+
+  // alice PowerShell window
+  await psWin.locator('.term-kbd').fill('runas /user:WS01\\alice powershell.exe');
+  await psWin.locator('.term-kbd').press('Enter');
+  await expect(psWin).toContainText('Enter the password for', { timeout: 30_000 });
+  await psWin.locator('.term-kbd').fill('WinLab2026!');
+  await psWin.locator('.term-kbd').press('Enter');
+  const alicePs = termWindow(page, /^Windows PowerShell$/);
+  await expect(alicePs).toContainText('PS C:\\Users\\alice>', { timeout: 30_000 });
+  const runAlicePs = async (line: string): Promise<string> => {
+    const marker = 'DONE' + (++markerSeq) + 'X';
+    const t = alicePs.locator('.term-page:visible').last();
+    const kbd = t.locator('.term-kbd');
+    await kbd.fill('cls; ' + line + "; echo ('" + marker.slice(0, 4) + "'+'" + marker.slice(4) + "')");
+    await kbd.press('Enter');
+    await expect(t).toContainText(marker, { timeout: 30_000 });
+    return t.innerText();
+  };
+  let out = await runAlicePs('$env:USERPROFILE; $env:TEMP; Get-Item Env:USERPROFILE');
+  expect(out).toContain('C:\\Users\\alice');
+  out = await runAlicePs("$env:WINLAB_MODE = 'Training'; $env:WINLAB_MODE; Remove-Item Env:WINLAB_MODE; Test-Path Env:WINLAB_MODE");
+  expect(out).toContain('Training');
+  expect(out).toContain('False');
+  out = await runAlicePs("$WinLabMode = 'LocalVariable'; $env:WINLAB_MODE = 'EnvironmentVariable'; $WinLabMode; $env:WINLAB_MODE");
+  expect(out).toContain('LocalVariable');
+  expect(out).toContain('EnvironmentVariable');
+  await check(page, 'Task 3');
+
+  // Parent/child inheritance in alice CMD (nested cmd.exe)
+  await typeInWin(aliceCmd, 'set "USERNAME=alice" & set "WINLAB_SCOPE=Parent" & cmd.exe /d /c "set WINLAB_SCOPE"');
+  await expect(aliceCmd).toContainText('WINLAB_SCOPE=Parent', { timeout: 30_000 });
+  await typeInWin(aliceCmd, 'cmd.exe');
+  await typeInWin(aliceCmd, 'set "WINLAB_SCOPE=Child" & set WINLAB_SCOPE');
+  await expect(aliceCmd).toContainText('WINLAB_SCOPE=Child', { timeout: 30_000 });
+  await typeInWin(aliceCmd, 'exit');
+  await typeInWin(aliceCmd, 'set WINLAB_SCOPE & set "WINLAB_SCOPE=Second" & cmd.exe /d /c "set WINLAB_SCOPE"');
+  await expect(aliceCmd).toContainText('WINLAB_SCOPE=Second', { timeout: 30_000 });
+  out = await runAlicePs("$env:WINLAB_SCOPE = 'PowerShellParent'; cmd.exe /d /c 'set WINLAB_SCOPE'");
+  expect(out).toContain('WINLAB_SCOPE=PowerShellParent');
+  await check(page, 'Task 4');
+
+  // Persistent: GUI user variable + setx, old process unchanged
+  out = await runAlicePs("[Environment]::GetEnvironmentVariable('WINLAB_PROFILE','User'); [Environment]::GetEnvironmentVariable('WINLAB_PROFILE','Machine')");
+  await typeInWin(aliceCmd, 'sysdm.cpl');
+  const sysdm = page.locator('.win:visible, .dlg:visible').filter({ hasText: /System Properties/ }).last();
+  await expect(sysdm).toBeVisible({ timeout: 30_000 });
+  await sysdm.getByText(/^(Advanced|高级)$/).first().click();
+  await sysdm.getByRole('button', { name: /Environment Variables/ }).click();
+  const envDlg = page.locator('.dlg:visible').filter({ hasText: /User variables for alice/ }).last();
+  await expect(envDlg).toBeVisible({ timeout: 30_000 });
+  await expect(envDlg).toContainText('System variables');
+  await envDlg.locator('.env-new-user').click();
+  const newDlg = page.locator('.dlg:visible').filter({ hasText: /New User Variable/ }).last();
+  await expect(newDlg).toBeVisible({ timeout: 30_000 });
+  await newDlg.locator('.env-var-name').fill('WINLAB_PROFILE');
+  await newDlg.locator('.env-var-value').fill('AliceProfile');
+  await newDlg.getByRole('button', { name: /^(OK|确定)$/ }).click();
+  await expect(envDlg).toContainText('WINLAB_PROFILE = AliceProfile', { timeout: 30_000 });
+  await envDlg.getByRole('button', { name: /^(OK|确定)$/ }).last().click();
+  await sysdm.getByRole('button', { name: /^(OK|确定|Cancel|取消)$/ }).last().click();
+  out = await runAlicePs("[Environment]::GetEnvironmentVariable('WINLAB_PROFILE','Process'); [Environment]::GetEnvironmentVariable('WINLAB_PROFILE','User')");
+  expect(out).toContain('AliceProfile');
+  await typeInWin(aliceCmd, 'setx WINLAB_PERSIST SavedValue & reg query HKCU\\Environment /v WINLAB_PROFILE & reg query HKCU\\Environment /v WINLAB_PERSIST & reg query "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment" /v Path');
+  await expect(aliceCmd).toContainText('SUCCESS: Specified value was saved.', { timeout: 30_000 });
+  await expect(aliceCmd).toContainText(/WINLAB_PROFILE\s+REG_SZ\s+AliceProfile/);
+  await expect(aliceCmd).toContainText(/WINLAB_PERSIST\s+REG_SZ\s+SavedValue/);
+  await check(page, 'Task 5');
+
+  // PATH / PATHEXT / where vs Get-Command
+  await typeInWin(aliceCmd, 'where.exe whoami & where.exe cmd.exe & echo %PATHEXT%');
+  await expect(aliceCmd).toContainText('C:\\Windows\\System32\\whoami.exe', { timeout: 30_000 });
+  await expect(aliceCmd).toContainText('.CMD');
+  out = await runAlicePs('Get-Command whoami -All | Select-Object CommandType,Name,Source | Format-Table -AutoSize | Out-String -Width 200; Get-Command where -All | Select-Object CommandType,Name,Definition | Format-Table -AutoSize | Out-String -Width 200; where.exe where.exe');
+  expect(out).toContain('Application');
+  expect(out).toContain('whoami.exe');
+  expect(out).toContain('Alias');
+  expect(out).toContain('Where-Object');
+  expect(out).toContain('C:\\Windows\\System32\\where.exe');
+  await check(page, 'Task 6');
+
+  // Search order swap in-process
+  await typeInWin(aliceCmd, 'cd /d C:\\WinLab-Env\\Work & set "WINLAB_OLD_PATH=%PATH%" & set "PATH=C:\\WinLab-Env\\ToolsA;C:\\WinLab-Env\\ToolsB;%WINLAB_OLD_PATH%" & where.exe winlab-report.cmd & winlab-report.cmd');
+  await expect(aliceCmd).toContainText('Report source: ToolsA', { timeout: 30_000 });
+  await typeInWin(aliceCmd, 'set "PATH=C:\\WinLab-Env\\ToolsB;C:\\WinLab-Env\\ToolsA;%WINLAB_OLD_PATH%" & where.exe winlab-report.cmd & winlab-report.cmd & C:\\WinLab-Env\\ToolsA\\winlab-report.cmd');
+  await expect(aliceCmd).toContainText('Report source: ToolsB', { timeout: 30_000 });
+  await typeInWin(aliceCmd, 'set "PATH=%WINLAB_OLD_PATH%" & set "WINLAB_OLD_PATH="');
+  await check(page, 'Task 7');
+
+  // Expansion + REG_EXPAND_SZ raw vs expanded
+  out = await runAlicePs("$env:WINLAB_ROOT = 'C:\\WinLab-Env'; \"$env:WINLAB_ROOT\\ToolsA\"; '$env:WINLAB_ROOT\\ToolsA'; [Environment]::ExpandEnvironmentVariables('%WINLAB_ROOT%\\ToolsA'); $folder = Join-Path $env:WINLAB_ROOT 'Report Files'; Test-Path -LiteralPath $folder");
+  expect(out).toContain('C:\\WinLab-Env\\ToolsA');
+  expect(out).toContain('$env:WINLAB_ROOT\\ToolsA');
+  expect(out).toContain('True');
+  out = await runAlicePs("$key = Get-Item HKCU:\\Software\\WinLab\\Env; $key.GetValue('ReportDirectory',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $key.GetValue('ReportDirectory')");
+  expect(out).toContain('%USERPROFILE%\\Reports');
+  expect(out).toContain('C:\\Users\\alice\\Reports');
+  await typeInWin(aliceCmd, 'reg query HKCU\\Software\\WinLab\\Env /v ReportDirectory & dir "C:\\WinLab-Env\\Report Files"');
+  await expect(aliceCmd).toContainText(/ReportDirectory\s+REG_EXPAND_SZ\s+%USERPROFILE%\\Reports/, { timeout: 30_000 });
+  await check(page, 'Task 8');
+
+  // ACL audit + service config read-only
+  await typeInWin(aliceCmd, 'icacls "C:\\WinLab-Env\\ToolsA" & icacls "%SystemRoot%\\System32" & sc.exe qc Winmgmt');
+  await expect(aliceCmd).toContainText(/BUILTIN\\Users:.*\(M\)/, { timeout: 30_000 });
+  await expect(aliceCmd).toContainText(/BUILTIN\\Users:.*\(RX\)/);
+  await expect(aliceCmd).toContainText('BINARY_PATH_NAME');
+  out = await runAlicePs("$env:Path -split ';' | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ Directory = $_; Exists = (Test-Path -LiteralPath $_ -PathType Container) } } | Format-Table -AutoSize | Out-String -Width 200");
+  expect(out).toContain('AuditA');
+  expect(out).toContain('True');
+  await check(page, 'Task 9');
+
+  // Independent investigation + cleanup
+  out = await runAlicePs("whoami /user; [Environment]::GetEnvironmentVariable('WINLAB_AUDIT_TAG','Process'); [Environment]::GetEnvironmentVariable('WINLAB_AUDIT_TAG','User')");
+  expect(out).toMatch(/alice\s+S-1-5-21-[\d-]+-1003/);
+  expect(out).toContain('Audit-2026');
+  await typeInWin(aliceCmd, 'cd /d C:\\WinLab-Env\\Work & where.exe winlab-check.cmd & winlab-check.cmd & C:\\WinLab-Env\\AuditA\\winlab-check.cmd & C:\\WinLab-Env\\AuditB\\winlab-check.cmd');
+  await expect(aliceCmd).toContainText('Check source: AuditA', { timeout: 30_000 });
+  await expect(aliceCmd).toContainText('Check source: AuditB');
+  await typeInWin(aliceCmd, 'set "PATH=C:\\WinLab-Env\\AuditB;C:\\WinLab-Env\\AuditA;%PATH%" & where.exe winlab-check.cmd & winlab-check.cmd & cmd.exe /d /c "set WINLAB_AUDIT_TAG"');
+  await expect(aliceCmd).toContainText('WINLAB_AUDIT_TAG=Audit-2026', { timeout: 30_000 });
+  out = await runAlicePs("[Environment]::SetEnvironmentVariable('WINLAB_PROFILE',$null,'User'); [Environment]::SetEnvironmentVariable('WINLAB_PERSIST',$null,'User'); Remove-Item Env:WINLAB_MODE -ErrorAction SilentlyContinue; Remove-Item Env:WINLAB_ROOT -ErrorAction SilentlyContinue; [Environment]::GetEnvironmentVariable('WINLAB_PROFILE','User'); [Environment]::GetEnvironmentVariable('WINLAB_AUDIT_TAG','User')");
+  expect(out).toContain('Audit-2026');
+  await check(page, 'complete');
+});

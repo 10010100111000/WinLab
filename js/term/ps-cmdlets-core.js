@@ -153,7 +153,7 @@
       const paths = p.Path ? p.Path.map(raw => ({ raw, literal: false })) : p.LiteralPath ? p.LiteralPath.map(raw => ({ raw, literal: true })) : [{ raw: '.', literal: false }];
       for (const { raw, literal } of paths) {
         if (/^env:\\?\*?$/i.test(raw)) {
-          const env = { ...WS.fs.env(), ...ctx.session.envOverrides };
+          const env = { ...ctx.session.environment() };
           Object.keys(env).filter(k => env[k] != null).sort((a, b) => a.localeCompare(b)).forEach(k => ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: env[k], Key: k })));
           continue;
         }
@@ -217,7 +217,7 @@
               const v = WS.registry.getValue(full, String(name == null ? '' : name), { user: true });
               if (!v) return fallback == null ? null : fallback;
               if (v.type === 'REG_EXPAND_SZ' && !/DoNotExpand/i.test(String(options || '')))
-                return WS.fs.expandEnv(v.data);
+                return WS.fs.expandEnv(v.data, ctx.session.environment());
               return v.data;
             },
             GetValueNames: () => WS.registry.listValues(full, { user: true }).map(v => v.name),
@@ -303,6 +303,13 @@
     params: { ...PATH_PARAMS, Recurse: { type: 'switch' }, Force: { type: 'switch' }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' }, Stream: { type: 'string[]' } },
     async process(ctx, p) {
       for (const { raw, literal } of pathArgs(p)) {
+        if (/^env:/i.test(raw)) {
+          const name = raw.slice(4).replace(/^\\/, '');
+          if (ctx.session.getVar('env:' + name) == null && !p.Force) {
+            ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand' });
+          } else ctx.session.setEnv(name, null);
+          continue;
+        }
         const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
         if (registryPath && WS.registry) {
           const tail = (registryPath[2] || '').replace(/^\\+|\\+$/g, '');
@@ -1168,7 +1175,7 @@
   const cmdInfo = def => psobj('System.Management.Automation.CommandInfo', { CommandType: 'Cmdlet', Name: def.name, Version: def.version || MODULES[def.module] || '', Source: def.module === CORE ? '' : def.module, ModuleName: def.module, Verb: def.verb, Noun: def.noun }, { str: def.name });
   const aliasObj = (a, target) => psobj('System.Management.Automation.CommandInfo', { CommandType: 'Alias', Name: a, DisplayName: `${a} -> ${target}`, Version: '', Source: '', Definition: target, ReferencedCommand: target, ResolvedCommandName: target }, { str: a });
   cmdlet({ name: 'Get-Command', module: CORE, synopsis: 'Gets all commands.',
-    params: { Name: { type: 'string[]', pos: 0 }, Module: { type: 'string[]' }, Verb: { type: 'string[]' }, Noun: { type: 'string[]' }, CommandType: {} },
+    params: { Name: { type: 'string[]', pos: 0 }, Module: { type: 'string[]' }, Verb: { type: 'string[]' }, Noun: { type: 'string[]' }, CommandType: {}, All: { type: 'switch' } },
     process(ctx, p) {
       const names = p.Name;
       const out = [];
@@ -1183,7 +1190,15 @@
       if (names && !p.Module && !p.Verb && !p.Noun) {
         for (const n of names) {
           for (const [a, t] of Object.entries(PS.aliases)) if (wild(n, a) && (hasWild(n) || a.toLowerCase() === n.toLowerCase())) out.push(aliasObj(a, t));
-          for (const nat of WS.term.nativeNames()) if (wild(n, nat) || wild(n, nat + '.exe')) out.push(psobj('System.Management.Automation.CommandInfo', { CommandType: 'Application', Name: nat + '.exe', Version: '10.0.26100.1', Source: `C:\\Windows\\system32\\${nat}.exe` }, { str: nat + '.exe' }));
+          for (const nat of WS.term.nativeNames()) if (wild(n, nat) || wild(n, nat + '.exe')) out.push(psobj('System.Management.Automation.CommandInfo', { CommandType: 'Application', Name: nat + '.exe', Version: '10.0.26100.1', Source: `C:\\Windows\\system32\\${nat}.exe`, Definition: `C:\\Windows\\system32\\${nat}.exe` }, { str: nat + '.exe' }));
+          // Applications found through this session's PATH (batch/exe files)
+          if (WS.term.searchPath && !hasWild(n)) {
+            const hits = WS.term.searchPath(n, { session: ctx.session, cwd: ctx.session.cwd, kind: 'ps' }, false);
+            for (const hit of hits) {
+              if (out.some(o => o.CommandType === 'Application' && (o.Source || '').toLowerCase() === hit.toLowerCase())) continue;
+              out.push(psobj('System.Management.Automation.CommandInfo', { CommandType: 'Application', Name: hit.replace(/^.*\\/, ''), Version: '', Source: hit, Definition: hit }, { str: hit }));
+            }
+          }
           for (const fn of ctx.session.functions.values()) if (wild(n, fn.name)) out.push(psobj('System.Management.Automation.CommandInfo', { CommandType: 'Function', Name: fn.name, Version: '', Source: '' }, { str: fn.name }));
         }
       }
@@ -1193,7 +1208,10 @@
         }
       }
       out.sort((a, b) => (a.CommandType === b.CommandType ? 0 : a.CommandType === 'Alias' ? -1 : b.CommandType === 'Alias' ? 1 : 0) || a.Name.localeCompare(b.Name));
-      ctx.outMany(out);
+      if (names && !p.All) {
+        const seen = new Set();
+        ctx.outMany(out.filter(o => { const k = o.Name.toLowerCase().replace(/\.exe$/, ''); if (seen.has(k)) return false; seen.add(k); return true; }));
+      } else ctx.outMany(out);
     } });
   cmdlet({ name: 'Get-Alias', module: UTIL, params: { Name: { type: 'string[]', pos: 0 }, Definition: { type: 'string[]' } },
     process(ctx, p) {
