@@ -87,6 +87,8 @@ export interface PersistedServiceConfig {
 export interface ServiceAuditEntry {
   readonly action: string; readonly serviceName: string; readonly ok: boolean;
   readonly code?: number; readonly callerSids?: string[];
+  /** Config target (startup type) for 'config' entries. */
+  readonly detail?: string;
 }
 
 interface InternalServiceRecord {
@@ -175,7 +177,8 @@ export class ServiceManager {
       record.startupType = startupType;
       record.delayedAutoStart = delayed;
       this.persistedOverrides.set(record.plugin.name.toLowerCase(), { startupType, delayedAutoStart: delayed });
-      this.audit('config', record, true, undefined, options.caller);
+      this.audit('config', record, true, undefined, options.caller,
+        delayed ? 'auto-delayed' : startupType);
       this.emitStatus(record);
       this.events.emit('persisted:dirty', { machineId: this.machineId, domain: 'services' });
     }
@@ -225,8 +228,8 @@ export class ServiceManager {
   }
 
   private audit(action: string, record: InternalServiceRecord, ok: boolean,
-    code?: number, caller?: ServiceCaller): void {
-    this.auditLog.push({ action, serviceName: record.plugin.name, ok, code,
+    code?: number, caller?: ServiceCaller, detail?: string): void {
+    this.auditLog.push({ action, serviceName: record.plugin.name, ok, code, detail,
       callerSids: caller ? [...caller.tokenSids] : undefined });
     if (this.auditLog.length > 200) this.auditLog.splice(0, this.auditLog.length - 200);
   }
@@ -319,7 +322,7 @@ export class ServiceManager {
     if (record.startupType === 'disabled') {
       this.audit('start', record, false, 1058, caller);
       throw new ServiceError(1058,
-        `Cannot start service "${record.plugin.name}": the service is disabled or it has no enabled devices associated with it.`);
+        `1058: The service cannot be started, either because it is disabled or because it has no enabled devices associated with it.`);
     }
     if (visiting.has(key)) {
       throw new Error(`Circular service dependency detected involving "${record.plugin.name}".`);

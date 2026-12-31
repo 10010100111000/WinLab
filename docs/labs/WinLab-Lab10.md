@@ -12,7 +12,7 @@
 
 ## 实验环境
 
-SERVER01，Windows Server 2025 Desktop Experience，64 位 Windows PowerShell 5.1 和 CMD。Alice 为普通本地用户，另有 LabAdmin 管理员账户。Alice 的用户配置文件已初始化。实验目录为 `C:\WinLab-Env`，管理员预先授予 Alice 对其 Modify 权限；除此之外不改变系统目录权限。目录中预置两个无害批处理文件，内容见 Task 6。实验使用独立快照，不修改真实业务程序的搜索路径。
+WS01，Windows 11 Pro，64 位 Windows PowerShell 5.1 和 CMD。alice 为普通本地用户，另有 labadmin 管理员账户。alice 的用户配置文件已初始化。实验目录为 `C:\WinLab-Env`，管理员预先授予 Alice 对其 Modify 权限；除此之外不改变系统目录权限。目录中预置两个无害批处理文件，内容见 Task 6。实验使用独立快照，不修改真实业务程序的搜索路径。
 
 正文中的用户名、路径和输出为教学环境示例；PID、系统 PATH、用户目录及实际输出可能不同。除明确说明外，均使用 Alice 的非提升窗口。不要在生产计算机上修改系统 PATH。
 
@@ -35,11 +35,11 @@ echo %TEMP%
 
 ```text
 server01\alice
-SERVER01
-Alice
-C:\Users\Alice
+WS01
+alice
+C:\Users\alice
 C:\Windows
-C:\Users\Alice\AppData\Local\Temp
+C:\Users\alice\AppData\Local\Temp
 ```
 
 `echo` 输出文本；CMD 在执行命令前将 `%变量名%` 展开为当前环境中的值。百分号是 CMD 的变量引用语法，并不是变量名的一部分。
@@ -476,7 +476,7 @@ Remove-Item Env:WINLAB_ROOT -ErrorAction SilentlyContinue
 
 ### 初始状态
 
-- SERVER01、Alice 普通用户、LabAdmin 管理员；真实模拟 SID、令牌及用户配置文件。
+- WS01、alice 普通用户、labadmin 管理员；真实模拟 SID、令牌及用户配置文件。
 - 教学目录 Work、ToolsA、ToolsB、Report Files、AuditA、AuditB；批处理内容与正文一致，Audit 脚本分别输出 AuditA、AuditB。
 - 教学目录 ACL 允许 Alice 修改；系统目录保持正常受保护状态。
 - Alice 的 HKCU 教学键 Env 包含 REG_EXPAND_SZ ReportDirectory；WINLAB_PROFILE、WINLAB_PERSIST、WINLAB_SCOPE 初始不存在。

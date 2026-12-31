@@ -400,7 +400,12 @@
         }
         throw rtError(`Cannot convert value "${scope}" to type "System.EnvironmentVariableTarget".`, { category: 'InvalidArgument', id: 'InvalidCastParseTargetInvocation' });
       },
-      expandenvironmentvariables: function (s) { return WS.fs.expandEnv(toStr(s), this && this.env ? this.env : null); },
+      expandenvironmentvariables: function (s) {
+        const out = WS.fs.expandEnv(toStr(s), this && this.env ? this.env : null);
+        if (WS.sys.recordQuery) WS.sys.recordQuery('expand-env', toStr(s) + '=>' + out,
+          (this && this.identity) || WS.session);
+        return out;
+      },
       getlogicaldrives: () => WS.fs.drives().map(l => l + ':\\') },
     string: { join: (s, arr) => toArray(arr).map(toStr).join(toStr(s)), isnullorempty: s => s == null || toStr(s) === '', isnullorwhitespace: s => s == null || toStr(s).trim() === '', empty: '', format: (f, ...a) => formatOp(toStr(f), a.length === 1 ? a[0] : a), concat: (...a) => a.map(toStr).join('') },
     guid: { newguid: () => psobj('System.Guid', { Guid: U.guid() }, { str: function () { return this.Guid; } }) },
@@ -657,6 +662,17 @@
   }
   function dateFormat(d, f) {
     const p = U.pad;
+    // Standard .NET format strings: o = round-trip ISO 8601, s = sortable,
+    // u = universal sortable, g/G/d/D/t/T common patterns.
+    if (f === 'o' || f === 'O') return d.toISOString().replace('Z', '+00:00');
+    if (f === 's') f = 'yyyy-MM-ddTHH:mm:ss';
+    else if (f === 'u') f = 'yyyy-MM-dd HH:mm:ssZ';
+    else if (f === 'g') f = 'M/d/yyyy h:mm tt';
+    else if (f === 'G') f = 'M/d/yyyy h:mm:ss tt';
+    else if (f === 'd') f = 'M/d/yyyy';
+    else if (f === 'D') f = 'dddd, MMMM d, yyyy';
+    else if (f === 't') f = 'h:mm tt';
+    else if (f === 'T') f = 'h:mm:ss tt';
     return f.replace(/yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|s|tt/g, t => ({
       yyyy: d.getFullYear(), yy: p(d.getFullYear() % 100), MMMM: U.MONTHS[d.getMonth()], MMM: U.MONTHS[d.getMonth()].slice(0, 3), MM: p(d.getMonth() + 1), M: d.getMonth() + 1,
       dddd: U.DAYS[d.getDay()], ddd: U.DAYS[d.getDay()].slice(0, 3), dd: p(d.getDate()), d: d.getDate(), HH: p(d.getHours()), H: d.getHours(),
@@ -1129,7 +1145,7 @@
       if (n.toLowerCase() === 'mkdir' || n.toLowerCase() === 'help' || n.toLowerCase() === 'prompt' || n.toLowerCase() === 'cd..' || n.toLowerCase() === 'cd\\') return { kind: 'builtinFn', name: n.toLowerCase() };
       if (/\.ps1$/i.test(n) || /[\\/]/.test(n)) {
         const path = this.resolvePath(n);
-        if (/\.(bat|cmd)$/i.test(path) && WS.fs.exists(path)) return { kind: 'batch', path };
+        if (/\.(bat|cmd)$/i.test(path) && WS.fs.exists(path)) return { kind: 'batch', path, invoked: n };
         if (/\.ps1$/i.test(path) && WS.fs.exists(path)) return { kind: 'script', path };
         if (/^\./.test(n) || /[\\/]/.test(n)) {
           const base = path.replace(/^.*\\/, '');
@@ -1147,7 +1163,7 @@
       if (WS.term.searchPath) {
         const io = { session: this, cwd: this.cwd, kind: 'ps' };
         const hit = WS.term.searchPath(n, io, false).find(h => /\.(bat|cmd)$/i.test(h));
-        if (hit) return { kind: 'batch', path: hit };
+        if (hit) return { kind: 'batch', path: hit, invoked: n };
       }
       // a script or exe in the current folder needs .\ in PowerShell
       return null;
@@ -1288,7 +1304,7 @@
         if (a.kind === 'param') argv.push('-' + a.name + (a.explicit ? ':' + toStr(a.value) : ''));
         else for (const v of toArray(a.value)) argv.push(toStr(v));
       }
-      if (WS.env) WS.env.record({ action: 'run-batch', name: cmd.path, value: cmd.path, source: 'powershell',
+      if (WS.env) WS.env.record({ action: 'run-batch', name: cmd.path, value: cmd.invoked || cmd.path, source: 'powershell',
         identity: this.identity || WS.session, pid: this.pid || null });
       const child = new WS.term.CmdSession({ console: this.console, cwd: this.cwd,
         identity: this.identity || null, env: this.environment() });

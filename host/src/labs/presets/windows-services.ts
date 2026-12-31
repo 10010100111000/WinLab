@@ -29,7 +29,7 @@ export const WINDOWS_SERVICES_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
   schemaVersion: 1,
   id: 'windows-services',
   title: 'Lab 07：Windows 服务',
-  summary: '服务是 SCM 管理的对象、进程是运行实例：services.msc、Get-Service、sc.exe 与 Win32_Service 读同一状态；启动类型与当前状态分开；服务以配置账户运行；配置在注册表与 SCM 一致；依赖、故障证据与服务对象 DACL。',
+  summary: '服务是 SCM 管理的对象、进程是运行实例：services.msc、Get-Service、sc.exe 与 Win32_Service 读同一状态；启动类型与当前状态分开；服务以配置账户运行；配置在注册表与 SCM 一致；依赖、故障证据与服务对象 DACL。教案中的「练习/思考」为自查、不计分，验收以各 task 的真实落点为准。',
   difficulty: 'beginner',
   estimatedMinutes: 105,
   capabilities: ['local-sam', 'filesystem'],
@@ -67,26 +67,26 @@ export const WINDOWS_SERVICES_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
       docHtml: LAB07_DOC_SECTIONS['Task 2：使用不同工具枚举服务'],
       body: 'sc.exe query type= service state= all 枚举全部（含停止）；PowerShell Get-Service -Name WinLabDemo 看 Status，Get-CimInstance Win32_Service 看 State/StartMode/StartName/PathName/ProcessId（停止时 ProcessId 为 0）。PowerShell 里用 sc.exe 不要用 sc（别名冲突）。停止不等于删除。',
       code: "sc.exe query type= service state= all\nGet-Service -Name WinLabDemo | Format-List Name, DisplayName, Status\nGet-CimInstance -ClassName Win32_Service -Filter \"Name='WinLabDemo'\" | Select-Object Name, DisplayName, State, StartMode, StartName, PathName, ProcessId",
-      check: serviceLab('enumerate', 'WinLabDemo 配置为 LocalService + C:\\WinLab\\Service\\WinLabDemo.exe，WinLabReport 在 SCM 中')
+      check: serviceLab('enumerate', '至少两种工具枚举过服务，WinLabDemo 配置为 LocalService + 程序路径')
     },
     {
       id: 'service-process', title: 'Task 3：服务对象与服务进程', targetMachine: machineId,
       docHtml: LAB07_DOC_SECTIONS['Task 3：服务对象与服务进程'],
       body: '提升 PowerShell（以管理员身份运行）执行 Start-Service -Name WinLabDemo，再 sc.exe queryex WinLabDemo 看 PID；用 Win32_Service 的 ProcessId 关联 Get-Process 与 Win32_Process。tasklist /svc /fi "imagename eq svchost.exe" 看共享宿主：WinLabHostA/B 同一 PID。服务对象是配置与状态，进程是运行实例，停止后对象还在、PID 变 0。',
       code: 'Start-Service -Name WinLabDemo\nsc.exe queryex WinLabDemo\ntasklist /svc /fi "imagename eq svchost.exe"',
-      check: serviceLab('service-process', 'WinLabDemo 运行中，共享宿主 WinLabHostA/B 均运行')
+      check: serviceLab('service-process', 'WinLabDemo 运行中，HostA/B 同一宿主 PID，进程关联已查询')
     },
     {
       id: 'startup-vs-state', title: 'Task 4：启动类型与当前状态不是一回事', targetMachine: machineId,
       docHtml: LAB07_DOC_SECTIONS['Task 4：启动类型与当前状态不是一回事'],
-      body: '提升窗口依次：Stop-Service WinLabDemo；Set-Service -StartupType Automatic（仍停止，改配置不等于启动）；sc.exe qc WinLabDemo 看 START_TYPE；Set-Service -StartupType Disabled 后 Start-Service 应失败（1058）；最后恢复 Manual 并 Start-Service。自动/自动（延迟）/手动/禁用回答何时启动，状态回答现在是否运行。',
+      body: '提升窗口依次：Stop-Service WinLabDemo；Set-Service -StartupType Automatic（仍停止，改配置不等于启动）；sc.exe qc WinLabDemo 看 START_TYPE；Set-Service -StartupType Disabled 后 Start-Service 应失败（1058）；最后恢复 Manual 并 Start-Service。自动/自动（延迟）/手动/禁用回答何时启动，状态回答现在是否运行。注意验收看完整序列并要求终态为手动+运行：停在「自动但停止」阶段点检查会失败，先走完序列再检查。',
       code: 'Stop-Service -Name WinLabDemo\nSet-Service -Name WinLabDemo -StartupType Automatic\nGet-Service WinLabDemo | Select-Object Name, Status, StartType\nsc.exe qc WinLabDemo\nSet-Service -Name WinLabDemo -StartupType Disabled\nStart-Service -Name WinLabDemo -ErrorAction Stop\nSet-Service -Name WinLabDemo -StartupType Manual\nStart-Service -Name WinLabDemo',
       check: serviceLab('startup-vs-state', '恢复手动+运行，禁用启动被 SCM 拒绝（1058 审计），配置经 SCM 修改')
     },
     {
       id: 'service-identity', title: 'Task 5：服务使用谁的身份运行？', targetMachine: machineId,
       docHtml: LAB07_DOC_SECTIONS['Task 5：服务使用谁的身份运行？'],
-      body: '服务属性“登录”页看 WinLabDemo 的登录身份。管理员 PowerShell 用 Win32_Service 取 ProcessId，再 Invoke-CimMethod Win32_Process GetOwner，应为 NT AUTHORITY\\LOCAL SERVICE；whoami 是 labadmin。管理员启动服务不等于服务继承管理员身份，SCM 按配置账户建运行上下文（登录类型 5、Session 0）。',
+      body: '服务属性“登录”页看 WinLabDemo 的登录身份。若 WinLabDemo 未运行，先在提升窗口 Start-Service WinLabDemo。管理员 PowerShell 用 Win32_Service 取 ProcessId，再 Invoke-CimMethod Win32_Process GetOwner，应为 NT AUTHORITY\\LOCAL SERVICE；whoami 是 labadmin。管理员启动服务不等于服务继承管理员身份，SCM 按配置账户建运行上下文（登录类型 5、Session 0）。',
       code: "$s = Get-CimInstance Win32_Service -Filter \"Name='WinLabDemo'\"\n$p = Get-CimInstance Win32_Process -Filter \"ProcessId=$($s.ProcessId)\"\nInvoke-CimMethod -InputObject $p -MethodName GetOwner\nwhoami /user",
       check: serviceLab('service-identity', 'WinLabDemo 以 Local Service 运行，WinLabReport 以 Network Service 运行')
     },
@@ -100,22 +100,22 @@ export const WINDOWS_SERVICES_LAB: LabPackageSpec = LabPackageSpecSchema.parse({
     {
       id: 'dependencies-failure', title: 'Task 7：依赖关系与服务故障', targetMachine: machineId,
       docHtml: LAB07_DOC_SECTIONS['Task 7：依赖关系与服务故障'],
-      body: 'Get-Service -Name EventLog -DependentServices 应含 WinLabReport；Get-Service -Name WinLabReport -RequiredServices 应含 EventLog，两者方向相反。回想 Task 4 禁用启动失败：证据是命令错误与 SCM 审计，不要编造事件。排查顺序：启动类型、依赖、路径、账户、错误信息，再看日志。确认 WinLabDemo 已恢复手动+运行。',
-      code: 'Get-Service -Name EventLog -DependentServices\nGet-Service -Name WinLabReport -RequiredServices',
+      body: 'Get-Service -Name EventLog -DependentServices 应含 WinLabReport；Get-Service -Name WinLabReport -RequiredServices 应含 EventLog，两者方向相反。故障证据在本 task 内产生（不依赖 Task 4 是否做过）：提升窗口把 WinLabDemo 设为 Disabled 后尝试启动应失败（1058），证据是命令错误与 SCM 审计，不要编造事件；随后恢复 Manual 并启动。排查顺序：启动类型、依赖、路径、账户、错误信息，再看日志。',
+      code: 'Get-Service -Name EventLog -DependentServices\nGet-Service -Name WinLabReport -RequiredServices\nSet-Service -Name WinLabDemo -StartupType Disabled\nStart-Service -Name WinLabDemo -ErrorAction Stop\nSet-Service -Name WinLabDemo -StartupType Manual\nStart-Service -Name WinLabDemo',
       check: serviceLab('dependencies-failure', 'WinLabReport 依赖 EventLog，禁用失败有审计证据，WinLabDemo 已恢复')
     },
     {
       id: 'service-dacl', title: 'Task 8：服务对象权限与文件权限', targetMachine: machineId,
       docHtml: LAB07_DOC_SECTIONS['Task 8：服务对象权限与文件权限'],
       body: '以 alice 身份（runas /user:WS01\\alice cmd 或注销切换）执行 sc.exe query WinLabDemo（可查）、sc.exe sdshow WinLabDemo（服务对象 SDDL）、icacls C:\\WinLab\\Service\\WinLabDemo.exe（文件 DACL，Users 只有 RX）。再 sc.exe stop WinLabDemo 应访问被拒绝、服务继续运行。回 labadmin 提升窗口 sc.exe stop 后再 sc.exe start 恢复运行。服务对象权限与文件权限是两套。',
-      code: 'sc.exe query WinLabDemo\nsc.exe sdshow WinLabDemo\nicacls C:\\WinLab\\Service\\WinLabDemo.exe\nsc.exe stop WinLabDemo',
+      code: '# alice 窗口（runas /user:WS01\\alice cmd）:\nsc.exe query WinLabDemo\nsc.exe sdshow WinLabDemo\nicacls C:\\WinLab\\Service\\WinLabDemo.exe\nsc.exe stop WinLabDemo\n# labadmin 提升窗口:\nsc.exe stop WinLabDemo\nsc.exe start WinLabDemo',
       check: serviceLab('service-dacl', '普通用户停止被拒绝（审计 5），管理员恢复运行，程序文件 Users 仅 RX')
     },
     {
       id: 'review-investigation', title: 'Task 9：独立服务调查', targetMachine: machineId,
       docHtml: LAB07_DOC_SECTIONS['Task 9：独立服务调查'],
-      body: '独立调查 WinLabReport：名称/显示名称、状态、启动类型、配置账户、程序路径、PID 与进程身份、服务对象与程序文件权限，结论对应实际状态。不得修改系统服务或替换程序。停止时不虚构 PID，文件可读不推导可写。',
-      code: "Get-CimInstance -ClassName Win32_Service -Filter \"Name='WinLabReport'\" | Select-Object Name, DisplayName, State, StartMode, StartName, PathName, ProcessId\nsc.exe sdshow WinLabReport\nicacls C:\\WinLab\\Service\\WinLabReport.exe",
+      body: '独立调查 WinLabReport：名称/显示名称、状态、启动类型、配置账户、程序路径、PID 与进程身份、服务对象与程序文件权限，结论对应实际状态，并把状态/启动类型/账户/程序路径写入提交文件 C:\\Users\\labadmin\\lab07-answers.txt 的 T9 行（验收与真实 SCM 状态核对）。不得修改系统服务或替换程序。停止时不虚构 PID，文件可读不推导可写。',
+      code: "Get-CimInstance -ClassName Win32_Service -Filter \"Name='WinLabReport'\" | Select-Object Name, DisplayName, State, StartMode, StartName, PathName, ProcessId\nsc.exe sdshow WinLabReport\nicacls C:\\WinLab\\Service\\WinLabReport.exe\necho T9 <状态> <启动类型> <配置账户> <程序路径> >> C:\\Users\\labadmin\\lab07-answers.txt",
       check: serviceLab('review-investigation', 'WinLabReport 手动/运行/Network Service/独立进程，WinLabDemo 与共享宿主完好')
     }
   ]

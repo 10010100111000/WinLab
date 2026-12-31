@@ -38,11 +38,16 @@ const base = {
   }
 };
 
-async function checkMode(mode: string, snapshot: Record<string, unknown>) {
+const query = (action: string, detail: string) => ({
+  action, detail, ok: true, principalName: 'alice', principalSid: ALICE, elevated: false
+});
+async function checkMode(mode: string, snapshot: Record<string, unknown>,
+  queries: unknown[] = []) {
   const lab = buildLabRecordFromSpec(WINDOWS_ENVIRONMENT_LAB);
   const world = new LabWorld({ id: 'environment-lab-check' });
   const machine = world.createMachine({ id: 'ws-01', kind: 'windows-workstation', osProfileId: 'windows-11-workstation', computerName: 'WS01' });
   machine.setVolatile('lab.environment', snapshot);
+  machine.setVolatile('lab.query', { audit: queries });
   const t = WINDOWS_ENVIRONMENT_LAB.tasks.find(x =>
     x.check.type === 'custom' && (x.check.parameters as { mode?: string }).mode === mode);
   if (!t) throw new Error('no task for mode ' + mode);
@@ -53,16 +58,24 @@ describe('Lab 10 environment checks', () => {
   it('observe needs the TrainingName process-only change', async () => {
     expect((await checkMode('observe', base)).passed).toBe(false);
     const snap = { ...base, audit: [audit('set-process', 'USERNAME', 'TrainingName')] };
-    expect((await checkMode('observe', snap)).passed).toBe(true);
+    expect((await checkMode('observe', snap)).passed).toBe(false);
+    expect((await checkMode('observe', snap, [query('whoami', '')])).passed).toBe(true);
   });
 
-  it('inherit needs child creation snapshots Parent then Second', async () => {
-    const snap = { ...base, audit: [
-      audit('child-process', 'cmd.exe', JSON.stringify({ WINLAB_SCOPE: 'Parent' })),
-      audit('set-process', 'WINLAB_SCOPE', 'Child', { pid: 200 }),
-      audit('child-process', 'cmd.exe', JSON.stringify({ WINLAB_SCOPE: 'Second' }))
-    ] };
-    expect((await checkMode('inherit', snap)).passed).toBe(true);
+  it('inherit verifies parent/child pids, not just values appearing', async () => {
+    const seq = (childPid: number) => ({ ...base, audit: [
+      audit('set-process', 'WINLAB_SCOPE', 'Parent', { pid: 100 }),
+      audit('child-process', 'cmd.exe', JSON.stringify({ WINLAB_SCOPE: 'Parent' }),
+        { pid: 200, parentPid: 100 }),
+      audit('set-process', 'WINLAB_SCOPE', 'Child', { pid: childPid }),
+      audit('set-process', 'WINLAB_SCOPE', 'Second', { pid: 100 }),
+      audit('child-process', 'cmd.exe', JSON.stringify({ WINLAB_SCOPE: 'Second' }),
+        { pid: 300, parentPid: 100 })
+    ] });
+    expect((await checkMode('inherit', seq(200))).passed).toBe(true);
+    // Bypass: Child set in the parent process itself must fail.
+    expect((await checkMode('inherit', seq(100))).passed).toBe(false);
+    expect((await checkMode('inherit', base)).passed).toBe(false);
   });
 
   it('persistent and review cleanup are registry-state checks', async () => {
@@ -70,25 +83,70 @@ describe('Lab 10 environment checks', () => {
       aliceUser: { ...base.aliceUser,
         WINLAB_PROFILE: { type: 'REG_SZ', data: 'AliceProfile' },
         WINLAB_PERSIST: { type: 'REG_SZ', data: 'SavedValue' } },
-      audit: [audit('set-persistent', 'WINLAB_PROFILE', 'AliceProfile', { scope: 'User', source: 'gui' })] };
+      audit: [
+        audit('set-persistent', 'WINLAB_PROFILE', 'AliceProfile', { scope: 'User', source: 'gui' }),
+        audit('set-persistent', 'WINLAB_PERSIST', 'SavedValue', { scope: 'User', source: 'setx' })
+      ] };
     expect((await checkMode('persistent', persisted)).passed).toBe(true);
+    const wrongSource = { ...persisted, audit: [
+      audit('set-persistent', 'WINLAB_PROFILE', 'AliceProfile', { scope: 'User', source: 'setx' }),
+      audit('set-persistent', 'WINLAB_PERSIST', 'SavedValue', { scope: 'User', source: 'setx' })
+    ] };
+    expect((await checkMode('persistent', wrongSource)).passed).toBe(false);
+    // After Task 9 cleanup removes both, Task 4 still passes on audit.
+    expect((await checkMode('persistent',
+      { ...persisted, aliceUser: { ...base.aliceUser } })).passed).toBe(true);
     expect((await checkMode('review', persisted)).passed).toBe(false);
     const reviewed = { ...base, audit: [
       audit('where', 'winlab-check.cmd', 'C:\\WinLab-Env\\AuditA\\winlab-check.cmd;C:\\WinLab-Env\\AuditB\\winlab-check.cmd'),
       audit('where', 'winlab-check.cmd', 'C:\\WinLab-Env\\AuditB\\winlab-check.cmd;C:\\WinLab-Env\\AuditA\\winlab-check.cmd'),
-      audit('run-batch', 'C:\\WinLab-Env\\AuditA\\winlab-check.cmd', 'x'),
-      audit('run-batch', 'C:\\WinLab-Env\\AuditB\\winlab-check.cmd', 'x')
+      audit('run-batch', 'C:\\WinLab-Env\\AuditA\\winlab-check.cmd', 'winlab-check.cmd'),
+      audit('run-batch', 'C:\\WinLab-Env\\AuditB\\winlab-check.cmd', 'winlab-check.cmd'),
+      audit('run-batch', 'C:\\WinLab-Env\\AuditA\\winlab-check.cmd', 'C:\\WinLab-Env\\AuditA\\winlab-check.cmd'),
+      audit('run-batch', 'C:\\WinLab-Env\\AuditB\\winlab-check.cmd', 'C:\\WinLab-Env\\AuditB\\winlab-check.cmd'),
+      audit('child-process', 'cmd.exe', JSON.stringify({ WINLAB_AUDIT_TAG: 'Audit-2026' }),
+        { pid: 200, parentPid: 100 })
     ] };
-    expect((await checkMode('review', reviewed)).passed).toBe(true);
+    const reviewQueries = [
+      query('whoami', '/user'),
+      query('reg-query', 'HKCU\\Environment|WINLAB_AUDIT_TAG|/reg:64'),
+      query('icacls', 'C:\\WinLab-Env\\AuditA'),
+      query('icacls', 'C:\\WinLab-Env\\AuditB')
+    ];
+    expect((await checkMode('review', reviewed, reviewQueries)).passed).toBe(true);
+    // Absolute-path runs alone (no bare-name order evidence) fail.
+    const absoluteOnly = { ...reviewed, audit: reviewed.audit.filter(a =>
+      (a as { action?: string }).action !== 'run-batch'
+      || ((a as { value?: string }).value || '').includes('\\')) };
+    expect((await checkMode('review', absoluteOnly, reviewQueries)).passed).toBe(false);
   });
 
   it('search-order needs both where orders and both runs', async () => {
     const snap = { ...base, audit: [
       audit('where', 'winlab-report.cmd', 'C:\\WinLab-Env\\ToolsA\\winlab-report.cmd;C:\\WinLab-Env\\ToolsB\\winlab-report.cmd'),
       audit('where', 'winlab-report.cmd', 'C:\\WinLab-Env\\ToolsB\\winlab-report.cmd;C:\\WinLab-Env\\ToolsA\\winlab-report.cmd'),
-      audit('run-batch', 'C:\\WinLab-Env\\ToolsA\\winlab-report.cmd', 'x'),
-      audit('run-batch', 'C:\\WinLab-Env\\ToolsB\\winlab-report.cmd', 'x')
+      audit('run-batch', 'C:\\WinLab-Env\\ToolsA\\winlab-report.cmd', 'winlab-report.cmd'),
+      audit('run-batch', 'C:\\WinLab-Env\\ToolsB\\winlab-report.cmd', 'winlab-report.cmd'),
+      audit('run-batch', 'C:\\WinLab-Env\\ToolsA\\winlab-report.cmd', 'C:\\WinLab-Env\\ToolsA\\winlab-report.cmd')
     ] };
     expect((await checkMode('search-order', snap)).passed).toBe(true);
+    expect((await checkMode('search-order', base)).passed).toBe(false);
+  });
+
+  it('expand and audit-acl need real query evidence, not preset state', async () => {
+    expect((await checkMode('expand', base)).passed).toBe(false);
+    expect((await checkMode('audit-acl', base)).passed).toBe(false);
+    const snap = { ...base, audit: [audit('set-process', 'WINLAB_ROOT', 'C:\\WinLab-Env')] };
+    const queries = [
+      query('expand-env', '%WINLAB_ROOT%\\ToolsA=>C:\\WinLab-Env\\ToolsA'),
+      query('join-path', 'C:\\WinLab-Env\\Report Files'),
+      query('test-path', 'C:\\WinLab-Env\\Report Files'),
+      query('reg-query', 'HKCU\\Software\\WinLab\\Env|ReportDirectory|/reg:64'),
+      query('icacls', 'C:\\WinLab-Env\\ToolsA'),
+      query('icacls', 'C:\\Windows\\System32'),
+      query('sc-qc', 'Winmgmt')
+    ];
+    expect((await checkMode('expand', snap, queries)).passed).toBe(true);
+    expect((await checkMode('audit-acl', snap, queries)).passed).toBe(true);
   });
 });

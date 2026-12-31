@@ -39,10 +39,15 @@ describe('lab preset registry', () => {
     expect(lab.metadata.id).toBe('windows-users-groups');
     expect(Object.keys(lab.blueprint.machines)).toEqual(['ws-01']);
     expect(lab.runtimeState.domains).toEqual({});
-    for (const task of DEFAULT_LAB_PRESET.tasks) {
-      expect(task.docHtml, task.id).toBeTruthy();
-      expect(task.docHtml).toContain('<');
-      expect(task.docHtml).not.toContain('教学实施附录');
+  });
+
+  it('every preset task carries its lesson HTML (docHtml key matches the generated section)', () => {
+    for (const spec of LAB_PRESETS) {
+      for (const task of spec.tasks) {
+        expect(task.docHtml, `${spec.id}/${task.id}`).toBeTruthy();
+        expect(task.docHtml, `${spec.id}/${task.id}`).toContain('<');
+        expect(task.docHtml, `${spec.id}/${task.id}`).not.toContain('教学实施附录');
+      }
     }
   });
 });

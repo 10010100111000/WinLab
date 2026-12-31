@@ -67,6 +67,8 @@
         if (!parsed || !R().keyExists(parsed.full,U)) { error(ctx, "Cannot find path '" + raw + "' because it does not exist.", raw, 'PathNotFound'); continue; }
         let values; try { values = R().listValues(parsed.full, U); } catch (e) { denied(ctx, e, raw); continue; } values = values.filter(v => !p.Name || p.Name.some(n => lc(n) === lc(v.name)));
         if (p.Name && !values.length) { error(ctx, 'Property ' + p.Name.join(', ') + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); continue; }
+        if (WS.sys.recordQuery) WS.sys.recordQuery('get-itemproperty',
+          parsed.full + (p.Name ? '|' + p.Name.join(',') : ''), ctx.session.identity || WS.session);
         if (p.ExpandProperty) values.forEach(v => ctx.out(present(v)));
         else { const out = {}; values.forEach(v => { out[v.name || '(default)'] = present(v); });
           if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('registry-packages', parsed.full, true,
@@ -78,7 +80,9 @@
     params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string', pos: 1, mandatory: true } },
     process(ctx, p) {
       for (const raw of p.Path) { const x = parse(raw, ctx.session); let v = null; try { v = x && R().getValue(x.full, p.Name, U); } catch (e) { denied(ctx, e, raw); continue; }
-        if (!v) error(ctx, 'Property ' + p.Name + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound'); else ctx.out(present(v)); }
+        if (!v) error(ctx, 'Property ' + p.Name + ' does not exist at path ' + raw + '.', raw, 'PropertyNotFound');
+        else { if (WS.sys.recordQuery) WS.sys.recordQuery('get-itemproperty',
+          x.full + '|' + p.Name, ctx.session.identity || WS.session); ctx.out(present(v)); } }
     } });
   cmdlet({ name: 'Set-ItemProperty', module: 'Microsoft.PowerShell.Management', shouldProcess: true,
     params: { Path: { type: 'string[]', pos: 0, mandatory: true }, Name: { type: 'string', mandatory: true }, Value: { type: 'object[]', mandatory: true }, Type: {}, PassThru: { type: 'switch' } },

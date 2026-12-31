@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import type { CustomCheckHandler } from '../plugins/PluginRegistry';
+import {
+  answerLine, containsAll, fsFileText, fsState
+} from './labAudit';
 
 export const SYSTEM_INFO_LAB_CHECK = 'machine.systemInfoLab';
 
@@ -70,11 +73,41 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
     const k = Object.keys(cv).find(x => x.toLowerCase() === name.toLowerCase());
     return k ? cv[k] : undefined;
   };
+  // CSVs are read from the real fs tree (any preset user's profile,
+  // bob included); the snapshot copy is only a fallback.
+  const csvText = (file: string, fallback?: string | null) => {
+    const fs = fsState(world, machineId);
+    for (const user of ['labadmin', 'alice', 'bob']) {
+      const text = fsFileText(fs, `C:\\Users\\${user}\\${file}`);
+      if (text) return text;
+    }
+    return fallback || '';
+  };
+  const parseCsv = (text: string): Record<string, string> => {
+    const lines = text.split(/\r?\n/).filter(l => l.trim());
+    if (lines.length < 2) return {};
+    const split = (line: string) => {
+      const out: string[] = []; let cur = ''; let quoted = false;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (quoted && c === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+        else if (c === '"') quoted = !quoted;
+        else if (c === ',' && !quoted) { out.push(cur); cur = ''; }
+        else cur += c;
+      }
+      out.push(cur); return out;
+    };
+    const head = split(lines[0]).map(h => h.trim());
+    const row = split(lines[1]);
+    return Object.fromEntries(head.map((h, i) => [h, (row[i] || '').trim()]));
+  };
 
   switch (mode) {
     case 'identity': {
-      item('hostname + whoami identify WS01 and the logon account',
-        ran('hostname', 'WS01').length >= 1 && ran('whoami').length >= 1);
+      item('hostname + whoami /user identify WS01, account and SID',
+        ran('hostname', 'WS01').length >= 1
+        && ran('whoami', '/user').length >= 1,
+        'hostname; whoami; whoami /user');
       item('CIM Win32_ComputerSystem queried for domain membership',
         ran('get-ciminstance', 'Win32_ComputerSystem').length >= 1);
       item('Workgroup machine: PartOfDomain False although Domain shows WORKGROUP',
@@ -93,6 +126,10 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
         && cvVal('UBR')?.type === 'REG_DWORD'
         && Number(cvVal('UBR')?.data) === info.ubr
         && cvVal('InstallationType')?.data === info.installationType);
+      item('CurrentVersion registry key actually queried',
+        ran('get-itemproperty', 'CurrentVersion').length >= 1
+        || ran('reg-query', 'CurrentVersion').length >= 1,
+        "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'");
       item('Full build is CurrentBuild.UBR; ProductType 1 = workstation',
         info.fullBuild === `${info.buildNumber}.${info.ubr}`
         && info.version === `10.0.${info.buildNumber}`
@@ -108,15 +145,16 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
       return done();
     }
     case 'hardware': {
-      item('Hardware queried via CIM (ComputerSystem/Processor/BIOS) or msinfo32',
-        (ran('get-ciminstance', 'Win32_Processor').length >= 1
-          && ran('get-ciminstance', 'Win32_BIOS').length >= 1)
-        || ran('msinfo32').length >= 1);
-      item('CPU/memory/BIOS come from the machine model (4 logical, ~4 GiB)',
-        info.logicalProcessors === 4 && info.cores >= 1
-        && info.totalPhysicalMemory > 3.5 * 1073741824
-        && info.totalPhysicalMemory < 4.5 * 1073741824
-        && !!info.processorName && !!info.biosVersion);
+      item('Hardware queried via CIM (ComputerSystem + Processor + BIOS)',
+        ran('get-ciminstance', 'Win32_ComputerSystem').length >= 1
+        && ran('get-ciminstance', 'Win32_Processor').length >= 1
+        && ran('get-ciminstance', 'Win32_BIOS').length >= 1,
+        'msinfo32 alone is not enough: run the three CIM queries.');
+      item('CPU/memory/BIOS/hypervisor facts are self-consistent machine state',
+        info.logicalProcessors >= info.cores && info.cores >= 1
+        && info.totalPhysicalMemory > 0
+        && !!info.processorName && !!info.biosVersion
+        && typeof info.hypervisorPresent === 'boolean');
       return done();
     }
     case 'boot-time': {
@@ -124,6 +162,8 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
         ran('get-timezone', info.timeZoneId).length >= 1);
       item('Kernel-General event 12 (OS start) searched in System log',
         ran('get-winevent', 'Kernel-General').some(a => (a.detail || '').includes('12')));
+      item('LastBootUpTime queried from Win32_OperatingSystem',
+        ran('get-ciminstance', 'Win32_OperatingSystem').length >= 1);
       item('Last boot is a real past timestamp; install date present',
         !!info.lastBoot && Date.parse(info.lastBoot) <= Date.now()
         && !!info.installDate);
@@ -144,6 +184,9 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
     case 'cim': {
       item('Get-CimClass inspected Win32_LogicalDisk definition',
         ran('get-cimclass', 'Win32_LogicalDisk').length >= 1);
+      item('Object members inspected with Get-Member',
+        ran('get-member').length >= 1,
+        'Get-CimInstance -ClassName Win32_OperatingSystem | Get-Member');
       item('Fixed disks filtered server-side (DriveType = 3)',
         ran('get-ciminstance', 'Win32_LogicalDisk').some(a =>
           (a.detail || '').includes('DriveType')));
@@ -153,28 +196,79 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
       return done();
     }
     case 'report': {
-      const csv = snap.reportCsv || '';
+      const csv = csvText('winlab-system.csv', snap.reportCsv);
+      const row = parseCsv(csv);
       item('winlab-system.csv exported to the user profile',
         ran('export-csv', 'winlab-system.csv').length >= 1 && csv.length > 0);
-      item('Record carries computer, product, full build, domain state from real state',
-        csv.includes('WS01') && csv.includes(info.caption.replace(/^Microsoft /, ''))
-        && csv.includes(info.fullBuild)
-        && /False/.test(csv));
+      item('CSV fields match live state (computer/account/product/build/arch/domain/boot/source)',
+        row.Computer === info.computerName
+        && /(labadmin|alice|bob)/i.test(row.Account || '')
+        && (row.Product || '').includes(info.caption.replace(/^Microsoft /, ''))
+        && row.Build === info.fullBuild
+        && row.OS64Bit === 'True'
+        && /^(True|False)$/.test(row.Process64Bit || '')
+        && row.DomainJoined === String(info.partOfDomain).replace(/^./, c => c.toUpperCase())
+        && !!row.CollectedAt && !Number.isNaN(Date.parse(row.CollectedAt))
+        && !!row.LastBoot
+        && /cim|registry/i.test(row.Source || ''),
+        'Export the structured object from the lesson code, including Source.');
       return done();
     }
     case 'review': {
-      const csv = snap.reviewCsv || '';
+      const csv = csvText('winlab-review.csv', snap.reviewCsv);
+      const row = parseCsv(csv);
       item('Independent review exported to winlab-review.csv',
         ran('export-csv', 'winlab-review.csv').length >= 1 && csv.length > 0);
-      item('Review record matches machine state (host, build, time zone)',
-        csv.includes('WS01') && csv.includes(info.fullBuild)
-        && csv.includes(info.timeZoneId));
-      item('Cross-validation used at least two data sources',
-        ran('systeminfo').length >= 1
-        && ran('get-ciminstance').length >= 3
-        && ran('get-hotfix').length >= 1);
-      item('Advisory verdict is consistent: client product, not affected server build',
-        info.installationType === 'Client' && info.productType === 1);
+      const diskFreeGB = Number(row.DiskFreeGB);
+      const expectedFreeGB = snap.disk ? snap.disk.free / 1073741824 : NaN;
+      item('Review CSV fields match live state (host/account/product/build/domain/tz/boot/disk/updates)',
+        row.Computer === info.computerName
+        && /(labadmin|alice|bob)/i.test(row.Account || '')
+        && (row.Product || '').includes(info.caption.replace(/^Microsoft /, ''))
+        && row.Build === info.fullBuild
+        && row.DomainJoined === String(info.partOfDomain).replace(/^./, c => c.toUpperCase())
+        && row.TimeZone === info.timeZoneId
+        && !!row.LastBoot
+        && Number.isFinite(diskFreeGB) && diskFreeGB > 0
+        && (!Number.isFinite(expectedFreeGB)
+          || Math.abs(diskFreeGB - expectedFreeGB) <= Math.max(1, expectedFreeGB * 0.2))
+        && Number(row.HotFixCount) === (snap.hotfixes ?? []).length,
+        'Export the review object from the lesson code; values must match this machine.');
+      // Fresh cross-validation: at least two source kinds queried in
+      // the window since the previous report export, before a review
+      // export. Earlier tasks' queries alone do not satisfy this.
+      const sourceKind = (a: AuditEntry) =>
+        a.action === 'systeminfo' || a.action === 'winver' || a.action === 'get-computerinfo'
+          ? 'tool'
+          : a.action === 'get-ciminstance' ? 'cim'
+          : a.action === 'get-hotfix' ? 'hotfix'
+          : a.action === 'get-itemproperty' || a.action === 'reg-query' ? 'registry'
+          : null;
+      const fresh = audit.some((entry, reviewAt) => {
+        if (entry.action !== 'export-csv'
+          || !(entry.detail || '').toLowerCase().includes('winlab-review.csv')) return false;
+        let windowStart = -1;
+        for (let i = reviewAt - 1; i >= 0; i--) {
+          if (audit[i].action === 'export-csv'
+            && (audit[i].detail || '').toLowerCase().includes('winlab-system.csv')) {
+            windowStart = i; break;
+          }
+        }
+        const kinds = new Set(audit.slice(windowStart + 1, reviewAt)
+          .map(sourceKind).filter(Boolean));
+        return kinds.size >= 2;
+      });
+      item('Cross-validation re-queried at least two sources for this review',
+        fresh,
+        'Re-run e.g. systeminfo + CIM (or Get-HotFix) before exporting the review.');
+      const answers = fsFileText(fsState(world, machineId),
+        'C:\\Users\\labadmin\\lab12-answers.txt');
+      const verdict = answerLine(answers, 'T9') || '';
+      item('Advisory verdict recorded and correct (client product: not affected)',
+        info.installationType === 'Client' && info.productType === 1
+        && (/不适用/.test(verdict) || /not affected/i.test(verdict))
+        && containsAll(verdict, [info.fullBuild]),
+        'Write a T9 line to C:\\Users\\labadmin\\lab12-answers.txt: verdict + product + full build.');
       return done();
     }
   }

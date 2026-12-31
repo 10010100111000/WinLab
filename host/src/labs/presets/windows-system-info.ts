@@ -22,7 +22,7 @@ export const WINDOWS_SYSTEM_INFO_LAB: LabPackageSpec = LabPackageSpecSchema.pars
   schemaVersion: 1,
   id: 'windows-system-info',
   title: 'Lab 12：Windows 系统信息',
-  summary: '接手陌生机器先确认：哪台机器、什么账户、什么产品与 Build、域成员状态、硬件与更新。GUI、systeminfo、Get-ComputerInfo、CIM、注册表是同一状态的不同投影，交叉验证而不是背命令。',
+  summary: '接手陌生机器先确认：哪台机器、什么账户、什么产品与 Build、域成员状态、硬件与更新。GUI、systeminfo、Get-ComputerInfo、CIM、注册表是同一状态的不同投影，交叉验证而不是背命令。教案中的「练习/思考」为自查、不计分，验收以各 task 的真实落点为准。',
   difficulty: 'beginner',
   estimatedMinutes: 105,
   capabilities: ['local-sam', 'filesystem'],
@@ -100,14 +100,14 @@ export const WINDOWS_SYSTEM_INFO_LAB: LabPackageSpec = LabPackageSpecSchema.pars
       id: 'report', title: 'Task 8：把信息整理为可复核的调查记录', targetMachine: machineId,
       docHtml: LAB12_DOC_SECTIONS['Task 8：把信息整理为可复核的调查记录'],
       body: '把采集时间、主机、账户、产品、完整 Build、架构、域状态、启动时间整理为结构化对象，导出到用户目录 winlab-system.csv。不要把 Format-List 输出交给 Export-Csv。注明每项数据来源。',
-      code: "$os = Get-CimInstance Win32_OperatingSystem\n$cs = Get-CimInstance Win32_ComputerSystem\n$cv = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'\n$report = [pscustomobject]@{ CollectedAt = (Get-Date).ToString('o'); Computer = $cs.Name; Account = (whoami); Product = $os.Caption; Build = \"$($cv.CurrentBuild).$($cv.UBR)\"; OS64Bit = [Environment]::Is64BitOperatingSystem; Process64Bit = [Environment]::Is64BitProcess; DomainJoined = $cs.PartOfDomain; LastBoot = $os.LastBootUpTime }\n$report | Format-List\n$report | Export-Csv -Path \"$env:USERPROFILE\\winlab-system.csv\" -NoTypeInformation -Encoding UTF8\nGet-Content \"$env:USERPROFILE\\winlab-system.csv\"",
+      code: "$os = Get-CimInstance Win32_OperatingSystem\n$cs = Get-CimInstance Win32_ComputerSystem\n$cv = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'\n$report = [pscustomobject]@{ CollectedAt = (Get-Date).ToString('o'); Computer = $cs.Name; Account = (whoami); Product = $os.Caption; Build = \"$($cv.CurrentBuild).$($cv.UBR)\"; OS64Bit = [Environment]::Is64BitOperatingSystem; Process64Bit = [Environment]::Is64BitProcess; DomainJoined = $cs.PartOfDomain; LastBoot = $os.LastBootUpTime; Source = 'CIM+Registry' }\n$report | Format-List\n$report | Export-Csv -Path \"$env:USERPROFILE\\winlab-system.csv\" -NoTypeInformation -Encoding UTF8\nGet-Content \"$env:USERPROFILE\\winlab-system.csv\"",
       check: infoLab('report', '结构化调查记录导出且与真实状态一致')
     },
     {
       id: 'review', title: 'Task 9：独立调查与交叉验证', targetMachine: machineId,
       docHtml: LAB12_DOC_SECTIONS['Task 9：独立调查与交叉验证'],
-      body: '合上前面记录独立重查：至少两种数据源交叉验证，导出 winlab-review.csv（主机/账户/产品/完整 Build/域状态/时区/启动时间/磁盘剩余/更新数量）。教学公告：假想缺陷只影响 Windows Server 且 Build<26100.2000，先核实本机产品与 Build 再下结论。',
-      code: "hostname\nwhoami /user\nsysteminfo\nGet-ComputerInfo -Property CsName, WindowsProductName, OsBuildNumber, CsPartOfDomain, TimeZone, OsLastBootUpTime\nGet-HotFix | Select-Object HotFixID, Description\n$disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType = 3' | Select-Object -First 1\n$review = [pscustomobject]@{ Computer = (hostname); Account = (whoami); Product = (Get-CimInstance Win32_OperatingSystem).Caption; Build = \"$((Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').CurrentBuild).$((Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').UBR)\"; DomainJoined = (Get-CimInstance Win32_ComputerSystem).PartOfDomain; TimeZone = (Get-TimeZone).Id; LastBoot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime; DiskFreeGB = [math]::Round($disk.FreeSpace / 1GB, 2); HotFixCount = @(Get-HotFix).Count }\n$review | Export-Csv -Path \"$env:USERPROFILE\\winlab-review.csv\" -NoTypeInformation -Encoding UTF8\nGet-Content \"$env:USERPROFILE\\winlab-review.csv\"",
+      body: '合上前面记录独立重查：至少两种数据源交叉验证，导出 winlab-review.csv（主机/账户/产品/完整 Build/域状态/时区/启动时间/磁盘剩余/更新数量）。教学公告：假想缺陷只影响 Windows Server 且 Build<26100.2000，先核实本机产品与 Build 再下结论，并把结论（适用/不适用+产品+完整 Build）写入 C:\\Users\\labadmin\\lab12-answers.txt 的 T9 行。',
+      code: "hostname\nwhoami /user\nsysteminfo\nGet-ComputerInfo -Property CsName, WindowsProductName, OsBuildNumber, CsPartOfDomain, TimeZone, OsLastBootUpTime\nGet-HotFix | Select-Object HotFixID, Description\n$disk = Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType = 3' | Select-Object -First 1\n$review = [pscustomobject]@{ Computer = (hostname); Account = (whoami); Product = (Get-CimInstance Win32_OperatingSystem).Caption; Build = \"$((Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').CurrentBuild).$((Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion').UBR)\"; DomainJoined = (Get-CimInstance Win32_ComputerSystem).PartOfDomain; TimeZone = (Get-TimeZone).Id; LastBoot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime; DiskFreeGB = [math]::Round($disk.FreeSpace / 1GB, 2); HotFixCount = @(Get-HotFix).Count }\n$review | Export-Csv -Path \"$env:USERPROFILE\\winlab-review.csv\" -NoTypeInformation -Encoding UTF8\nGet-Content \"$env:USERPROFILE\\winlab-review.csv\"\necho T9 <适用/不适用> <产品> <完整Build> >> C:\\Users\\labadmin\\lab12-answers.txt",
       check: infoLab('review', '独立调查交叉验证完成，review 记录与状态一致')
     }
   ]

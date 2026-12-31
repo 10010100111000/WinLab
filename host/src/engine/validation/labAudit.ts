@@ -64,6 +64,27 @@ export function samAudit(world: LabWorld | undefined, machineId: string): SamAud
     ?.getVolatile<{ audit?: SamAuditEntry[] }>('lab.sam')?.audit ?? [];
 }
 
+export interface QueryAuditEntry {
+  action: string; detail: string | null; ok: boolean; at?: string;
+  principalName?: string | null; principalSid?: string | null; elevated?: boolean;
+}
+
+/** Tool-query audit published by js/model/system.js recordQuery as
+ *  lab.query: which read-only tools actually ran, as whom, on what.
+ *  Observation tasks bind to this instead of preset state alone. */
+export function queryAudit(world: LabWorld | undefined, machineId: string): QueryAuditEntry[] {
+  return world?.getMachine(machineId)
+    ?.getVolatile<{ audit?: QueryAuditEntry[] }>('lab.query')?.audit ?? [];
+}
+
+/** Query entries for `action` whose detail contains every part. */
+export function ranQuery(audit: QueryAuditEntry[], action: string,
+  ...detailParts: string[]): QueryAuditEntry[] {
+  return audit.filter(a => a.action === action
+    && detailParts.every(part =>
+      (a.detail || '').toLowerCase().includes(part.toLowerCase())));
+}
+
 export function fileOps(world: LabWorld | undefined, machineId: string): FileOpEntry[] {
   return world?.getMachine(machineId)
     ?.getVolatile<{ audit?: FileOpEntry[] }>('lab.fileOps')?.audit ?? [];

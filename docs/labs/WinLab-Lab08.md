@@ -8,7 +8,7 @@
 
 在 Windows 中修改桌面设置、安装软件或配置服务后，即使重新启动计算机，许多设置仍然有效。这些配置有的保存在普通文件中，有的保存在注册表中。注册表不是程序运行日志，也不是所有系统配置的唯一来源，而是 Windows 和应用程序使用的一种分层配置存储机制。
 
-本实验使用 SERVER01（Windows Server 2025 Desktop Experience，64 位 Windows PowerShell 5.1），准备普通账户 Alice、Bob 和独立管理员账户。所有写入操作限制在 `Software\WinLab\Registry` 教学分支。系统配置只读查询。命令输出为教学示例，实际值随系统变化；不要求真实机器与示例逐字一致。
+本实验使用 WS01（Windows 11 Pro，64 位 Windows PowerShell 5.1），准备普通账户 alice、bob 和管理员账户 labadmin。所有写入操作限制在 `Software\WinLab\Registry` 教学分支。系统配置只读查询。命令输出为教学示例，实际值随系统变化；不要求真实机器与示例逐字一致。
 
 ## Task 1：从一个配置认识注册表
 

@@ -21,7 +21,7 @@
   const clone = v => structuredClone(v);
 
   WS.store.init('scheduledTasks', s => {
-    s.scheduledTasks = { tasks: {}, audit: [], seeded: false, seq: 0 };
+    s.scheduledTasks = { tasks: {}, audit: [], seeded: false, seq: 0, deleted: {} };
   });
   const state = () => WS.store.machineDomain('scheduledTasks');
   const running = new Map(); // full path lower -> { instanceId, pid, session, queued }
@@ -175,6 +175,10 @@
       const userSid = n => (WS.sam && WS.sam.user && WS.sam.user(n) ? WS.sam.user(n).sid : null);
       machine.setVolatile('lab.tasks', {
         tasks: Object.values(state().tasks).map(view),
+        // Definitions/instances of unregistered tasks stay readable as
+        // history (like the Operational log), so earlier checkpoints
+        // remain verifiable after the Task 9 cleanup deletes the task.
+        deletedTasks: Object.values(state().deleted || {}).map(view),
         audit: clone(state().audit),
         labadminSid: userSid('labadmin'), aliceSid: userSid('alice'), bobSid: userSid('bob'),
         scheduleService: WS.svc && WS.svc.get('Schedule') ? WS.svc.get('Schedule').status : null,
@@ -184,6 +188,7 @@
           dailyLog: readLines('C:\\WinLab-Tasks\\Daily\\report.log'),
           practiceLog: readLines('C:\\WinLab-Tasks\\Daily\\practice.log'),
           identity: (() => { try { return WS.fs.readFile('C:\\WinLab-Tasks\\Daily\\identity.txt'); } catch (e) { return ''; } })(),
+          identityLimited: (() => { try { return WS.fs.readFile('C:\\WinLab-Tasks\\Daily\\identity-limited.txt'); } catch (e) { return ''; } })(),
           maintenanceLog: readLines('C:\\WinLab-Tasks\\Maintenance\\report.log'),
           inventoryLog: readLines('C:\\WinLab-Tasks\\Inventory\\inventory.log'),
           bobTest: !!(WS.fs.stat && WS.fs.stat('C:\\WinLab-Tasks\\Maintenance\\bob-test.txt'))
@@ -297,7 +302,7 @@
     if (running.has(key)) {
       const policy = task.settings.multipleInstances || 'IgnoreNew';
       if (policy === 'IgnoreNew') {
-        audit('run', task, true, 'IgnoreNew'); publish();
+        audit('run', task, true, 'IgnoreNew', opts.source || null); publish();
         return { ok: true, ignored: true };
       }
       if (policy === 'Queue') {
@@ -323,7 +328,8 @@
     task.runtime.instances.push(instance);
     if (task.runtime.instances.length > 50) task.runtime.instances.splice(0, task.runtime.instances.length - 50);
     running.set(key, { instanceId: instance.id, pid: null, session: null, queued: false });
-    audit('run', task, true, opts.system ? 'Scheduled' : null);
+    audit('run', task, true, opts.system ? 'Scheduled' : null,
+      opts.system ? 'scheduled' : (opts.source || null));
     const full = task.path + task.name;
     event(100, task, `Task Scheduler started "${instance.id}" instance of the "${full}" task for user "${task.principal.userId}".`);
     changed();
@@ -491,11 +497,16 @@
     if (!task.security) task.security = defaultSecurity(task.principal.sid);
     if (!task.author) task.author = id ? (WS.sys.name + '\\' + (id.principalName || id.user || '')) : '';
     state().tasks[keyOf(task.path, task.name)] = task;
+    if (state().deleted) delete state().deleted[keyOf(task.path, task.name)];
     audit(existing ? 'update' : 'register', task, true, null, JSON.stringify({
       triggerEnabled: task.triggers.map(t => t.enabled),
       enabled: task.settings.enabled,
       execute: task.actions[0] && task.actions[0].execute,
-      runLevel: task.principal.runLevel
+      runLevel: task.principal.runLevel,
+      principal: { userId: task.principal.userId, sid: task.principal.sid,
+        logonType: task.principal.logonType, runLevel: task.principal.runLevel },
+      triggers: task.triggers, actions: task.actions,
+      multipleInstances: task.settings.multipleInstances
     }));
     event(106, task, `Task Scheduler registered the "${task.path + task.name}" task for user "${task.principal.userId}".`);
     changed();
@@ -529,6 +540,8 @@
       return fail('AccessDenied', 'Access is denied.');
     }
     if (running.has(keyOf(task.path, task.name))) stop(task.path, task.name, { system: true });
+    if (!state().deleted) state().deleted = {};
+    state().deleted[keyOf(task.path, task.name)] = clone(task);
     delete state().tasks[keyOf(task.path, task.name)];
     audit('delete', task, true);
     changed();

@@ -577,9 +577,10 @@ loopback                 127
    * goes through these operations, so seeded state is not evidence. */
   const fileOpsAudit = [];
   const FILE_OPS_LABS = new Set(['windows-users-groups', 'windows-sid',
-    'windows-filesystem', 'windows-access', 'windows-processes', 'windows-uac']);
+    'windows-filesystem', 'windows-access', 'windows-processes', 'windows-uac',
+    'windows-scheduled-tasks']);
   const isFileOpsLab = () => !!(WS.context && FILE_OPS_LABS.has(WS.context.labId));
-  const isFileOpsPath = path => /^C:\\(WinLab|WinLab-SID)(\\|$)/i.test(String(path || ''))
+  const isFileOpsPath = path => /^C:\\(WinLab|WinLab-SID|WinLab-Tasks)(\\|$)/i.test(String(path || ''))
     || /\\(investigation|lab0[1-6]-(answers|investigation)|winlab-handle)\.txt$/i.test(String(path || ''));
   function publishFileOps() {
     try {

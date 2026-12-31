@@ -52,6 +52,11 @@
     return io;
   }
   const lc = s => String(s).toLowerCase();
+  /** Tool-query evidence for lab checkers (observation tasks). */
+  const recordQuery = (io, action, detail, ok = true) => {
+    if (WS.sys.recordQuery) WS.sys.recordQuery(action, detail,
+      (io.session && io.session.identity) || WS.session, ok);
+  };
   const sw = (argv, ...names) => argv.some(a => names.includes(lc(a).replace(/^-/, '/')));
   const dots = (label, width = 36) => {
     // "   IPv4 Address. . . . . . . . . . . : " alignment used by ipconfig
@@ -173,6 +178,7 @@
         const search = valueOf('/f');
         const exact = has('/e');
         if (!R.keyExists(key, opts)) {
+          recordQuery(io, 'reg-query', key + (valueName ? '|' + valueName : ''), false);
           io.writeLine('ERROR: The system was unable to find the specified registry key or value.');
           return 1;
         }
@@ -203,6 +209,10 @@
           }
         };
         visit(key);
+        recordQuery(io, 'reg-query',
+          key + (valueName ? '|' + valueName : '') + (recursive ? '|/s' : '')
+            + (search != null ? '|/f ' + search + (exact ? ' /e' : '') : '')
+            + '|/reg:' + view, found);
         if (!found) { io.writeLine('ERROR: The system was unable to find the specified registry key or value.'); return 1; }
         return 0;
       }
@@ -231,6 +241,8 @@
         } else {
           R.createKey(key, opts);
         }
+        recordQuery(io, 'reg-add',
+          key + '|' + (valueName != null ? valueName + '=' + raw : '(key)'));
         io.writeLine('The operation completed successfully.');
         return 0;
       }
@@ -262,6 +274,7 @@
           io.writeLine('ERROR: The file already exists. Use /y to overwrite.'); return 1;
         }
         WS.fs.writeFile(target, R.exportReg(key, opts));
+        recordQuery(io, 'reg-export', key + '|' + target);
         io.writeLine('The operation completed successfully.');
         return 0;
       }
@@ -273,6 +286,7 @@
         try { text = WS.fs.readFile(target); }
         catch (e) { io.writeLine('ERROR: Error opening the file. There may be a disk or file system error.'); return 1; }
         R.importReg(text, opts);
+        recordQuery(io, 'reg-import', target);
         io.writeLine('The operation completed successfully.');
         return 0;
       }
@@ -1238,6 +1252,7 @@
       return WS.sam.principalSid(name.replace(/^BUILTIN\\/i, ''));
     };
     const full = WS.fs.full(path, io.cwd);
+    recordQuery(io, 'icacls', full + (opts.length ? '|' + opts.join(' ') : ''));
     try {
       if (opts.includes('/inheritance:r') || opts.includes('/inheritancelevel:r')) WS.fs.setInheritance(path, io.cwd, 'disable-remove');
       if (opts.includes('/inheritance:d') || opts.includes('/inheritancelevel:d')) WS.fs.setInheritance(path, io.cwd, 'disable-convert');
@@ -1631,6 +1646,7 @@
     }
     if (svc && verbose) { io.writeLine('ERROR: Invalid syntax. /SVC and /V cannot be used together.\nType "TASKLIST /?" for usage.'); return 1; }
     if (nh && fmt === 'list') { io.writeLine('ERROR: Invalid syntax. /NH option is valid only for "TABLE" and "CSV" formats.\nType "TASKLIST /?" for usage.'); return 1; }
+    recordQuery(io, 'tasklist', argv.join(' '));
     const rows = processList().filter(p => filters.every(f => f.test(p)));
     if (!rows.length) { io.writeLine('INFO: No tasks are running which match the specified criteria.'); return 0; }
     const cols = svc ? [['Image Name', 25, p => p.image], ['PID', 8, p => p.pid, 1], ['Services', 44, p => (p.services.length ? p.services.join(', ') : 'N/A')]]
@@ -2282,6 +2298,7 @@
     const notFound = op => { io.writeLine(`[SC] ${op} FAILED 1060:\n\nThe specified service does not exist as an installed service.\n`); return 1060; };
     if (cmd === 'query' || cmd === 'queryex') {
       if (!name || /^(type|state|bufsize|ri|group)=$/i.test(name)) {
+        recordQuery(io, 'sc-' + cmd, a.join(' '));
         const all = a.some((x, i) => lc(x) === 'state=' && lc(a[i + 1]) === 'all');
         const inactive = a.some((x, i) => lc(x) === 'state=' && lc(a[i + 1]) === 'inactive');
         for (const s of WS.svc.list().filter(x => all || (inactive ? x.status !== 'Running' : x.status === 'Running'))) scState(io, s, true);
@@ -2289,6 +2306,7 @@
       }
       const s = WS.svc.get(name);
       if (!s) return notFound('EnumQueryServicesStatus:OpenService');
+      recordQuery(io, 'sc-' + cmd, s.name);
       scState(io, s, false);
       if (cmd === 'queryex') io.writeLine(`        PID                : ${s.status === 'Running' ? WS.proc.pidOfService(s.name) : 0}\n        FLAGS              :`);
       return 0;
@@ -2296,6 +2314,7 @@
     if (cmd === 'qc') {
       const s = WS.svc.get(name || '');
       if (!s) return notFound('OpenService');
+      recordQuery(io, 'sc-qc', s.name);
       io.writeLine('[SC] QueryServiceConfig SUCCESS\n');
       io.writeLine(`SERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        START_TYPE         : ${SC_START[s.startType]}\n        ERROR_CONTROL      : 1   NORMAL\n        BINARY_PATH_NAME   : ${s.path || ''}\n        LOAD_ORDER_GROUP   :\n        TAG                : 0\n        DISPLAY_NAME       : ${s.display}`);
       io.writeLine(`        DEPENDENCIES       : ${s.dependsOn.join('\n                           : ')}`);
@@ -2344,6 +2363,7 @@
       const r = WS.svc.sdshow(s.name);
       if (!r || !r.ok) { io.writeLine(`[SC] QueryServiceObjectSecurity FAILED ${r && r.code || 5}:\n\n${r && r.error || 'Access is denied.'}\n`); return r && r.code || 5; }
       if (WS.fs.recordDacl) WS.fs.recordDacl('sdshow', s.name, true);
+      recordQuery(io, 'sc-sdshow', s.name);
       io.writeLine(r.sddl + '\n');
       return 0;
     }
@@ -3285,6 +3305,7 @@ MOUNTVOL drive: /S
       return T.get(s.path, s.name);
     };
     if (verb === 'query') {
+      recordQuery(io, 'schtasks-query', (tn || 'all') + (flag('xml') ? '|xml' : ''));
       if (flag('xml')) {
         const task = resolve();
         if (!task) return err('The system cannot find the file specified.');
@@ -3362,7 +3383,7 @@ MOUNTVOL drive: /S
         io.writeLine(`SUCCESS: The parameters of scheduled task "${s.path + s.name}" have been changed.`);
         return 0;
       }
-      const r = verb === 'run' ? T.run(s.path, s.name)
+      const r = verb === 'run' ? T.run(s.path, s.name, { source: 'schtasks' })
         : verb === 'end' ? T.stop(s.path, s.name)
         : T.remove(s.path, s.name);
       if (!r.ok) return err(r.error);
