@@ -365,7 +365,10 @@
         { sid: BUILTIN_ADMINISTRATORS_SID, type: 'allow', rights: 'F' },
         ...(principalSid ? [{ sid: principalSid, type: 'allow', rights: 'F' }] : [])
       ],
-      logonSid, sessionId: 1, impersonationLevel: null
+      logonSid, sessionId: 1, impersonationLevel: null,
+      // TOKEN_MANDATORY_POLICY_NO_WRITE_UP (0x1): distinct from the
+      // object label policy mask (NW/NR/NX).
+      mandatoryPolicy: 1
     });
     const fullToken = {
       ...tokenFields(true),
@@ -884,6 +887,8 @@
       tokenSids: cur ? cur.tokenSids.slice() : ((identity && identity.tokenSids) || []).slice(),
       denyOnlySids: cur ? (cur.denyOnlySids || []).slice() : [],
       integrityLevel: cur ? cur.integrityLevel : null,
+      integritySid: cur ? 'S-1-16-' + ({ Low: 4096, Medium: 8192, High: 12288, System: 16384 }[cur.integrityLevel] || 8192) : null,
+      mandatoryPolicy: cur && cur.mandatoryPolicy != null ? cur.mandatoryPolicy : null,
       isElevated: !!(cur && cur.isElevated),
       elevationType: cur ? cur.elevationType : null,
       tokenId: cur ? cur.tokenId || null : null,

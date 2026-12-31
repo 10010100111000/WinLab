@@ -438,6 +438,39 @@ loopback                 127
         D('Drop', F('report.txt', 'Drop report.\r\n'))));
     root.children['winlab-inherit'] = dir;
   }
+  /** Lab 19 (windows-mic) seed: C:\WinLab-MIC teaching files. Every
+   *  file shares one DACL shape (SYSTEM/Administrators F, alice
+   *  Modify completed in ensureLabFixtures once SAM resolves;
+   *  denied-low/report-b give alice Read only) and differs only in
+   *  its mandatory label: low/medium/high NW, private High NW+NR,
+   *  unlabeled has no explicit label (effective Medium). report-a
+   *  is High (MIC blocks alice's append), report-b Low read-only
+   *  (DACL blocks), report-c Medium Modify (both allow). */
+  function seedMicLab(root) {
+    const file = (name, content, integrity, policy) => {
+      const f = F(name, content);
+      f.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true,
+        aces: [ace(ADMIN_SID, 'F'), ace(SYSTEM_SID, 'F')],
+        saclProtected: true, sacl: [] };
+      if (integrity) { f.security.integrity = integrity; f.security.integrityPolicy = policy; }
+      return f;
+    };
+    const dir = D('WinLab-MIC',
+      file('low.txt', 'Low report\r\n', 'Low', 1),
+      file('medium.txt', 'Medium report\r\n', 'Medium', 1),
+      file('high.txt', 'High report\r\n', 'High', 1),
+      file('private.txt', 'Private report\r\n', 'High', 3),
+      file('unlabeled.txt', 'Default report\r\n', null, null),
+      file('denied-low.txt', 'Read-only low report\r\n', 'Low', 1),
+      file('report-a.txt', 'Report A\r\n', 'High', 1),
+      file('report-b.txt', 'Report B\r\n', 'Low', 1),
+      file('report-c.txt', 'Report C\r\n', 'Medium', 1));
+    dir.security = { owner: ADMIN_SID, group: ADMIN_SID, protected: true, aces: [
+      ace(ADMIN_SID, 'F', true, true), ace(SYSTEM_SID, 'F', true, true),
+      ace(USERS_SID, 'RX', false, false)],
+      saclProtected: true, sacl: [], integrity: 'Medium', integrityPolicy: 1 };
+    root.children['winlab-mic'] = dir;
+  }
   WS.store.init('fs', s => {
     const files = {};
     const c = defaultC();
@@ -452,6 +485,7 @@ loopback                 127
     if (WS.context && WS.context.labId === 'windows-dacl') seedDaclLab(c);
     if (WS.context && WS.context.labId === 'windows-sacl') seedSaclLab(c);
     if (WS.context && WS.context.labId === 'windows-inheritance') seedInheritLab(c);
+    if (WS.context && WS.context.labId === 'windows-mic') seedMicLab(c);
     // Preset local accounts (labadmin, alice, ...) have real profile
     // folders under C:\Users, matching USERPROFILE from first sign-in.
     const users = c.children.users;
@@ -719,16 +753,28 @@ loopback                 127
     if (!sec) return true;
     const id = identity || currentIdentity();
     if (!id || !id.principalSid) return true;
+    // Mandatory Integrity Control, evaluated before the DACL (and
+    // before owner-implicit WRITE_DAC): a token below the object's
+    // mandatory label is blocked for the access classes the label
+    // policy names — NW (0x1, the default) write/delete/WRITE_DAC,
+    // NR (0x2) read, NX (0x4) execute. An object with no explicit
+    // label is treated as Medium/NW, which is what stops Low code
+    // modifying unlabeled objects; READ_CONTROL (label query) is
+    // not a read-data access and is not blocked here.
+    {
+      const rank = { Untrusted: 0, Low: 1, Medium: 2, High: 3, System: 4 };
+      const tokenIl = (id.uac && id.uac.currentToken && id.uac.currentToken.integrityLevel)
+        || id.integrityLevel || 'Medium';
+      const objectIl = sec.integrity || 'Medium';
+      const policy = sec.integrityPolicy == null ? 1 : sec.integrityPolicy;
+      const bit = right === 'read' ? 2 : right === 'execute' ? 4
+        : (right === 'write' || right === 'delete' || right === 'writeDac') ? 1 : 0;
+      if (bit && (policy & bit)
+        && (rank[tokenIl] == null ? 2 : rank[tokenIl]) < (rank[objectIl] == null ? 2 : rank[objectIl]))
+        return false;
+    }
     if ((right === 'readControl' || right === 'writeDac')
       && sec.owner && sec.owner.toLowerCase() === id.principalSid.toLowerCase()) return true;
-    // Mandatory Integrity Control: No Write Up. A token below the
-    // object's mandatory label cannot write/delete/change the DACL,
-    // even when the DACL allows it; reading is not blocked by default.
-    if (sec.integrity && (right === 'write' || right === 'delete' || right === 'writeDac')) {
-      const rank = { Low: 1, Medium: 2, High: 3, System: 4 };
-      const tokenIl = (id.uac && id.uac.currentToken && id.uac.currentToken.integrityLevel) || 'Medium';
-      if ((rank[tokenIl] || 2) < (rank[sec.integrity] || 2)) return false;
-    }
     const token = tokenOf(id);
     // A group-owned object (owner Administrators) still lets a member
     // read the DACL with a filtered token; changing it needs the
@@ -855,8 +901,16 @@ loopback                 127
       `(${ace.type === 'deny' ? 'D' : 'A'};${flags(ace)};${sddlRights(ace.rights)};;;${ace.sid})`).join('');
     const sacl = (security.sacl || []).map(ace =>
       `(AU;${flags(ace)}${ace.type === 'both' ? 'SAFA' : ace.type === 'failure' ? 'FA' : 'SA'};${sddlRights(ace.rights)};;;${ace.sid})`).join('');
+    // The mandatory label is a SYSTEM_MANDATORY_LABEL_ACE in the
+    // SACL: (ML;;<policy>;;;<integrity SID alias>). No explicit
+    // label serializes as no ML ACE (effective Medium), which is
+    // distinct from an explicit Medium label.
+    const labelAlias = { Low: 'LW', Medium: 'ME', High: 'HI', System: 'SI' }[security.integrity];
+    const policy = security.integrityPolicy == null ? 1 : security.integrityPolicy;
+    const policyText = `${policy & 1 ? 'NW' : ''}${policy & 2 ? 'NR' : ''}${policy & 4 ? 'NX' : ''}` || '0x0';
+    const label = labelAlias ? `(ML;;${policyText};;;${labelAlias})` : '';
     return `O:${security.owner || 'S-1-5-32-544'}G:${security.group || 'S-1-5-32-544'}D:${security.protected ? 'P' : ''}${aces}`
-      + (sacl || security.saclProtected ? `S:${security.saclProtected ? 'P' : ''}${sacl}` : '');
+      + (sacl || label || security.saclProtected ? `S:${security.saclProtected ? 'P' : ''}${label}${sacl}` : '');
   }
   const WELL_KNOWN_NAMES = {
     'S-1-1-0': 'Everyone', 'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
@@ -929,12 +983,13 @@ loopback                 127
   }
   const SDDL_ALIASES = { BA: 'S-1-5-32-544', BU: 'S-1-5-32-545', SY: 'S-1-5-18',
     WD: 'S-1-1-0', AU: 'S-1-5-11', CO: 'S-1-3-0', BG: 'S-1-5-32-546',
-    LS: 'S-1-5-19', NS: 'S-1-5-20', AN: 'S-1-5-7', IU: 'S-1-5-4' };
+    LS: 'S-1-5-19', NS: 'S-1-5-20', AN: 'S-1-5-7', IU: 'S-1-5-4',
+    LW: 'S-1-16-4096', ME: 'S-1-16-8192', HI: 'S-1-16-12288', SI: 'S-1-16-16384' };
   const SDDL_MASKS = { FA: 0x1f01ff, FR: 0x120089, FW: 0x120116, FX: 0x1200a0,
     GA: 0x10000000, GR: 0x80000000, GW: 0x40000000, GX: 0x20000000,
     RC: 0x20000, WD: 0x40000, WO: 0x80000, DE: 0x10000, SD: 0x10000,
     CC: 0x1, DC: 0x2, LC: 0x4, SW: 0x8, RP: 0x10, WP: 0x20, DT: 0x40,
-    LO: 0x80, CR: 0x100 };
+    LO: 0x80, CR: 0x100, NW: 0x1, NR: 0x2, NX: 0x4 };
   const sidFromSddl = v => SDDL_ALIASES[v] || (/^S-\d+(-\d+)+$/i.test(v) ? v.toUpperCase() : null);
   /** Parse an SDDL string (O:/G:/D:/S:) into components. Invalid input
    *  throws; absent sections stay null (never invented defaults). */
@@ -1328,6 +1383,8 @@ loopback                 127
       recordSacl(right === 'read' ? 'read' : 'write', path, ok, { right, events });
     if (isInheritPath(path))
       recordInherit(right === 'read' ? 'read' : 'write', path, ok, { right, events });
+    if (isMicPath(path))
+      recordMic(right === 'read' ? 'read' : 'write', path, ok, { right });
     if (events.length) { publishSaclLab(); publishSdLab(); publishDaclLab(); publishInheritLab(); }
     return events;
   }
@@ -1408,6 +1465,140 @@ loopback                 127
       .filter(g => (g.memberSids || []).some(s => s.toLowerCase() === user.sid.toLowerCase()))
       .map(g => g.sid);
     return { sid: user.sid, enabled: [user.sid, USERS_SID, 'S-1-5-11', ...groups], denyOnly: [] };
+  }
+  /* ---------------- Lab 19 MIC teaching state ----------------
+   * Operation audit + real descriptors/contents of C:\WinLab-MIC,
+   * published as lab.mic. MIC Probe runs real read/append through
+   * readFile/writeFile under a teaching identity whose token carries
+   * the stated integrity level (alice Low; bob High for the DACL
+   * contrast) — the same accessAllowed engine decides, and a denied
+   * append never changes content. */
+  const micAudit = [];
+  let micDemos = {};
+  const isMicPath = path => /^C:\\WinLab-MIC\\/i.test(String(path || ''));
+  const IL_RID = { Untrusted: 0, Low: 4096, Medium: 8192, High: 12288, System: 16384 };
+  function publishMicLab() {
+    try {
+      if (!WS.context || WS.context.labId !== 'windows-mic') return;
+      const m = WS.kvm && WS.kvm.machine && WS.kvm.machine(); if (!m) return;
+      const tree = {}, contents = {};
+      const collect = (node, path) => {
+        if (!node) return;
+        tree[path.toLowerCase()] = node.security
+          ? JSON.parse(JSON.stringify(node.security)) : null;
+        if (node.type === 'file') contents[path.toLowerCase()] = node.content != null ? node.content : null;
+        if (node.type === 'dir' && node.children)
+          for (const child of Object.values(node.children))
+            if (!child.junction && !child.mount)
+              collect(deref(child), path + '\\' + child.name);
+      };
+      try { collect(walk('C:\\WinLab-MIC').node, 'C:\\WinLab-MIC'); } catch (e) {}
+      const users = WS.sam && WS.sam.users ? WS.sam.users().map(u => ({ name: u.name, sid: u.sid })) : [];
+      const groups = WS.sam && WS.sam.groups ? WS.sam.groups().map(g => ({
+        name: g.name, sid: g.sid, memberSids: g.memberSids || [] })) : [];
+      m.setVolatile('lab.mic', { audit: micAudit.slice(-400), users, groups,
+        tree, contents, demos: micDemos });
+    } catch (e) { /* checker snapshot best-effort */ }
+  }
+  function recordMic(action, detail, ok, extra) {
+    if (!WS.context || WS.context.labId !== 'windows-mic') return;
+    const id = currentIdentity() || {};
+    const token = id.uac && id.uac.currentToken;
+    micAudit.push({ action, detail: detail || null, ok: !!ok, at: new Date().toISOString(),
+      principalName: id.principalName || id.user || null, principalSid: id.principalSid || null,
+      tokenSids: (token && token.tokenSids) || id.tokenSids || [],
+      denyOnlySids: (token && token.denyOnlySids) || [],
+      integrityLevel: (token && token.integrityLevel) || id.integrityLevel || null,
+      integrityRid: IL_RID[(token && token.integrityLevel) || id.integrityLevel] ?? null,
+      isElevated: !!(token && token.isElevated), ...(extra || {}) });
+    if (micAudit.length > 600) micAudit.splice(0, micAudit.length - 600);
+    publishMicLab();
+  }
+  /** Teaching identity: real SAM user/groups, token integrity level
+   *  set explicitly (a Low process for alice; bob High only as an
+   *  observer contrast — bob cannot obtain it himself). */
+  function micIdentity(name, level) {
+    const user = samUser(name);
+    if (!user) throw new FsError('NotFound', 'SAM fixtures are not ready yet.');
+    const groups = (WS.sam.groups() || [])
+      .filter(g => (g.memberSids || []).some(s => s.toLowerCase() === user.sid.toLowerCase()))
+      .map(g => g.sid);
+    const tokenSids = [...new Set([user.sid, USERS_SID, 'S-1-5-11', ...groups])];
+    return { principalName: user.name, user: user.name, principalSid: user.sid,
+      tokenSids, integrityLevel: level,
+      uac: { currentToken: { tokenSids, denyOnlySids: [], integrityLevel: level,
+        isElevated: level === 'High', mandatoryPolicy: 1, privileges: [] } } };
+  }
+  /** MIC Probe batch. kind: 'low' (alice Low read/append matrix),
+   *  'bob-high' (DACL contrast), 'execute' (NW vs NW+NX image
+   *  object, access request only), 'tokens' (token facts + UIPI
+   *  boundary from IL ranks). Returns lines for the GUI. */
+  async function micProbe(kind) {
+    const lines = [];
+    const attempt = async (identity, label, path, mode) => {
+      let ok = true, text = '';
+      await withIdentity(identity, async () => {
+        try {
+          if (mode === 'read') text = readFile(path).trim().split(/\r?\n/)[0];
+          else writeFile(path, label + ' append\r\n', null, { append: true });
+        } catch (e) { ok = false; text = 'Access is denied.'; }
+      });
+      recordMic(mode === 'read' ? 'probe-read' : 'probe-write', path, ok,
+        { probe: label, principalName: identity.principalName,
+          principalSid: identity.principalSid, integrityLevel: identity.integrityLevel,
+          integrityRid: IL_RID[identity.integrityLevel], isElevated: identity.integrityLevel === 'High' });
+      lines.push(`${label} ${mode} ${path} -> ${ok ? 'ALLOWED' : 'DENIED'}${mode === 'read' && ok ? ' (' + text + ')' : ''}`);
+      return ok;
+    };
+    if (kind === 'low') {
+      const low = micIdentity('alice', 'Low');
+      lines.push(`Teaching process: alice ${low.principalSid} integrity Low S-1-16-4096`);
+      for (const f of ['low.txt', 'medium.txt', 'high.txt', 'private.txt', 'unlabeled.txt'])
+        await attempt(low, 'alice-Low', 'C:\\WinLab-MIC\\' + f, 'read');
+      for (const f of ['low.txt', 'medium.txt', 'high.txt', 'unlabeled.txt'])
+        await attempt(low, 'alice-Low', 'C:\\WinLab-MIC\\' + f, 'append');
+    } else if (kind === 'bob-high') {
+      const bobHigh = micIdentity('bob', 'High');
+      lines.push(`Teaching token (observer contrast only): bob ${bobHigh.principalSid} integrity High S-1-16-12288`);
+      await attempt(bobHigh, 'bob-High', 'C:\\WinLab-MIC\\low.txt', 'read');
+      await attempt(bobHigh, 'bob-High', 'C:\\WinLab-MIC\\low.txt', 'append');
+    } else if (kind === 'execute') {
+      const alice = samUser('alice');
+      const image = policy => ({ type: 'file', name: 'teaching-image.exe', security: {
+        owner: ADMIN_SID, protected: true, integrity: 'High', integrityPolicy: policy,
+        aces: [{ sid: alice.sid, type: 'allow', rights: 'RX', oi: false, ci: false, inherited: false }] } });
+      const run = (level, policy) =>
+        accessAllowed(image(policy), 'execute', micIdentity('alice', level));
+      micDemos = { ...micDemos, execute: {
+        nwMedium: run('Medium', 1), nxMedium: run('Medium', 5),
+        nxLow: run('Low', 5), nxHigh: run('High', 5) } };
+      lines.push('Teaching image object: High label, alice DACL RX (execute access request only, no process created)');
+      lines.push('  NW    + Medium execute -> ' + (micDemos.execute.nwMedium ? 'ALLOWED' : 'DENIED'));
+      lines.push('  NW+NX + Medium execute -> ' + (micDemos.execute.nxMedium ? 'ALLOWED' : 'DENIED'));
+      lines.push('  NW+NX + Low    execute -> ' + (micDemos.execute.nxLow ? 'ALLOWED' : 'DENIED'));
+      lines.push('  NW+NX + High   execute -> ' + (micDemos.execute.nxHigh ? 'ALLOWED' : 'DENIED'));
+      recordMic('probe-execute', 'teaching-image.exe', true, { probe: 'execute' });
+    } else if (kind === 'tokens') {
+      const low = micIdentity('alice', 'Low'), med = micIdentity('alice', 'Medium');
+      const cur = currentIdentity() || {};
+      const curToken = cur.uac && cur.uac.currentToken;
+      micDemos = { ...micDemos,
+        tokens: [
+          { name: 'alice', sid: low.principalSid, integrityLevel: 'Low', integrityRid: 4096 },
+          { name: 'alice', sid: med.principalSid, integrityLevel: 'Medium', integrityRid: 8192 },
+          { name: cur.principalName || cur.user, sid: cur.principalSid,
+            integrityLevel: (curToken && curToken.integrityLevel) || 'Medium',
+            integrityRid: IL_RID[(curToken && curToken.integrityLevel) || 'Medium'] }],
+        uipi: { lowToHighMessageBlocked: IL_RID.Low < IL_RID.High,
+          highToLowMessageBlocked: IL_RID.High < IL_RID.Low } };
+      for (const t of micDemos.tokens)
+        lines.push(`Token: ${t.name} ${t.sid} integrity ${t.integrityLevel} S-1-16-${t.integrityRid}`);
+      lines.push('UIPI boundary (teaching observer): Low window -> High window message blocked;');
+      lines.push('High -> Low is not blocked by UIPI. UIPI is not a file DACL rule.');
+      recordMic('probe-tokens', 'token-facts', true, { probe: 'tokens' });
+    } else throw new FsError('InvalidName', 'Unknown MIC probe: ' + kind);
+    publishMicLab();
+    return lines;
   }
   const fileAces = name => {
     const w = walk('C:\\WinLab-DACL\\' + name);
@@ -1535,6 +1726,10 @@ loopback                 127
         { events: event4670 ? [event4670] : [], oldSddl, newSddl });
     if (isInheritPath(fmt(w.p)) && oldSddl !== newSddl)
       recordInherit('security-edit', fmt(w.p), true, { oldSddl, newSddl });
+    if (isMicPath(fmt(w.p)) && oldSddl !== newSddl)
+      recordMic('security-edit', fmt(w.p), true, { oldSddl, newSddl,
+        integrity: w.node.security.integrity || null,
+        integrityPolicy: w.node.security.integrityPolicy ?? null });
     else if (event4670) publishSaclLab();
     return w.node.security;
   }
@@ -2238,6 +2433,29 @@ loopback                 127
       changed(); publishInheritLab();
       return;
     }
+    if (WS.context && WS.context.labId === 'windows-mic') {
+      let rootNode;
+      try { rootNode = walk('C:\\').node; } catch (e) { return; }
+      if (!rootNode) return;
+      if (!rootNode.children['winlab-mic']) { seedMicLab(rootNode); changed(); }
+      const dir = rootNode.children['winlab-mic'];
+      if (dir.labSeeded) { publishMicLab(); return; }
+      const alice = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'alice');
+      const bob = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'bob');
+      const labadmin = WS.sam && WS.sam.users().find(u => u.name.toLowerCase() === 'labadmin');
+      if (!alice || !bob || !labadmin) return;
+      dir.security.owner = labadmin.sid;
+      for (const [name, rights] of [['low.txt', 'M'], ['medium.txt', 'M'], ['high.txt', 'M'],
+          ['private.txt', 'M'], ['unlabeled.txt', 'M'], ['denied-low.txt', 'R'],
+          ['report-a.txt', 'M'], ['report-b.txt', 'R'], ['report-c.txt', 'M']]) {
+        const f = dir.children[name];
+        f.security.owner = labadmin.sid;
+        f.security.aces.push(ace(alice.sid, rights));
+      }
+      dir.labSeeded = true;
+      changed(); publishMicLab();
+      return;
+    }
     if (!WS.context || WS.context.labId !== 'windows-access') return;
     let rootNode;
     try { rootNode = walk('C:\\').node; } catch (e) { return; }
@@ -2312,12 +2530,14 @@ loopback                 127
         if (isDaclPath(r.path)) recordDacl('get-acl', r.path, false);
         if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
         if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
+        if (isMicPath(r.path)) recordMic(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, false);
         throw e;
       }
       if (isSdPath(r.path)) recordSd(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
       if (isDaclPath(r.path)) recordDacl('get-acl', r.path, true);
       if (isSaclPath(r.path)) recordSacl(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
       if (isInheritPath(r.path)) recordInherit(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
+      if (isMicPath(r.path)) recordMic(wantAudit ? 'get-acl-audit' : 'get-acl', r.path, true);
       const out = { path: r.path, ...r.security };
       if (!wantAudit) delete out.sacl;
       return out;
@@ -2326,6 +2546,7 @@ loopback                 127
     recordDacl, publishDaclLab, daclDemo, accessCheck, mapGenericMask, isCanonical, aceMask,
     recordSacl, publishSaclLab,
     recordInherit, publishInheritLab, inheritDemo,
+    recordMic, publishMicLab, micProbe,
     /** Effective access for a principal: the rights the DACL grants the
      *  given token SIDs (user + groups), evaluated by the same access
      *  check real I/O uses. Owner implicit READ_CONTROL/WRITE_DAC and
@@ -2404,11 +2625,42 @@ loopback                 127
         node.security.aces = node.security.aces.filter(ace => !ace.inherited);
       } else throw new FsError('InvalidName', `Unknown inheritance mode: ${mode}`, fmt(w.p));
     }),
-    /** icacls /setintegritylevel (OI)(CI)H — mandatory label on the
-     *  security descriptor; requires WRITE_DAC like other SD edits. */
-    setIntegrityLevel: (path, cwd, level) => modifySecurity(path, cwd, node => {
-      node.security.integrity = level;
-    }),
+    /** icacls /setintegritylevel [(OI)(CI)]L|M|H — writes the
+     *  SYSTEM_MANDATORY_LABEL_ACE, not the DACL; icacls can only set
+     *  the NW policy. Requires WRITE_DAC (via modifySecurity, whose
+     *  MIC check also blocks a below-label caller), and assigning a
+     *  label above the caller's own integrity level needs the
+     *  relabel privilege. (OI)/(CI) propagate the label to child
+     *  files/containers. */
+    setIntegrityLevel: (path, cwd, level, flags) => {
+      const rank = { Low: 1, Medium: 2, High: 3, System: 4 };
+      const id = currentIdentity() || {};
+      const tokenIl = (id.uac && id.uac.currentToken && id.uac.currentToken.integrityLevel)
+        || id.integrityLevel || 'Medium';
+      if ((rank[level] || 2) > (rank[tokenIl] || 2)
+        && !privilegeEnabled('SeRelabelPrivilege'))
+        throw new FsError('AccessDenied',
+          `Access to the path '${full(path, cwd)}' is denied.`, full(path, cwd));
+      return modifySecurity(path, cwd, node => {
+        node.security.integrity = level;
+        node.security.integrityPolicy = 1;
+        if (node.type === 'dir' && flags && (flags.oi || flags.ci)) {
+          const apply = parent => {
+            for (const child of Object.values(parent.children || {})) {
+              const target = deref(child);
+              if (!target.security) continue;
+              if ((target.type === 'file' && flags.oi)
+                || (target.type === 'dir' && flags.ci)) {
+                target.security.integrity = level;
+                target.security.integrityPolicy = 1;
+              }
+              if (target.type === 'dir') apply(target);
+            }
+          };
+          apply(node);
+        }
+      });
+    },
     /** icacls /reset — drop explicit ACEs and re-inherit from the parent. */
     resetSecurity: (path, cwd) => modifySecurity(path, cwd, (node, w) => {
       const fresh = inheritSecurity(w.parent, node.type === 'dir');

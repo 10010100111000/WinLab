@@ -12,9 +12,9 @@ Windows 不仅根据调用者身份和对象 DACL 决定访问结果，还使用
 
 ## 实验环境
 
-参考 Windows Server 2025 Desktop Experience，NTFS，Windows PowerShell 5.1，UAC 启用。SERVER01 为独立实验计算机。Alice 为本地 Administrators 成员，使用管理员批准模式；Bob 为普通用户。Alice 的普通和提升会话均保留。所有文件均为无害教学数据。
+WS01 为 Windows 11 Pro 工作组计算机，NTFS，Windows PowerShell 5.1，UAC 启用。桌面主体 labadmin 为本地 Administrators 成员，使用管理员批准模式（普通窗口为过滤令牌、Medium；提升窗口为完整令牌、High，用户 SID 不变）；alice、bob 为标准用户，用 `runas /user:WS01\alice powershell` 等方式打开各自窗口。所有文件均为无害教学数据，凭据见实验凭据面板。
 
-实验目录 `C:\WinLab-MIC` 预先建立，父目录允许 Alice 遍历。以下文件均由实验初始化器设置，文件 DACL 对 Alice 授予 Modify，对 SYSTEM 和 Administrators 授予完全控制；没有额外拒绝 ACE。除明确说明外，文件共享模式、只读属性等不构成限制。
+实验目录 `C:\WinLab-MIC` 预先建立，父目录允许普通用户遍历。以下文件均由实验初始化器设置，文件 DACL 对 alice 授予 Modify（denied-low.txt 与 report-b.txt 只授予 Read），对 SYSTEM 和 Administrators 授予完全控制；没有额外拒绝 ACE。除明确说明外，文件共享模式、只读属性等不构成限制。
 
 | 文件 | 完整性级别 | 强制策略 | 内容 |
 |---|---|---|---|
@@ -24,13 +24,13 @@ Windows 不仅根据调用者身份和对象 DACL 决定访问结果，还使用
 | private.txt | High | NW + NR | Private report |
 | unlabeled.txt | 无显式完整性标签 | 默认按 Medium 处理 | Default report |
 
-实验另提供 Token Inspector、MIC Probe 两个 WinLab 教学观察器。它们不是 Windows 原生命令，也不是已实现功能。前者读取实际模拟令牌；后者在受控的教学进程中执行指定文件访问并展示结果，不提供任意程序启动或任意令牌获取功能。真实 Windows 对照实验需要教师预先准备低完整性测试进程及相应文件，不能把普通 `runas` 当作低完整性启动器。
+实验另提供 Token Inspector（`token-inspector`）、MIC Probe（`mic-probe`）两个 WinLab 教学观察器。它们不是 Windows 原生命令。前者读取实际模拟令牌；后者在受控的教学进程中执行指定文件访问并展示结果，不提供任意程序启动或任意令牌获取功能。真实 Windows 对照实验需要教师预先准备低完整性测试进程及相应文件，不能把普通 `runas` 当作低完整性启动器。
 
-以下输出均为预期示例，并非实机采集记录。命令默认在 Alice 的普通 PowerShell 中执行，标明提升的步骤除外。
+以下输出均为预期示例，并非实机采集记录。命令默认在 labadmin 的普通 PowerShell 或 alice 的 PowerShell 中执行（任务中标明），标明提升的步骤除外。
 
 ## Task 1：同一个用户，不同的完整性级别
 
-打开「开始 → Windows PowerShell」，执行：
+在 labadmin 的普通 PowerShell 中执行：
 
 ```powershell
 whoami /user
@@ -43,11 +43,11 @@ whoami /groups
 示例：
 
 ```text
-SERVER01\Alice                 S-1-5-21-...-1001
+WS01\labadmin              S-1-5-21-...-1002
 Mandatory Label\Medium Mandatory Level   S-1-16-8192
 ```
 
-随后右键 Windows PowerShell，选择「以管理员身份运行」，同意 UAC 提示，再执行相同命令。预期用户 SID 不变，完整性 SID 变为 `S-1-16-12288`，Administrators 组的属性和部分特权也发生变化。
+随后执行 `Start-Process powershell -Verb RunAs` 并同意 UAC 提示，在提升窗口再执行相同命令。预期用户 SID 不变，完整性 SID 变为 `S-1-16-12288`，Administrators 组的属性和部分特权也发生变化。
 
 不要将完整性级别误认为用户组。完整性 SID 使用 Mandatory Label Authority（S-1-16），其用途是表示信任级别，而不是普通的组成员授权。
 
@@ -63,7 +63,7 @@ Mandatory Label\Medium Mandatory Level   S-1-16-8192
 
 最后一项是完整性 RID 常量，不代表只要具有该 RID 就成为受保护进程；进程保护机制另有独立属性和限制。
 
-**练习：** 记录两个窗口的用户 SID、完整性 SID 和 Administrators 组属性。回答：仅凭 High 标签能否证明进程以 SYSTEM 身份运行？不能，SYSTEM 的用户 SID 为 S-1-5-18，身份和完整性级别是不同字段。
+**练习：** 记录两个窗口的用户 SID、完整性 SID 和 Administrators 组属性（普通窗口 Administrators 为 deny-only）。回答：仅凭 High 标签能否证明进程以 SYSTEM 身份运行？不能，SYSTEM 的用户 SID 为 S-1-5-18，身份和完整性级别是不同字段。
 
 ## Task 2：从进程列表观察完整性级别
 
@@ -71,7 +71,7 @@ Mandatory Label\Medium Mandatory Level   S-1-16-8192
 
 如果教师提供 Microsoft Sysinternals Process Explorer，可在「View → Select Columns → Process Image」中选择 Integrity Level 列（菜单以工具实际版本为准）。WinLab 使用 Token Inspector 提供等价的教学观察能力。
 
-在两个 PowerShell 窗口分别执行：
+在 labadmin 普通与提升两个 PowerShell 窗口分别执行，并打开 `mic-probe` 点击「Show tokens / UIPI」查看 alice 低完整性教学进程的令牌事实：
 
 ```powershell
 $PID
@@ -86,7 +86,7 @@ Get-Process -Id $PID | Select-Object Id,ProcessName,SessionId
 
 观察器应展示 TokenIntegrityLevel 返回的 TOKEN_MANDATORY_LABEL，其中 Label 是 SID_AND_ATTRIBUTES；常见属性包括 SE_GROUP_INTEGRITY 和 SE_GROUP_INTEGRITY_ENABLED。TokenMandatoryPolicy 则是另一个独立字段。
 
-**练习：** 找出 Alice 的普通进程、提升进程和一个教师预置的低完整性进程。记录各自 PID、用户 SID、完整性 RID。不要因为用户名相同而将三个令牌视为同一个对象。
+**练习：** 找出 labadmin 的普通进程、提升进程和 MIC Probe 预置的 alice 低完整性教学进程。记录各自 PID（教学进程记录用户 SID 与完整性 RID）、用户 SID、完整性 RID。不要因为用户名相同而将令牌视为同一个对象。
 
 ## Task 3：对象的完整性标签保存在哪里
 
@@ -101,7 +101,7 @@ Get-Acl -LiteralPath 'C:\WinLab-MIC\high.txt' | Format-List Owner,AccessToString
 - `-LiteralPath`：按原样解释路径，不展开通配符。
 - `Format-List`：按属性逐项显示对象信息。
 
-预期 icacls 输出包含 Alice 的 `(M)` 授权，以及类似 `Mandatory Label\High Mandatory Level:(NW)` 的标签行。名称随系统语言变化。
+预期 icacls 输出包含 alice 的 `(M)` 授权，以及类似 `Mandatory Label\High Mandatory Level:(NW)` 的标签行。名称随系统语言变化。
 
 完整性标签是安全描述符 SACL 中的 SYSTEM_MANDATORY_LABEL_ACE，不是 DACL 中的 Allow 或 Deny ACE，也不是普通审核 ACE。常规 Get-Acl 的 SDDL 不保证包含完整 SACL，不能因为输出没有 S: 就断定文件没有标签。读取标签应使用支持 LABEL_SECURITY_INFORMATION 的查询接口；普通审核 SACL 的查询权限与标签查询也不能混为一谈。
 
@@ -120,11 +120,11 @@ S:(ML;;NW;;;HI)
 
 其他常见别名为 LW（Low）、ME（Medium）、SI（System）。无显式标签的对象通常按 Medium 完整性处理，不能当成 Untrusted。
 
-**练习：** 查询五个教学文件，分别记录 DACL 中 Alice 的授权和标签。找出 DACL 相同但完整性级别不同的文件。
+**练习：** 查询五个教学文件（icacls 逐个查看，或打开 `mic-probe` 看描述符表），分别记录 DACL 中 alice 的授权和标签。找出 DACL 相同但完整性级别不同的文件。
 
 ## Task 4：No Write Up 实际限制了什么
 
-在普通 PowerShell 中执行：
+在 alice 的 PowerShell（Medium，DACL 授予 Modify）中执行：
 
 ```powershell
 Get-Content -LiteralPath 'C:\WinLab-MIC\high.txt'
@@ -137,9 +137,9 @@ Add-Content -LiteralPath 'C:\WinLab-MIC\high.txt' -Value 'medium test'
 
 预期读取成功，追加失败。失败通常表现为 Access Denied 或 UnauthorizedAccessException，具体错误文本随工具版本变化。
 
-切换到提升后的 PowerShell，重复追加操作。预期成功。此时不是 DACL 被修改了，而是调用者的完整性级别发生了变化。
+切换到 labadmin 提升后的 PowerShell（High，Administrators 完全控制），重复追加操作。预期成功。此时不是 DACL 被修改了，而是调用者的完整性级别发生了变化。
 
-在 MIC Probe 中选择 Alice 的 Low 教学进程，分别对 low.txt、medium.txt、high.txt 请求 FILE_READ_DATA 和 FILE_APPEND_DATA。记录实际打开结果及文件内容是否变化。
+打开 `mic-probe`，点击「Run alice Low probe」：alice 的 Low 教学进程分别对 low.txt、medium.txt、high.txt、private.txt、unlabeled.txt 读取，并对 low.txt、medium.txt、high.txt、unlabeled.txt 追加。记录实际打开结果及文件内容是否变化。
 
 | 调用者 | Low 文件写入 | Medium 文件写入 | High 文件写入 |
 |---|---|---|---|
@@ -153,13 +153,13 @@ Add-Content -LiteralPath 'C:\WinLab-MIC\high.txt' -Value 'medium test'
 
 ## Task 5：No Read Up 与 No Execute Up
 
-在普通 PowerShell 中尝试读取 private.txt：
+在 alice 的 PowerShell 中尝试读取 private.txt：
 
 ```powershell
 Get-Content -LiteralPath 'C:\WinLab-MIC\private.txt'
 ```
 
-该文件预设 High 标签及 NW、NR 策略，预期 Medium 调用者读取失败。提升后的 Alice 读取成功。与 high.txt 比较，二者的 DACL 和完整性 RID 相同，差别是标签中的策略掩码。
+该文件预设 High 标签及 NW、NR 策略，预期 Medium 调用者读取失败。labadmin 提升窗口（High）读取成功。与 high.txt 比较，二者的 DACL 和完整性 RID 相同，差别是标签中的策略掩码。
 
 | 策略 | SDDL | 掩码 | 含义 |
 |---|---|---|---|
@@ -169,7 +169,7 @@ Get-Content -LiteralPath 'C:\WinLab-MIC\private.txt'
 
 组合掩码 0x3 表示 NW + NR；0x7 表示三项均设置。具体哪些访问位属于读、写、执行类别，与对象类型及其 Generic Mapping 有关。
 
-教师观察器提供一个 High 标签的虚构教学映像对象，分别设置 NW 和 NW+NX，测试明确的执行访问请求。这里只测试访问权，不启动实际程序，也不将 FILE_EXECUTE 授权等同于完整的进程创建成功。
+MIC Probe 提供一个 High 标签的虚构教学映像对象（alice DACL 授予 RX），分别设置 NW 和 NW+NX，点击「Run execute demo」测试明确的执行访问请求。这里只测试访问权，不启动实际程序，也不将 FILE_EXECUTE 授权等同于完整的进程创建成功。
 
 注意：对象标签策略掩码与 TOKEN_MANDATORY_POLICY 的常量不是同一套字段。后者包括 TOKEN_MANDATORY_POLICY_NO_WRITE_UP（0x1）和 TOKEN_MANDATORY_POLICY_NEW_PROCESS_MIN（0x2），不能把后者的 0x2 解释为 No Read Up。
 
@@ -187,7 +187,7 @@ icacls.exe 'C:\WinLab-MIC\medium.txt'
 - `/setintegritylevel`：设置文件完整性级别。
 - `L`：Low；`M`：Medium；`H`：High。
 
-先保存原始安全描述符（教师快照包含标签），再执行修改。预期 medium.txt 变为 Low 标签，DACL 中 Alice 的 Modify ACE 不变。使用低完整性教学进程重新尝试追加，预期成功。
+先记录原始标签（icacls 输出），再执行修改。预期 medium.txt 变为 Low 标签，DACL 中 alice 的 Modify ACE 不变。在 MIC Probe 重新点击「Run alice Low probe」，低完整性教学进程追加 medium.txt 预期成功。alice 本人尝试 `icacls ... /setintegritylevel L` 应被拒绝：Modify 不含 WRITE_DAC。
 
 恢复：
 
@@ -195,7 +195,7 @@ icacls.exe 'C:\WinLab-MIC\medium.txt'
 icacls.exe 'C:\WinLab-MIC\medium.txt' /setintegritylevel M
 ```
 
-再次核对标签和访问结果。不要使用 `/T` 递归修改系统目录，也不要在真实生产环境中降低应用程序目录的完整性级别。
+恢复后再次在 MIC Probe 运行低完整性探针，追加 medium.txt 应再次失败。不要使用 `/T` 递归修改系统目录，也不要在真实生产环境中降低应用程序目录的完整性级别。
 
 对目录可使用 `(OI)(CI)L` 表示可继承的 Low 标签设置；具体传播和现有子对象更新行为应独立验证。标签是 SACL 中的特殊 ACE，不能直接套用所有普通 DACL 操作的语义。
 
@@ -205,7 +205,7 @@ icacls.exe 'C:\WinLab-MIC\medium.txt' /setintegritylevel M
 
 ## Task 7：MIC 通过不代表 DACL 通过
 
-教师预置 `denied-low.txt`，标签为 Low、NW，但 DACL 仅允许 Alice 读取，不允许写入。使用 Alice 的 Medium 进程尝试追加。
+预置 `denied-low.txt`，标签为 Low、NW，但 DACL 仅允许 alice 读取，不允许写入。使用 alice 的 Medium 进程尝试追加；同时追加 low.txt（Low、Modify）应成功。
 
 预期仍然失败：Medium 不低于 Low，因此本次写入没有被 NW 阻止，但 DACL 未授予所需写访问权。
 
@@ -219,23 +219,23 @@ icacls.exe 'C:\WinLab-MIC\medium.txt' /setintegritylevel M
 
 完整性控制不是额外授予访问权的机制。即使 MIC 通过，仍需满足对象访问控制、适用特权及其他约束。不要将完整性级别高低当作管理员权限的排序表。
 
-**练习：** Bob 的 High 教学令牌（仅用于观察器对照，不代表普通 Bob 能自行获取该令牌）是否一定能读取 Alice 的文件？不能，需要查看 Bob 的实际授权。
+**练习：** bob 的 High 教学令牌（MIC Probe「Run bob High probe」，仅用于观察器对照，不代表普通 bob 能自行获取该令牌）是否一定能读取 alice 的文件？不能，需要查看 bob 的实际授权——探针读取 low.txt 应被 DACL 拒绝。
 
 ## Task 8：MIC、UAC 与应用隔离
 
-回到 Task 1 的两个 Alice 进程，使用 `whoami /all` 比较用户 SID、组属性、特权和完整性标签。
+回到 Task 1 的 labadmin 普通与提升两个进程，使用 `whoami /all` 比较用户 SID、组属性、特权和完整性标签；打开 `token-inspector` 查看 TokenIntegrityLevel 与 TokenMandatoryPolicy 两个独立字段。
 
 UAC 的管理员批准模式通常为适用管理员创建关联的完整令牌与筛选令牌。普通桌面应用一般使用 Medium 令牌，提升后使用 High 令牌。差异不仅是完整性级别，还包括管理员组属性和特权。普通用户通过凭据提示使用另一个管理员账户提升时，用户 SID 也可能改变。
 
 MIC 与 UIPI（User Interface Privilege Isolation）相关但不相同。UIPI 限制某些低完整性进程向高完整性窗口发送消息；它不是文件 DACL，也不是禁止所有进程间通信的通用规则。AppContainer、受限令牌、进程保护等机制还具有额外约束。Low 完整性本身不是完整沙箱，不能据此认定应用无法读取敏感数据。
 
-教师观察器展示两个窗口的 PID、完整性级别和预设消息类别，仅解释 UIPI 的边界，不要求构造跨进程消息或绕过限制。
+MIC Probe「Show tokens / UIPI」展示令牌完整性级别和 UIPI 边界（Low 窗口向 High 窗口发消息受限，反之不受 UIPI 限制），仅解释边界，不要求构造跨进程消息或绕过限制。
 
 **练习：** 分别解释为什么以下推断不成立：High 等于 SYSTEM；Low 等于无权限；UAC 提升只修改完整性 SID；低完整性应用一定不能读取高完整性文件。
 
 ## Task 9：独立调查一次访问失败
 
-实验初始化器准备三个报告文件 A、B、C，名称不提示权限配置。Alice 的普通进程需要读取并追加一行无害测试文字。三个文件分别对应 MIC 阻止写入、DACL 阻止写入、两者均允许。学员不应事先知道映射。
+实验初始化器准备三个报告文件 report-a.txt、report-b.txt、report-c.txt，名称不提示权限配置。alice 的普通进程需要读取并追加一行无害测试文字。三个文件分别对应 MIC 阻止写入、DACL 阻止写入、两者均允许。学员不应事先知道映射。
 
 调查要求：
 
@@ -252,7 +252,7 @@ MIC 与 UIPI（User Interface Privilege Isolation）相关但不相同。UIPI �
 
 ## Task 10：恢复环境与模块回顾
 
-使用实验重置功能恢复原始标签、DACL 和文件内容，关闭低完整性教学进程及提升窗口。重新核对 medium.txt 的 Medium 标签和原始内容。不要删除系统安全日志或修改全局 UAC 策略。
+核对 medium.txt 已恢复 Medium 标签、五个教学文件标签与 DACL 完好、alice 仍可读取 medium.txt。完整恢复使用实验重置功能。不要删除系统安全日志或修改全局 UAC 策略。
 
 至此应能将 Lab 13–19 连成完整的解释链：账户和策略参与构建令牌；令牌包含 SID、组、特权和完整性信息；对象安全描述符保存 DACL、SACL 等信息；访问请求携带具体访问掩码；系统结合完整性约束、对象授权及其他机制决定访问；审计机制在满足条件时记录事件。继承负责构建和传播适用的对象规则，而不是在每次打开文件时简单查询所有祖先目录。
 
