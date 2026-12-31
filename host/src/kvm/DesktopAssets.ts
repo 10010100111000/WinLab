@@ -119,6 +119,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/apps/inherit-inspector.js',
   'js/apps/mic-probe.js',
   'js/apps/sam-inspector.js',
+  'js/apps/lsa-inspector.js',
   'js/apps/gpmc.js',
   'js/apps/gpme.js',
   'js/apps/taskmgr.js',

@@ -1847,6 +1847,9 @@
       if (WS.sys.recordQuery) WS.sys.recordQuery('get-winevent',
         (logs.join(',') || '') + '|' + (provider ? provider.join(',') : '') + '|' + (ids ? ids.join(',') : ''),
         ctx.session.identity || WS.session, out.length > 0);
+      if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-winevent',
+        (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
+        { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
       out.sort((a, b) => b.TimeCreated - a.TimeCreated || b.RecordId - a.RecordId);
       if (p.Oldest) out.reverse();
       const sliced = p.MaxEvents ? out.slice(0, p.MaxEvents) : out;
@@ -2045,7 +2048,11 @@
     params: { Name: { type: 'string[]', pos: 0, pipe: 'name', alias: ['ProcessName'] }, Id: { type: 'int[]', pipe: 'name', alias: ['PID'] }, InputObject: { type: 'object[]', pipe: 'value', accepts: isProcObj },
       IncludeUserName: { type: 'switch' }, ComputerName: { type: 'string[]', alias: ['Cn'] }, Module: { type: 'switch' }, FileVersionInfo: { type: 'switch', alias: ['FV', 'FVI'] } },
     process(ctx, p) {
-      for (const q of pickProcs(ctx, p, 'Get')) {
+      const picked = pickProcs(ctx, p, 'Get');
+      if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-process',
+        picked.map(q => q.image).join(','), picked.length > 0, ctx.session.identity || WS.session,
+        { processes: picked.map(q => ({ pid: q.pid, image: q.image, user: q.user, sessionId: q.session })) });
+      for (const q of picked) {
         if (p.FileVersionInfo || p.Module) {
           if (q.protected || !q.path) { ctx.error({ message: `Cannot enumerate the modules of the "${q.name}" process.`, category: 'PermissionDenied', target: `System.Diagnostics.Process (${q.name})`, targetType: 'Process', exception: 'ProcessCommandException', id: 'CouldNotEnumerateModules,Microsoft.PowerShell.Commands.GetProcessCommand' }); continue; }
           ctx.out(psobj('System.Diagnostics.FileVersionInfo', { ProductVersion: q.version || '10.0.26100.1', FileVersion: q.version || '10.0.26100.1 (WinBuild.160101.0800)', FileName: q.path, FileDescription: q.description, CompanyName: q.company }));
@@ -2185,6 +2192,16 @@
     win32_service: () => WS.svc.list().map(s => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Service', { ProcessId: s.status === 'Running' ? WS.proc.pidOfService(s.name) : 0, Name: s.name, StartMode: s.startType === 'Automatic' || s.startType === 'AutomaticDelayedStart' ? 'Auto' : s.startType, DelayedAutoStart: s.startType === 'AutomaticDelayedStart', State: s.status, Status: 'OK', DisplayName: s.display, Description: s.description, PathName: s.path, ServiceType: s.serviceType === 'share' ? 'Share Process' : 'Own Process', StartName: s.logon === 'Local System' ? 'LocalSystem' : 'NT AUTHORITY\\' + s.logon.replace(/ /g, '') })),
     win32_networkadapterconfiguration: () => WS.net.adapters().map(a => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_NetworkAdapterConfiguration', { DHCPEnabled: a.dhcp, IPAddress: [a.ip, a.linkLocal6.replace(/%\d+$/, '')], DefaultIPGateway: a.gateway ? [a.gateway] : null, DNSDomain: a.dnsSuffix || null, ServiceName: 'netvsc', Description: a.description, Index: 1, IPSubnet: [U.prefixToMask(a.prefix), '64'], DNSServerSearchOrder: a.dnsServers, MACAddress: a.mac.replace(/-/g, ':'), IPEnabled: a.enabled })),
     win32_useraccount: () => WS.sam.users().map(u => ({ name: u.name, domain: WS.sys.name, sid: u.sid, disabled: !u.enabled, full: u.fullName })).map(u => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_UserAccount', { AccountType: 512, Caption: `${u.domain}\\${u.name}`, Domain: u.domain, SID: u.sid, FullName: u.full || '', Name: u.name, Disabled: u.disabled })),
+    win32_deviceguard: () => { const st = WS.sec && WS.sec.lsaState ? WS.sec.lsaState() : null;
+      const prot = st ? st.protection : {};
+      if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('deviceguard-query', 'Win32_DeviceGuard', true,
+        WS.session, { protection: prot });
+      return [psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/DeviceGuard/Win32_DeviceGuard',
+        { VirtualizationBasedSecurityStatus: prot.virtualizationBasedSecurityStatus ?? 0,
+          SecurityServicesConfigured: prot.credentialGuardConfigured || [0],
+          SecurityServicesRunning: prot.credentialGuardRunning || [0],
+          AvailableSecurityProperties: [0], RequiredSecurityProperties: [0],
+          CodeIntegrityPolicyEnforcementStatus: 0, UsermodeCodeIntegrityPolicyEnforcementStatus: 0 })]; },
     win32_share: () => WS.smb.shares().map(s => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Share', { Name: s.name, Path: s.path, Description: s.description }))
   };
   const cimView = cols => ({ table: { columns: cols.map(c => (typeof c === 'string' ? { label: c, value: c } : c)) } });
@@ -2211,6 +2228,8 @@
         ctx.throw({ message: 'Invalid class ', category: 'MetadataError', target: `root\\cimv2:${p.ClassName}`, targetType: 'String', exception: 'CimException', id: 'HRESULT 0x80041010,Microsoft.Management.Infrastructure.CimCmdlets.GetCimInstanceCommand' });
       }
       if (WS.sys.recordQuery) WS.sys.recordQuery('get-ciminstance', p.ClassName + (p.Filter ? '|' + p.Filter : ''), ctx.session.identity || WS.session);
+      if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-ciminstance',
+        p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session);
       let items = f();
       if (p.Filter) { const m = p.Filter.match(/^\s*(\w+)\s*=\s*['"]?([^'"]*)['"]?\s*$/); if (m) items = items.filter(o => toStr(getProp(o, m[1])).toLowerCase() === m[2].toLowerCase()); }
       ctx.outMany(items);

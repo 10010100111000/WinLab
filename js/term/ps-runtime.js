@@ -291,6 +291,50 @@
       case 'securestring': case 'security.securestring':
         if (v instanceof SecureString) return v;
         throw rtError(`Cannot convert the "${toStr(v)}" value of type "${typeName(v)}" to type "System.Security.SecureString".`, { category: 'InvalidArgument', id: 'ConvertToFinalInvalidCastException' });
+      case 'xml': case 'xml.xmldocument': {
+        const text = toStr(v);
+        const decode = x => x.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+        let pos = 0;
+        const parseElement = () => {
+          const open = /^<([A-Za-z_][\w:.-]*)((?:\s+[A-Za-z_][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/.exec(text.slice(pos));
+          if (!open) throw rtError('Cannot convert value to type "System.Xml.XmlDocument". Error: "The specified node cannot be inserted as the valid child of this node, because the specified node is the wrong type."', { category: 'InvalidArgument', id: 'InvalidCastParseTargetInvocation' });
+          pos += open[0].length;
+          const props = {};
+          for (const m of open[2].matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g))
+            props[m[1]] = decode(m[2] ?? m[3] ?? '');
+          let inner = '';
+          if (!open[3]) {
+            while (pos < text.length) {
+              if (text.startsWith('</', pos)) {
+                const close = new RegExp('^</' + open[1] + '\\s*>').exec(text.slice(pos));
+                if (!close) break;
+                pos += close[0].length;
+                break;
+              }
+              if (text[pos] === '<') {
+                const child = parseElement();
+                const key = child.__xmlName;
+                if (props[key] === undefined) props[key] = child;
+                else if (Array.isArray(props[key])) props[key].push(child);
+                else props[key] = [props[key], child];
+              } else {
+                const next = text.indexOf('<', pos);
+                inner += text.slice(pos, next < 0 ? text.length : next);
+                pos = next < 0 ? text.length : next;
+              }
+            }
+          }
+          if (inner.trim()) props['#text'] = decode(inner.trim());
+          const node = psobj('System.Xml.XmlElement', props, { str: props['#text'] || '' });
+          node.__xmlName = open[1];
+          return node;
+        };
+        while (pos < text.length && /\s/.test(text[pos])) pos++;
+        if (text.startsWith('<?xml', pos)) { const end = text.indexOf('?>', pos); pos = end < 0 ? text.length : end + 2; }
+        while (pos < text.length && /\s/.test(text[pos])) pos++;
+        const root = parseElement();
+        return psobj('System.Xml.XmlDocument', { [root.__xmlName]: root }, { str: text });
+      }
       case 'void': return undefined;
       case 'regex': return toStr(v);
       default: break;

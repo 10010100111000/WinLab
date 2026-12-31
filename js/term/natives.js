@@ -1016,6 +1016,7 @@
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('whoami', argv.join(' ') || '(none)', identity);
     if (WS.sec && WS.sec.recordPrivilegeQuery) WS.sec.recordPrivilegeQuery('whoami', argv.join(' ') || '(none)', identity);
     if (WS.fs && WS.fs.recordMic) WS.fs.recordMic('whoami', argv.join(' ') || '(none)', true);
+    if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('whoami', argv.join(' ') || '(none)', true, identity);
     if (WS.sam && WS.sam.note) WS.sam.note('whoami', argv.join(' ') || '(none)', true,
       { principalName: identity.principalName || identity.user || null,
         principalSid: identity.principalSid || null });
@@ -1307,40 +1308,47 @@
     const password = await io.readLine({ prompt: `Enter the password for ${user}:`, secure: true });
     if (password == null) return 1;
     io.writeLine(`Attempting to start ${program} as user "${user}" ...`);
-    let response;
-    try {
-      response = await WS.runtime.requestEngine({
-        engine: 'auth', operation: 'interactive.logon',
-        arguments: { username: '.\\' + name, password }
-      });
-    } catch (e) { response = { ok: false, error: { message: e.message } }; }
+    const caller = (io.session && io.session.identity) || WS.session;
+    const seclogon = WS.svc && WS.svc.get ? WS.svc.get('seclogon') : null;
+    if (seclogon && /disabled/i.test(seclogon.startType || '')) {
+      if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('runas', name, false, caller,
+        { code: 'SECLOGON_DISABLED', targetName: name, tokenIssued: false });
+      io.writeLine(`RUNAS ERROR: Unable to run - ${program}`);
+      io.writeLine('1058: The service cannot be started, either because it is disabled or because it has no enabled devices associated with it.');
+      return 1;
+    }
+    if (seclogon && seclogon.status !== 'Running' && WS.svc.start) WS.svc.start('seclogon');
+    const response = await WS.sec.lsaLogon({ username: name, password, caller,
+      packageName: 'Negotiate', logonProcess: 'seclogon' });
     if (!response.ok) {
-      const disabled = response.error && response.error.code === 'ACCOUNT_DISABLED';
+      const disabled = response.code === 'ACCOUNT_DISABLED';
+      const denied = response.code === 'LogonTypeDenied' || response.code === 'LogonTypeNotAllowed';
       if (WS.sam && WS.sam.note) WS.sam.note('runas', name, false,
-        { code: disabled ? 'ACCOUNT_DISABLED' : 'INVALID_CREDENTIALS' });
+        { code: disabled ? 'ACCOUNT_DISABLED' : denied ? 'LOGON_TYPE_DENIED' : 'INVALID_CREDENTIALS' });
+      if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('runas', name, false, caller,
+        { code: response.code, targetName: name, tokenIssued: false });
       io.writeLine(`RUNAS ERROR: Unable to run - ${program}`);
       io.writeLine(disabled
         ? '1331: This user can\'t sign in because this account is currently disabled.'
+        : denied ? '1385: The user has not been granted the requested logon type at this computer.'
         : '1326: The user name or password is incorrect.');
       return 1;
     }
+    const identity = response.identity;
     if (WS.sam && WS.sam.note) WS.sam.note('runas', name, true,
-      { targetSid: response.result.principal.sid });
-    const { principal } = response.result;
-    const identity = {
-      loggedIn: true, principalSid: principal.sid, principalName: principal.username || principal.name,
-      tokenSids: principal.tokenSids, accountAuthority: 'local',
-      authenticationId: WS.sec.createLogonSessionId(),
-      user: principal.username || principal.name, domain: null
-    };
-    identity.uac = WS.sec.createUacTokenPair(identity);
+      { targetSid: identity.principalSid });
+    if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('runas', name, true, identity,
+      { targetName: identity.principalName, targetSid: identity.principalSid,
+        tokenIssued: true, callerName: caller.principalName || caller.user || null,
+        callerAuthenticationId: caller.authenticationId || null });
     const kind = /powershell/i.test(program) ? 'ps' : 'cmd';
     const appId = kind === 'ps' ? 'powershell' : 'cmd';
     const titleMatch = /\/k\s+title\s+(.+)$/i.exec(program);
     if (WS.apps.get(appId)) WS.apps.launch(appId, { identity, profile: kind, cmdLine: program,
       title: titleMatch ? titleMatch[1].trim() : undefined,
       parentPid: io.session && io.session.pid ? io.session.pid : undefined });
-    else { io.writeLine(`RUNAS ERROR: Unable to run - ${program}`); return 1; }
+    else { if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('process-launch', program, false, identity, { code: 'ProgramNotFound', authenticationSucceeded: true }); io.writeLine(`RUNAS ERROR: Unable to run - ${program}`); return 1; }
+    if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('process-launch', program, true, identity, { authenticationSucceeded: true });
     return 0;
   });
 
@@ -3006,6 +3014,7 @@ MOUNTVOL drive: /S
       io.writeLine('You do not have sufficient permissions to perform this operation.');
       if (WS.sec && WS.sec.recordPrivilegeQuery)
         WS.sec.recordPrivilegeQuery('secedit-export', cfg, identity, false);
+      if (WS.sec.recordLsa) WS.sec.recordLsa('secedit-export', cfg, false, identity);
       return 1;
     }
     const rights = WS.sec.effectiveUserRights();
@@ -3027,6 +3036,7 @@ MOUNTVOL drive: /S
     io.writeLine('See log %windir%\\security\\logs\\scesrv.log for detail info.');
     if (WS.sec && WS.sec.recordPrivilegeQuery)
       WS.sec.recordPrivilegeQuery('secedit-export', cfg, identity, true);
+    if (WS.sec.recordLsa) WS.sec.recordLsa('secedit-export', cfg, true, identity);
     return 0;
   });
 
@@ -3260,7 +3270,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['lsa-inspector', 'lsainspector', 'LSA Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],

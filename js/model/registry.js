@@ -481,6 +481,16 @@
           };
         }
       }
+      const lsaKey = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa';
+      if (!getValue(lsaKey, 'Authentication Packages'))
+        setValue(lsaKey, 'Authentication Packages', 'REG_MULTI_SZ', ['msv1_0']);
+      if (!getValue(lsaKey, 'Security Packages'))
+        setValue(lsaKey, 'Security Packages', 'REG_MULTI_SZ',
+          ['kerberos', 'msv1_0', 'schannel', 'wdigest', 'tspkg', 'pku2u']);
+      if (!getValue(lsaKey, 'Notification Packages'))
+        setValue(lsaKey, 'Notification Packages', 'REG_MULTI_SZ', []);
+      if (!getValue(lsaKey, 'RunAsPPL'))
+        setValue(lsaKey, 'RunAsPPL', 'REG_DWORD', 0);
       if (state.seeded && getValue(cv, 'UBR')) return;
       const m = WS.kvm && WS.kvm.machine ? WS.kvm.machine() : null;
       const ws = !!m && (m.kind === 'windows-workstation' || m.osProfileId === 'windows-11-workstation');
