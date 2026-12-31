@@ -157,6 +157,21 @@ describe('M2 SAM hive authority', () => {
     registry.dispose();
   });
 
+  it('case-only rename updates the Names index casing without replacing the key', async () => {
+    const { machine, sam } = setup();
+    await sam.ensureDefaultSam(labId, 'server-01', { username:'alice', password:'WinLab2026!' });
+    const registry = new RegistryEngine(machine('server-01'));
+    const namesKey = () => registry.state.sam.keys.find(k => k.name === 'Names')!;
+    const before = registry.state.sam.keys.find(k => k.parentId === namesKey().id && k.name === 'alice')!;
+    expect(before).toBeDefined();
+    await sam.renameUser(labId, 'server-01', 'alice', 'Alice');
+    const after = registry.state.sam.keys.find(k => k.parentId === namesKey().id
+      && k.name.toLowerCase() === 'alice')!;
+    expect(after.id).toBe(before.id);
+    expect(after.name).toBe('Alice');
+    registry.dispose();
+  });
+
   it('rejects protected-hive writes through both public opens and pre-granted handles, auditing denials', async () => {
     const { machine, sam } = setup();
     await sam.ensureDefaultSam(labId,'server-01',{username:'alice',password:'WinLab2026!'});

@@ -140,6 +140,8 @@ export function saveSamToHive(state: HiveState, sam: LocalSamState, now: number)
   // Describe the intended logical structure independently of the live keys.
   // This temporary value is never persisted or used as a second authority.
   const desired = emptyHive();
+  // The hive root is not SAM-owned data; reconciliation must not wipe it.
+  desired.keys[0].values = structuredClone(root.values);
   const create = (parentId: string, name: string): RegistryKey => {
     const key: RegistryKey = { id: String(desired.nextId++), parentId, name, lastWriteTime: now, values: [] };
     desired.keys.push(key);
@@ -205,6 +207,12 @@ export function saveSamToHive(state: HiveState, sam: LocalSamState, now: number)
     state.keys.splice(state.keys.indexOf(key), 1);
   };
   const sync = (actual: RegistryKey, template: RegistryKey): void => {
+    // A case-only rename keeps the same key object but must update its name
+    // (e.g. the Users\Names index entry), or the view shows the old casing.
+    if (actual.name !== template.name && fold(actual.name) === fold(template.name)) {
+      actual.name = template.name;
+      actual.lastWriteTime = now;
+    }
     if (!sameValues(actual.values, template.values)) {
       actual.values = structuredClone(template.values);
       actual.lastWriteTime = now;
