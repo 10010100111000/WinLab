@@ -447,7 +447,7 @@
       const side = n.side;
       if (n.kind === 'security') {
         const local = t.kind === 'local';
-        return { columns: [{ key: 'name', label: 'Policy', width: 380, value: d => d.name }, { key: 'value', label: local ? 'Security Setting' : 'Policy Setting', width: 260, value: d => valueText(t, d) }],
+        return { columns: [{ key: 'name', label: 'Policy', width: 380, value: d => d.name }, { key: 'value', label: local ? 'Security Setting' : 'Policy Setting', width: 260, value: d => valueText(t, d), render: d => { const v = valueText(t, d); if (d.kind !== 'accounts' || v === 'Not Defined' || v === 'Not Applicable') return v; const el = h('span.lv-t'); el.setAttribute('data-i18n-exclude', ''); el.textContent = v; return el; } }],
           rows: () => CAT.inNode(n.id), getId: d => d.key, icon: () => ICON.secSetting, multi: false, sortKey: 'name',
           onActivate: d => securityDialog(t, side, d.key), properties: d => securityDialog(t, side, d.key), menu: () => [] };
       }

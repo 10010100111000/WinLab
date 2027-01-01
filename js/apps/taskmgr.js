@@ -470,10 +470,10 @@
       frame('Details');
       detailsList = WS.ui.listView({
         columns: [{ key: 'name', label: 'Name', width: 200, render: r => h('span.tm-dname', h('span.tm-rowico', { html: r.p.kind === 'app' ? ROW_ICONS.app : ROW_ICONS.windows }), r.name) },
-          { key: 'pid', label: 'PID', width: 60, align: 'right', type: 'num' }, { key: 'status', label: 'Status', width: 90 }, { key: 'user', label: 'User name', width: 120 },
+          { key: 'pid', label: 'PID', width: 60, align: 'right', type: 'num' }, { key: 'status', label: 'Status', width: 90 }, { key: 'user', label: 'User name', width: 120, data: true },
           { key: 'cpu', label: 'CPU', width: 46, align: 'right', type: 'num', render: r => twoDigit(r.cpu) },
           { key: 'mem', label: 'Memory (active private working set)', width: 120, align: 'right', type: 'num', render: r => Math.round(r.mem).toLocaleString('en-US') + ' K' },
-          { key: 'arch', label: 'Architecture', width: 80 }, { key: 'session', label: 'Session ID', width: 70, align: 'right', type: 'num' }, { key: 'threads', label: 'Threads', width: 60, align: 'right', type: 'num' }, { key: 'handles', label: 'Handles', width: 60, align: 'right', type: 'num' }, { key: 'cmdline', label: 'Command line', width: 320 }, { key: 'imagepath', label: 'Image path name', width: 280 }, { key: 'desc', label: 'Description', width: 260 }],
+          { key: 'arch', label: 'Architecture', width: 80 }, { key: 'session', label: 'Session ID', width: 70, align: 'right', type: 'num' }, { key: 'threads', label: 'Threads', width: 60, align: 'right', type: 'num' }, { key: 'handles', label: 'Handles', width: 60, align: 'right', type: 'num' }, { key: 'cmdline', label: 'Command line', width: 320, data: true }, { key: 'imagepath', label: 'Image path name', width: 280, data: true }, { key: 'desc', label: 'Description', width: 260 }],
         rows: detailsRows, getId: r => r.id, sortKey: 'name', sortDir: 1,
         onSelect: rows => { tm.sel.details = rows[0] ? rows[0].id : null; setCommands(detailCommands()); },
         onContext: (rows, x, y) => { if (rows[0]) WS.ui.contextMenu(x, y, detailMenu(rows[0].p)); },
@@ -520,8 +520,8 @@
     function openServices() {
       frame('Services');
       svcList = WS.ui.listView({
-        columns: [{ key: 'name', label: 'Name', width: 170, render: r => h('span.tm-dname', h('span.tm-rowico', { html: ROW_ICONS.service }), r.name) }, { key: 'pid', label: 'PID', width: 60, align: 'right', type: 'num', render: r => (r.pid ? String(r.pid) : '') },
-          { key: 'description', label: 'Description', width: 300 }, { key: 'status', label: 'Status', width: 80 }, { key: 'group', label: 'Group', width: 200 }],
+        columns: [{ key: 'name', label: 'Name', width: 170, render: r => { const s = h('span.tm-dname', h('span.tm-rowico', { html: ROW_ICONS.service })); const tx = h('span'); tx.setAttribute('data-i18n-exclude', ''); tx.textContent = r.name; s.appendChild(tx); return s; } }, { key: 'pid', label: 'PID', width: 60, align: 'right', type: 'num', render: r => (r.pid ? String(r.pid) : '') },
+          { key: 'description', label: 'Description', width: 300 }, { key: 'status', label: 'Status', width: 80 }, { key: 'group', label: 'Group', width: 200, data: true }],
         rows: () => WS.svc.list().filter(s => !tm.search || s.name.toLowerCase().includes(tm.search) || s.display.toLowerCase().includes(tm.search))
           .map(s => ({ id: s.name, name: s.name, pid: s.status === 'Running' ? WS.proc.pidOfService(s.name) : 0, description: s.display, status: s.status, group: groupOf(s) })),
         getId: r => r.id, sortKey: 'name', sortDir: 1,
@@ -553,7 +553,7 @@
     function openStartup() {
       frame('Startup apps');
       startList = WS.ui.listView({
-        columns: [{ key: 'name', label: 'Name', width: 260, render: r => h('span.tm-dname', h('span.tm-rowico', { html: ROW_ICONS.app }), r.name) }, { key: 'publisher', label: 'Publisher', width: 200 },
+        columns: [{ key: 'name', label: 'Name', width: 260, render: r => { const s = h('span.tm-dname', h('span.tm-rowico', { html: ROW_ICONS.app })); const tx = h('span'); tx.setAttribute('data-i18n-exclude', ''); tx.textContent = r.name; s.appendChild(tx); return s; } }, { key: 'publisher', label: 'Publisher', width: 200, data: true },
           { key: 'status', label: 'Status', width: 100 }, { key: 'impact', label: 'Startup impact', width: 120 }],
         rows: () => WS.proc.startupApps().filter(e => !tm.search || e.name.toLowerCase().includes(tm.search) || (e.publisher || '').toLowerCase().includes(tm.search))
           .map(e => ({ id: e.id, name: e.name, publisher: e.publisher, status: e.enabled ? 'Enabled' : 'Disabled', impact: e.impact || 'Not measured', e })),
@@ -653,7 +653,7 @@
         getId: r => r.id, sortKey: 'name', sortDir: 1
       });
       body.append(note, list.el);
-      setCommands([{ label: 'Delete usage history', icon: 'trash', action: () => { prefs().appHistorySince = new Date().toISOString(); WS.store.changed('taskmgr'); note.textContent = `Resource usage since ${U.fmtDate(new Date())} for current user account.`; } }]);
+      setCommands([{ label: 'Delete usage history', icon: 'trash', action: () => { prefs().appHistorySince = new Date().toISOString(); WS.store.changed('taskmgr'); note.textContent = ''; note.appendChild(h('span', `Resource usage since ${U.fmtDate(new Date())} for current user account.`)); } }]);
     }
 
     /* ================================================================ Performance */

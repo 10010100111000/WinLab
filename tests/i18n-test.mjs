@@ -245,3 +245,91 @@ test('batch 1: Zone is never 区域 and UAC uses 帐户', () => {
   assert.equal(t('Language & region'), '语言和区域');
   assert.equal(t('User Account Control'), '用户帐户控制');
 });
+
+test('batch 2: taskmgr / explorer / notepad strings translate; English stays clean', () => {
+  const { WS } = createGuest('zh');
+  const t = WS.i18n.t;
+  assert.equal(t('Processes'), '进程');
+  assert.equal(t('App history'), '应用历史记录');
+  assert.equal(t('Startup apps'), '启动应用');
+  assert.equal(t('End task'), '结束任务');
+  assert.equal(t('Run new task'), '运行新任务');
+  assert.equal(t('Memory (active private working set)'), '内存(活动的专用工作集)');
+  assert.equal(t('Command line'), '命令行');
+  assert.equal(t('Efficiency mode'), '效率模式');
+  assert.equal(t('Up time'), '正常运行时间');
+  assert.equal(t('Devices and drives'), '设备和驱动器');
+  assert.equal(t('Original Location'), '原始位置');
+  assert.equal(t('Contains:'), '包含：');
+  assert.equal(t('Read-only'), '只读');
+  assert.equal(t("Don't Save"), '不保存');
+  assert.equal(t('Go To Line'), '转到行');
+  assert.equal(t('Select All'), '全选');
+  assert.equal(t('Time/Date'), '时间/日期');
+  assert.equal(t('The user name or password is incorrect.'), '用户名或密码不正确。');
+  WS.i18n.setLang('en');
+  assert.equal(t('Processes'), 'Processes');
+  assert.equal(t('End task'), 'End task');
+  assert.equal(t("Don't Save"), "Don't Save");
+});
+
+test('batch 2: composite strings pattern-translate, data segments stay data', () => {
+  const { WS } = createGuest('zh');
+  const t = WS.i18n.t;
+  assert.equal(t('Do you want to end explorer.exe?'), '是否结束 explorer.exe？');
+  assert.equal(t('Do you want to end the process tree of svchost.exe?'),
+    '是否结束 svchost.exe 的进程树？');
+  assert.equal(t('Service Host: Windows Update'), '服务主机：Windows 更新');
+  assert.equal(t('Disk 0 (C:)'), '磁盘 0 (C:)');
+  assert.equal(t('Apps (3)'), '应用 (3)');
+  assert.equal(t('Background processes (12)'), '后台进程 (12)');
+  // A data name ending in a count is not a group header.
+  assert.equal(t('report (2)'), 'report (2)');
+  assert.equal(t('3 items    1 item selected'), '3 个项目    1 个项目被选中');
+  assert.equal(t('12.3 GB free of 40.0 GB'), '12.3 GB 可用，共 40.0 GB');
+  assert.equal(t('1,024 Files, 3 Folders'), '1,024 个文件，3 个文件夹');
+  assert.equal(t('You need permission to perform this action.\n\nreport.txt'),
+    '你需要权限才能执行此操作。\n\nreport.txt');
+  assert.equal(t('Untitled - Notepad'), '无标题 - 记事本');
+  assert.equal(t('*note.txt - Notepad'), '*note.txt - 记事本');
+  assert.equal(t('Do you want to save changes to C:\\Users\\Guest\\note.txt?'),
+    '是否将更改保存到 C:\\Users\\Guest\\note.txt？');
+  assert.equal(t('Ln 3, Col 5      100%'), '第 3 行，第 5 列      100%');
+  assert.equal(t('Filtered: Log: System; Levels: Error, Warning; Source: ; Event ID: 7036. Number of events: 1,234'),
+    '已筛选：日志：系统；级别：错误，警告；来源：；事件 ID：7036。事件数：1,234');
+  assert.equal(t('Copy Details as Text'), '将详细信息复制为文本');
+  assert.equal(t('Event Xml:'), '事件 Xml：');
+  // Reverse: switching back restores the exact English composites.
+  assert.equal(WS.i18n.translateRendered('应用 (3)', 'en'), 'Apps (3)');
+  assert.equal(WS.i18n.translateRendered('是否结束 explorer.exe？', 'en'),
+    'Do you want to end explorer.exe?');
+  assert.equal(WS.i18n.translateRendered('无标题 - 记事本', 'en'), 'Untitled - Notepad');
+  assert.equal(WS.i18n.translateRendered(
+    '已筛选：日志：系统；级别：错误，警告；来源：；事件 ID：7036。事件数：1,234', 'en'),
+    'Filtered: Log: System; Levels: Error, Warning; Source: ; Event ID: 7036. Number of events: 1,234');
+});
+
+test('batch 2: gpme/secpol Lab subset names, values and window name', () => {
+  const { WS } = createGuest('zh');
+  const t = WS.i18n.t;
+  assert.equal(t('Local Security Policy'), '本地安全策略');
+  assert.equal(t('Security Options'), '安全选项');
+  assert.equal(t('Enforce password history'), '强制密码历史');
+  assert.equal(t('Account lockout threshold'), '帐户锁定阈值');
+  assert.equal(t('Audit logon events'), '审核登录事件');
+  assert.equal(t('Allow log on locally'), '允许在本地登录');
+  assert.equal(t('Deny log on as a batch job'), '拒绝作为批处理作业登录');
+  assert.equal(t('Take ownership of files or other objects'), '取得文件或其他对象的所有权');
+  assert.equal(t('User Account Control: Run all administrators in Admin Approval Mode'),
+    '用户帐户控制: 以管理员批准模式运行所有管理员');
+  assert.equal(t('Prompt for consent on the secure desktop'), '在安全桌面上提示同意');
+  assert.equal(t('42 days'), '42 天');
+  assert.equal(t('5 invalid logon attempts'), '5 次无效登录尝试');
+  assert.equal(t('Change the time zone Properties'), '更改时区 属性');
+  // Account/group names are data, never translated.
+  assert.equal(t('Guest'), 'Guest');
+  assert.equal(t('Users Properties'), 'Users 属性');
+  WS.i18n.setLang('en');
+  assert.equal(t('Local Security Policy'), 'Local Security Policy');
+  assert.equal(t('Allow log on locally'), 'Allow log on locally');
+});

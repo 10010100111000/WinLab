@@ -3252,6 +3252,320 @@
     'Are you sure you want to permanently delete this folder?': '确实要永久删除此文件夹吗？',
     'Are you sure you want to permanently delete this file?': '确实要永久删除此文件吗？',
     'Are you sure you want to permanently delete these {count} items?': '确实要永久删除这 {count} 个项目吗？',
+    // ---- batch 2 localization: taskmgr / explorer / eventvwr shell /
+    //      gpme-secpol Lab subset (UAC, password/lockout, user rights,
+    //      audit) / notepad / UAC ----
+    'Processes': '进程',
+    'App history': '应用历史记录',
+    'Startup apps': '启动应用',
+    'End task': '结束任务',
+    'Run new task': '运行新任务',
+    'Create new task': '创建新任务',
+    'Type a name, publisher, or PID to search': '输入名称、发布者或 PID 进行搜索',
+    'Open navigation': '打开导航',
+    'Background processes': '后台进程',
+    'Windows processes': 'Windows 进程',
+    'Memory': '内存',
+    'Efficiency mode': '效率模式',
+    'Not responding': '无响应',
+    'Suspended': '已暂停',
+    'This process is suspended to help improve system performance.': '此进程已暂停，以帮助提高系统性能。',
+    'Group by type': '按类型分组',
+    'Expand all': '全部展开',
+    'Collapse all': '全部折叠',
+    'Values': '值',
+    'Percents': '百分比',
+    'Provide feedback': '提供反馈',
+    'Search online': '联机搜索',
+    'Open Services': '打开“服务”',
+    'Open services': '打开“服务”',
+    'Go to details': '转到详细信息',
+    'Switch to': '切换到',
+    'Bring to front': '置于前端',
+    'Create memory dump file': '创建内存转储文件',
+    'Open file location': '打开文件所在位置',
+    'Memory (active private working set)': '内存(活动的专用工作集)',
+    'Architecture': '体系结构',
+    'Session ID': '会话 ID',
+    'Threads': '线程',
+    'Handles': '句柄',
+    'Command line': '命令行',
+    'Image path name': '映像路径名称',
+    'End process tree': '结束进程树',
+    'End process': '结束进程',
+    'Set priority': '设置优先级',
+    'Realtime': '实时',
+    'High': '高',
+    'Above normal': '高于正常',
+    'Normal': '正常',
+    'Below normal': '低于正常',
+    'Low': '低',
+    'Set affinity': '设置相关性',
+    'Analyze wait chain': '分析等待链',
+    'UAC virtualization': 'UAC 虚拟化',
+    'Go to service(s)': '转到服务',
+    'Publisher': '发布者',
+    'Startup impact': '启动影响',
+    'Not measured': '未测量',
+    'There are no startup items to display.': '没有要显示的启动项。',
+    'Manage user accounts': '管理用户帐户',
+    'Collapse': '折叠',
+    'Expand': '展开',
+    'Sign off': '注销',
+    'Send message': '发送消息',
+    'Message title:': '消息标题：',
+    'Message:': '消息：',
+    'Are you sure you want to disconnect the selected user?': '确定要断开所选用户的连接吗？',
+    'You are about to disconnect your own session. Your programs keep running, and you can sign in again to reconnect.': '你即将断开自己的会话。程序将继续运行，你可以重新登录以重新连接。',
+    'Disconnect user': '断开用户连接',
+    'Are you sure you want to sign off the selected user?': '确定要注销所选用户吗？',
+    'Any unsaved data will be lost.': '任何未保存的数据都将丢失。',
+    'Sign out user': '注销用户',
+    'CPU time': 'CPU 时间',
+    'Metered network': '按流量计费的网络',
+    'Tiles': '磁贴',
+    'Delete usage history': '删除使用历史记录',
+    'Local Security Authority Process': '本地安全机构进程',
+    'System interrupts': '系统中断',
+    'System Idle Process': '系统空闲进程',
+    'More options': '更多选项',
+    'Open Resource Monitor': '打开资源监视器',
+    'Change graph to': '将图形更改为',
+    'Overall utilization': '总体利用率',
+    'Logical processors': '逻辑处理器',
+    '% Utilization': '% 利用率',
+    '60 seconds': '60 秒',
+    'Utilization': '利用率',
+    'Speed': '速度',
+    'Up time': '正常运行时间',
+    'Base speed:': '基准速度：',
+    'Sockets:': '插槽：',
+    'Virtual processors:': '虚拟处理器：',
+    'Virtual machine:': '虚拟机：',
+    'L1 cache:': '一级缓存：',
+    'Memory usage': '内存使用情况',
+    'Memory composition': '内存构成',
+    'In use (Compressed)': '使用中(已压缩)',
+    'Committed': '已提交',
+    'Cached': '已缓存',
+    'Paged pool': '分页池',
+    'Non-paged pool': '非分页池',
+    'Slots used:': '已用插槽：',
+    'Hardware reserved:': '为硬件保留的内存：',
+    'Active time': '活动时间',
+    'Disk transfer rate': '磁盘传输速率',
+    'Average response time': '平均响应时间',
+    'Read speed': '读取速度',
+    'Write speed': '写入速度',
+    'Formatted:': '已格式化：',
+    'System disk:': '系统磁盘：',
+    'Page file:': '页面文件：',
+    'Microsoft Virtual Disk': 'Microsoft 虚拟磁盘',
+    'Throughput': '吞吐量',
+    'Send': '发送',
+    'Receive': '接收',
+    'Adapter name:': '适配器名称：',
+    'Connection type:': '连接类型：',
+    'IPv4 address:': 'IPv4 地址：',
+    'Default start page': '默认启动页',
+    'Choose which page to show when Task Manager opens': '选择任务管理器打开时显示的页面',
+    'Real time update speed': '实时更新速度',
+    'Choose how often Task Manager updates its data': '选择任务管理器更新数据的频率',
+    'Window management': '窗口管理',
+    'Always on top': '始终位于顶部',
+    'Minimize on use': '使用时最小化',
+    'Hide when minimized': '最小化时隐藏',
+    'Other options': '其他选项',
+    'Show full account name': '显示完整帐户名',
+    'Show history for all processes': '显示所有进程的历史记录',
+    'Ask me before applying Efficiency mode': '应用效率模式前询问我',
+    'Unable to terminate process': '无法终止进程',
+    'The operation could not be completed.\n\nAccess is denied.': '无法完成操作。\n\n拒绝访问。',
+    'Abandon unsaved data and shut down.': '放弃未保存的数据并关机。',
+    'Ending this process will shut down the operating system immediately. You will lose unsaved data. Are you sure you want to continue?': '结束此进程将立即关闭操作系统。你将丢失未保存的数据。确定要继续吗？',
+    'If open programs or processes are associated with this process tree, they will close and you will lose any unsaved data. If you end a system process, it might result in system instability. Are you sure you want to continue?': '如果打开的程序或进程与此进程树关联，它们将关闭，你将丢失任何未保存的数据。如果结束系统进程，可能会导致系统不稳定。确定要继续吗？',
+    'If an open program is associated with this process, it will close and you will lose any unsaved data. If you end a system process, it might result in system instability. Are you sure you want to continue?': '如果打开的程序与此进程关联，它将关闭，你将丢失任何未保存的数据。如果结束系统进程，可能会导致系统不稳定。确定要继续吗？',
+    'Changing the priority of certain processes could cause system instability.': '更改某些进程的优先级可能会导致系统不稳定。',
+    'Change priority': '更改优先级',
+    'Unable to change priority': '无法更改优先级',
+    'Don’t ask me again': '不再询问',
+    'Turn on Efficiency mode?': '启用效率模式？',
+    'Efficiency mode will lower process priority and improve power efficiency but may cause instability for certain processes.': '效率模式将降低进程优先级并提高电源效率，但可能导致某些进程不稳定。',
+    'Turn on Efficiency mode': '启用效率模式',
+    'Unable to access or set process affinity': '无法访问或设置进程相关性',
+    'Processor affinity': '处理器相关性',
+    '<All Processors>': '<所有处理器>',
+    'The process must have affinity with at least one processor.': '进程必须至少与一个处理器相关联。',
+    'Dumping process': '转储进程',
+    'Dumping process...': '正在转储进程...',
+    'Unable to create dump file': '无法创建转储文件',
+    'The file has been successfully created.': '文件已成功创建。',
+    'Unable to start service.': '无法启动服务。',
+    'Unable to stop service.': '无法停止服务。',
+    'Programs (*.exe;*.pif;*.com;*.bat;*.cmd)': '程序(*.exe;*.pif;*.com;*.bat;*.cmd)',
+    'Type of file:': '文件类型：',
+    'Application (.exe)': '应用程序(.exe)',
+    'Attributes:': '属性：',
+    'Read-only': '只读',
+    'Hidden': '隐藏',
+    'File description': '文件描述',
+    'File version': '文件版本',
+    'Product name': '产品名称',
+    'Product version': '产品版本',
+    'Copyright': '版权',
+    'Original filename': '原始文件名',
+    'Devices and drives': '设备和驱动器',
+    'Restore all items': '还原所有项目',
+    'Restore the selected items': '还原所选项目',
+    'Original Location': '原始位置',
+    'Date Deleted': '删除日期',
+    'Contains:': '包含：',
+    'Mounted Volume': '已装载的卷',
+    'Target:': '目标：',
+    'You need permission to perform this action.': '你需要权限才能执行此操作。',
+    'Moving': '正在移动',
+    'Copying': '正在复制',
+    'Skip': '跳过',
+    "A file name can't contain any of the following characters:\n\\ / : * ? \" < > |": '文件名不能包含以下任何字符：\n\\ / : * ? " < > |',
+    "You don't currently have permission to access this folder.\n\nClick Continue to permanently get access to this folder.": '你当前没有访问此文件夹的权限。\n\n单击“继续”以永久获取对此文件夹的访问权限。',
+    'The device is not ready.': '设备未就绪。',
+    'No items match your search.': '没有与搜索匹配的项目。',
+    'The Recycle Bin is empty.': '回收站为空。',
+    'Disconnected': '已断开连接',
+    'New ▾': '新建 ▾',
+    'View ▾': '查看 ▾',
+    'Copy Details as Text': '将详细信息复制为文本',
+    'Event Xml:': '事件 Xml：',
+    'Date:': '日期：',
+    'Local Security Policy': '本地安全策略',
+    'Security Options': '安全选项',
+    'Kerberos Policy': 'Kerberos 策略',
+    'Restricted Groups': '受限制的组',
+    'Advanced Audit Policy Configuration': '高级审核策略配置',
+    'Event Log': '事件日志',
+    'System Services': '系统服务',
+    'Registry': '注册表',
+    'No auditing': '无审核',
+    'Success, Failure': '成功，失败',
+    'Enforce password history': '强制密码历史',
+    'Maximum password age': '密码最长使用期限',
+    'Minimum password age': '密码最短使用期限',
+    'Minimum password length': '密码长度最小值',
+    'Minimum password length audit': '最小密码长度审核',
+    'Password must meet complexity requirements': '密码必须符合复杂性要求',
+    'Relax minimum password length limits': '放宽最小密码长度限制',
+    'Store passwords using reversible encryption': '用可还原的加密来存储密码',
+    'Account lockout duration': '帐户锁定时间',
+    'Account lockout threshold': '帐户锁定阈值',
+    'Allow Administrator account lockout': '允许管理员帐户锁定',
+    'Reset account lockout counter after': '重置帐户锁定计数器',
+    'Keep password history for:': '保留密码历史：',
+    'Password will expire in:': '密码将在以下天数后过期：',
+    'Password can be changed after:': '密码在以下天数后才能更改：',
+    'Password must be at least:': '密码长度至少为：',
+    'Audit passwords shorter than:': '审核短于以下长度的密码：',
+    'Account is locked out for:': '帐户锁定时间为：',
+    'Account will lock out after:': '帐户将在以下尝试次数后锁定：',
+    'Reset account lockout counter after:': '在以下时间后重置帐户锁定计数器：',
+    'characters': '个字符',
+    'passwords remembered': '个记住的密码',
+    'minutes': '分钟',
+    'invalid logon attempts': '次无效登录尝试',
+    'seconds': '秒',
+    'logons': '次登录',
+    'Audit account logon events': '审核帐户登录事件',
+    'Audit account management': '审核帐户管理',
+    'Audit directory service access': '审核目录服务访问',
+    'Audit logon events': '审核登录事件',
+    'Audit other logon/logoff events': '审核其他登录/注销事件',
+    'Audit object access': '审核对象访问',
+    'Audit policy change': '审核策略更改',
+    'Audit privilege use': '审核特权使用',
+    'Audit process tracking': '审核进程跟踪',
+    'Audit system events': '审核系统事件',
+    'Access Credential Manager as a trusted caller': '以受信任的调用者身份访问凭据管理器',
+    'Access this computer from the network': '从网络访问此计算机',
+    'Act as part of the operating system': '作为操作系统的一部分',
+    'Add workstations to domain': '将工作站添加到域',
+    'Adjust memory quotas for a process': '调整进程的内存配额',
+    'Allow log on locally': '允许在本地登录',
+    'Allow log on through Remote Desktop Services': '允许通过远程桌面服务登录',
+    'Back up files and directories': '备份文件和目录',
+    'Bypass traverse checking': '绕过遍历检查',
+    'Change the system time': '更改系统时间',
+    'Change the time zone': '更改时区',
+    'Create a pagefile': '创建页面文件',
+    'Create a token object': '创建令牌对象',
+    'Create global objects': '创建全局对象',
+    'Create permanent shared objects': '创建永久共享对象',
+    'Create symbolic links': '创建符号链接',
+    'Debug programs': '调试程序',
+    'Deny access to this computer from the network': '拒绝从网络访问此计算机',
+    'Deny log on as a batch job': '拒绝作为批处理作业登录',
+    'Deny log on as a service': '拒绝作为服务登录',
+    'Deny log on locally': '拒绝本地登录',
+    'Deny log on through Remote Desktop Services': '拒绝通过远程桌面服务登录',
+    'Enable computer and user accounts to be trusted for delegation': '启用计算机和用户帐户被信任为可以委派',
+    'Force shutdown from a remote system': '从远程系统强制关机',
+    'Generate security audits': '生成安全审核',
+    'Impersonate a client after authentication': '身份验证后模拟客户端',
+    'Increase a process working set': '增加进程工作集',
+    'Increase scheduling priority': '提高计划优先级',
+    'Load and unload device drivers': '加载和卸载设备驱动程序',
+    'Lock pages in memory': '锁定内存中的页',
+    'Log on as a batch job': '作为批处理作业登录',
+    'Log on as a service': '作为服务登录',
+    'Manage auditing and security log': '管理审核和安全日志',
+    'Modify an object label': '修改对象标签',
+    'Modify firmware environment values': '修改固件环境值',
+    'Obtain an impersonation token for another user in the same session': '获取同一会话中另一用户的模拟令牌',
+    'Perform volume maintenance tasks': '执行卷维护任务',
+    'Profile single process': '配置文件单一进程',
+    'Profile system performance': '配置文件系统性能',
+    'Remove computer from docking station': '从扩展坞中取出计算机',
+    'Replace a process level token': '替换进程级令牌',
+    'Restore files and directories': '还原文件和目录',
+    'Shut down the system': '关闭系统',
+    'Synchronize directory service data': '同步目录服务数据',
+    'Take ownership of files or other objects': '取得文件或其他对象的所有权',
+    'User Account Control: Admin Approval Mode for the Built-in Administrator account': '用户帐户控制: 内置管理员帐户的管理员批准模式',
+    'User Account Control: Behavior of the elevation prompt for administrators in Admin Approval Mode': '用户帐户控制: 管理员批准模式中管理员的提升提示行为',
+    'User Account Control: Behavior of the elevation prompt for standard users': '用户帐户控制: 标准用户的提升提示行为',
+    'User Account Control: Switch to the secure desktop when prompting for elevation': '用户帐户控制: 提升时切换到安全桌面',
+    'User Account Control: Run all administrators in Admin Approval Mode': '用户帐户控制: 以管理员批准模式运行所有管理员',
+    'User Account Control: Allow local accounts to use full administrator token over the network': '用户帐户控制: 允许本地帐户通过网络使用完整的管理员令牌',
+    'User Account Control: Virtualize file and registry write failures to per-user locations': '用户帐户控制: 将文件和注册表写入失败虚拟化到每用户位置',
+    'Elevate without prompting': '不提示，直接提升',
+    'Prompt for credentials on the secure desktop': '在安全桌面上提示输入凭据',
+    'Prompt for consent on the secure desktop': '在安全桌面上提示同意',
+    'Prompt for credentials': '提示输入凭据',
+    'Prompt for consent': '提示同意',
+    'Prompt for consent for non-Windows binaries': '提示同意非 Windows 二进制文件',
+    'Automatically deny elevation requests': '自动拒绝提升请求',
+    'Untitled': '无标题',
+    "Don't Save": '不保存',
+    "You don't have permission to save in this location. Contact the administrator to obtain permission.": '你没有在此位置保存的权限。请与管理员联系以获取权限。',
+    'Go To Line': '转到行',
+    'Line number:': '行号：',
+    'Go To': '转到',
+    'The line number is beyond the total number of lines': '行号超出了总行数',
+    'Text Documents (*.txt)': '文本文档(*.txt)',
+    'New Window': '新建窗口',
+    'Save As...': '另存为...',
+    'Page Setup...': '页面设置...',
+    'Print...': '打印...',
+    'Exit': '退出',
+    'Undo': '撤消',
+    'Go To...': '转到...',
+    'Select All': '全选',
+    'Time/Date': '时间/日期',
+    'Word Wrap': '自动换行',
+    'Font...': '字体...',
+    'Status Bar': '状态栏',
+    'About Notepad': '关于记事本',
+    'Microsoft Windows\nNotepad': 'Microsoft Windows\n记事本',
+    'Windows Server 2025 Lab Simulator - a training mock-up, not affiliated with Microsoft.': 'Windows Server 2025 实验模拟器 - 培训模拟，与 Microsoft 无关。',
+    'Send message...': '发送消息...', 'Open...': '打开...',
   };
 
   // Composite titles built by concatenation, which no whole-string entry
@@ -3269,6 +3583,15 @@
     'DIALUP', 'REMOTE INTERACTIVE LOGON', 'This Organization', 'Backup Operators',
     'Remote Desktop Users', 'Power Users', 'Replicator', 'Account Operators',
     'Server Operators', 'Print Operators', 'DnsAdmins', 'DnsUpdateProxy']);
+  // Batch-2 composite strings (taskmgr / explorer / eventvwr / gpme /
+  // notepad): sentences and labels built by concatenation with a data
+  // segment (process/file/account name, count, size, date). The data
+  // segment passes through untranslated (seg() only maps known UI words
+  // and never DATA_NAMES); patternEn mirrors each rule so switching back
+  // to English restores the exact source string.
+  const UNIT_ZH = { days: '天', minutes: '分钟', seconds: '秒', characters: '个字符',
+    'passwords remembered': '个记住的密码', 'invalid logon attempts': '次无效登录尝试', logons: '次登录' };
+  const UNIT_EN = Object.fromEntries(Object.entries(UNIT_ZH).map(([en, zh]) => [zh, en]));
   function patternZh(s) {
     const seg = x => (DATA_NAMES.has(x) ? x : ZH[x] || x);
     if (s.startsWith('Administrator: ')) return '管理员: ' + seg(s.slice('Administrator: '.length));
@@ -3276,6 +3599,81 @@
     // name is data and passes through untranslated.
     const forTitle = (prefix, suffix) => (s.startsWith(prefix) && s.length > prefix.length
       ? seg(s.slice(prefix.length)) + suffix : null);
+    let m;
+    // --- taskmgr confirmations / dialogs ---
+    if ((m = s.match(/^Do you want to end the system process '(.+)'\?$/))) return `是否结束系统进程“${m[1]}”？`;
+    if ((m = s.match(/^Do you want to end the process tree of (.+)\?$/))) return `是否结束 ${m[1]} 的进程树？`;
+    if ((m = s.match(/^Do you want to end (.+)\?$/))) return `是否结束 ${m[1]}？`;
+    if ((m = s.match(/^Do you want to change the priority of (.+)\?$/))) return `是否更改 ${m[1]} 的优先级？`;
+    if ((m = s.match(/^Which processors are allowed to run "(.+)"\?$/))) return `允许哪些处理器运行“${m[1]}”？`;
+    if ((m = s.match(/^One or more threads of (.+) are waiting to finish network I\/O\.$/))) return `${m[1]} 的一个或多个线程正在等待完成网络 I/O。`;
+    if ((m = s.match(/^(\S+) is running normally\.$/))) return `${m[1]} 正在正常运行。`;
+    if ((m = s.match(/^Thread: (\d+)  Waiting on network I\/O$/))) return `线程：${m[1]}  正在等待网络 I/O`;
+    if ((m = s.match(/^The operation could not be completed\.\n\n([\s\S]+)$/))) return `无法完成操作。\n\n${seg(m[1])}`;
+    if ((m = s.match(/^Windows cannot find '(.+)'\. Make sure you typed the name correctly, and then try again\.$/))) return `Windows 找不到“${m[1]}”。请确保名称输入正确，然后重试。`;
+    if ((m = s.match(/^Service Host: (.+)$/))) return `服务主机：${seg(m[1])}`;
+    if ((m = s.match(/^Disk (\d+) \(([^)]*)\)$/))) return `磁盘 ${m[1]} (${m[2]})`;
+    if ((m = s.match(/^Unknown\n(\d+%)$/))) return `未知\n${m[1]}`;
+    if (s.startsWith('Ethernet\n')) return '以太网\n' + s.slice('Ethernet\n'.length);
+    if ((m = s.match(/^Resource usage since (.+) for current user account\.$/))) return `自 ${m[1]} 以来当前用户帐户的资源使用情况。`;
+    // Group header / child count: only when the label itself is a known
+    // UI word ('Apps (3)'), never for a data name ending in a count.
+    if ((m = s.match(/^(.+) \((\d+)\)$/)) && ZH[m[1]] && !DATA_NAMES.has(m[1])) return `${ZH[m[1]]} (${m[2]})`;
+    // --- explorer ---
+    if ((m = s.match(/^(.+) is not accessible\. You might not have permission to use this network resource\. Contact the administrator of this server to find out if you have access permissions\.\n\n([\s\S]+)$/)))
+      return `${m[1]} 不可访问。你可能没有权限使用此网络资源。请与此服务器的管理员联系，以了解你是否有访问权限。\n\n${m[2]}`;
+    if ((m = s.match(/^(.+) is not accessible\.\n\n([\s\S]+)$/))) return `${m[1]} 不可访问。\n\n${seg(m[2])}`;
+    if ((m = s.match(/^Windows can't find '(.+)'\. Check the spelling and try again\.$/))) return `Windows 找不到“${m[1]}”。请检查拼写，然后重试。`;
+    if ((m = s.match(/^Windows can't open this file:\n\nFile: (.+)\n\nThere is no app associated with this file type in the lab simulator\.$/)))
+      return `Windows 无法打开此文件：\n\n文件：${m[1]}\n\n实验模拟器中没有与此文件类型关联的应用。`;
+    if ((m = s.match(/^There is already a file or folder with the name "(.+)" in this location\.$/))) return `此位置已存在名为“${m[1]}”的文件或文件夹。`;
+    if ((m = s.match(/^You need permission to perform this action\.\n\n([\s\S]+)$/))) return `你需要权限才能执行此操作。\n\n${m[1]}`;
+    if ((m = s.match(/^Are you sure you want to permanently delete this (folder|file)\?\n\n([\s\S]+)$/)))
+      return `确实要永久删除此${m[1] === 'folder' ? '文件夹' : '文件'}吗？\n\n${m[2]}`;
+    if ((m = s.match(/^Are you sure you want to permanently delete these (\d+) items\?$/))) return `确实要永久删除这 ${m[1]} 个项目吗？`;
+    if ((m = s.match(/^The destination already has a (folder|file) named "(.+)"\.$/)))
+      return `目标已包含名为“${m[2]}”的${m[1] === 'folder' ? '文件夹' : '文件'}。`;
+    if ((m = s.match(/^([\d,]+) Files, ([\d,]+) Folders$/))) return `${m[1]} 个文件，${m[2]} 个文件夹`;
+    if ((m = s.match(/^(.+?) ?\(([\d,]+) bytes\)$/))) return `${m[1]}（${m[2]} 字节）`;
+    if ((m = s.match(/^(.+) free of (.+)$/))) return `${m[1]} 可用，共 ${m[2]}`;
+    if ((m = s.match(/^(\d+) items?(?: {4}(\d+) items? selected)?$/)))
+      return `${m[1]} 个项目` + (m[2] ? `    ${m[2]} 个项目被选中` : '');
+    if ((m = s.match(/^(Local Disk|DVD Drive) \(([A-Z]:)\)$/)))
+      return `${m[1] === 'Local Disk' ? '本地磁盘' : 'DVD 驱动器'} (${m[2]})`;
+    // --- notepad ---
+    if ((m = s.match(/^(\*?)(.+) - Notepad$/))) return `${m[1]}${seg(m[2])} - 记事本`;
+    if ((m = s.match(/^Do you want to save changes to (.+)\?$/))) return `是否将更改保存到 ${m[1]}？`;
+    if ((m = s.match(/^Cannot find "(.+)"$/))) return `找不到“${m[1]}”`;
+    if ((m = s.match(/^(.+)\nCannot find the (.+) file\.\n\nCheck the file name and try again\.$/)))
+      return `${m[1]}\n找不到 ${m[2]} 文件。\n\n请检查文件名，然后重试。`;
+    if ((m = s.match(/^Ln (\d+), Col (\d+)([\s\S]*)$/))) return `第 ${m[1]} 行，第 ${m[2]} 列${m[3]}`;
+    // --- eventvwr shell ---
+    if ((m = s.match(/^Filtered: ([\s\S]+?)(?:\. Number of events: ([\d,]+))?$/))) {
+      const parts = m[1].split('; ').map(p => {
+        let q;
+        if ((q = p.match(/^Log: (.+)$/))) return '日志：' + seg(q[1]);
+        if ((q = p.match(/^Levels: (.+)$/))) return '级别：' + q[1].split(', ').map(seg).join('，');
+        if ((q = p.match(/^Source: (.*)$/))) return '来源：' + q[1];
+        if ((q = p.match(/^Event ID: (.+)$/))) return '事件 ID：' + q[1];
+        return p;
+      });
+      return '已筛选：' + parts.join('；') + (m[2] ? `。事件数：${m[2]}` : '');
+    }
+    if ((m = s.match(/^Number of events: ([\d,]+)$/))) return `事件数：${m[1]}`;
+    if ((m = s.match(/^Event Properties - Event (\d+), (.+)$/))) return `事件属性 - 事件 ${m[1]}，${m[2]}`;
+    if ((m = s.match(/^Log Properties - (.+) \(Type: (.+)\)$/))) return `日志属性 - ${seg(m[1])}（类型：${seg(m[2])}）`;
+    if ((m = s.match(/^Event (\d+), (.+)$/))) return `事件 ${m[1]}，${m[2]}`;
+    if ((m = s.match(/^Do you want to save "(.+)" before clearing it\?$/))) return `清除前是否保存“${m[1]}”？`;
+    if ((m = s.match(/^Are you sure you want to delete the (saved log|custom view) "(.+)"\?$/)))
+      return `确定要删除${m[1] === 'saved log' ? '保存的日志' : '自定义视图'}“${m[2]}”吗？`;
+    if ((m = s.match(/^Critical, Error, Warning and Information events for the (.+) role\.$/)))
+      return `${m[1]} 角色的严重、错误、警告和信息事件。`;
+    // --- gpme value displays ---
+    if ((m = s.match(/^(\d+) (days|minutes|seconds|characters|passwords remembered|invalid logon attempts|logons)$/)))
+      return `${m[1]} ${UNIT_ZH[m[2]]}`;
+    if ((m = s.match(/^Because the value of (.+) is now (.+), the settings for the following items will be changed to suggested values\.$/)))
+      return `由于 ${seg(m[1])} 的值现在为 ${patternZh(m[2]) || m[2]}，以下项目设置将更改为建议值。`;
+    if ((m = s.match(/^IP Security Policies on Active Directory \((.+)\)$/))) return `Active Directory 上的 IP 安全策略 (${m[1]})`;
     return forTitle('Advanced Security Settings for ', ' 的高级安全设置')
       ?? forTitle('Permission Entry for ', ' 的权限条目')
       ?? forTitle('Auditing Entry for ', ' 的审核条目')
@@ -3290,12 +3688,80 @@
   }
 
   // Reverse of patternZh, for switching an already-rendered composite
-  // title back to English.
+  // string back to English.
   function patternEn(part) {
     const seg = x => (DATA_NAMES.has(x) ? x : EN[x] || x);
     if (part.startsWith('管理员: ')) return 'Administrator: ' + seg(part.slice('管理员: '.length));
     const suffix = (zh, en) => (part.endsWith(zh) && part.length > zh.length
       ? en(seg(part.slice(0, -zh.length))) : null);
+    let m;
+    if ((m = part.match(/^是否结束系统进程“(.+)”？$/))) return `Do you want to end the system process '${m[1]}'?`;
+    if ((m = part.match(/^是否结束 (.+) 的进程树？$/))) return `Do you want to end the process tree of ${m[1]}?`;
+    if ((m = part.match(/^是否结束 (.+)？$/))) return `Do you want to end ${m[1]}?`;
+    if ((m = part.match(/^是否更改 (.+) 的优先级？$/))) return `Do you want to change the priority of ${m[1]}?`;
+    if ((m = part.match(/^允许哪些处理器运行“(.+)”？$/))) return `Which processors are allowed to run "${m[1]}"?`;
+    if ((m = part.match(/^(.+) 的一个或多个线程正在等待完成网络 I\/O。$/))) return `One or more threads of ${m[1]} are waiting to finish network I/O.`;
+    if ((m = part.match(/^(\S+) 正在正常运行。$/))) return `${m[1]} is running normally.`;
+    if ((m = part.match(/^线程：(\d+)  正在等待网络 I\/O$/))) return `Thread: ${m[1]}  Waiting on network I/O`;
+    if ((m = part.match(/^无法完成操作。\n\n([\s\S]+)$/))) return `The operation could not be completed.\n\n${seg(m[1])}`;
+    if ((m = part.match(/^Windows 找不到“(.+)”。请确保名称输入正确，然后重试。$/))) return `Windows cannot find '${m[1]}'. Make sure you typed the name correctly, and then try again.`;
+    if ((m = part.match(/^服务主机：(.+)$/))) return `Service Host: ${seg(m[1])}`;
+    if ((m = part.match(/^磁盘 (\d+) \(([^)]*)\)$/))) return `Disk ${m[1]} (${m[2]})`;
+    if ((m = part.match(/^未知\n(\d+%)$/))) return `Unknown\n${m[1]}`;
+    if (part.startsWith('以太网\n')) return 'Ethernet\n' + part.slice('以太网\n'.length);
+    if ((m = part.match(/^自 (.+) 以来当前用户帐户的资源使用情况。$/))) return `Resource usage since ${m[1]} for current user account.`;
+    if ((m = part.match(/^(.+) \((\d+)\)$/)) && EN[m[1]]) return `${({ '应用': 'Apps', '后台进程': 'Background processes', 'Windows 进程': 'Windows processes' })[m[1]] || EN[m[1]]} (${m[2]})`;
+    if ((m = part.match(/^(.+) 不可访问。你可能没有权限使用此网络资源。请与此服务器的管理员联系，以了解你是否有访问权限。\n\n([\s\S]+)$/)))
+      return `${m[1]} is not accessible. You might not have permission to use this network resource. Contact the administrator of this server to find out if you have access permissions.\n\n${m[2]}`;
+    if ((m = part.match(/^(.+) 不可访问。\n\n([\s\S]+)$/))) return `${m[1]} is not accessible.\n\n${seg(m[2])}`;
+    if ((m = part.match(/^Windows 找不到“(.+)”。请检查拼写，然后重试。$/))) return `Windows can't find '${m[1]}'. Check the spelling and try again.`;
+    if ((m = part.match(/^Windows 无法打开此文件：\n\n文件：(.+)\n\n实验模拟器中没有与此文件类型关联的应用。$/)))
+      return `Windows can't open this file:\n\nFile: ${m[1]}\n\nThere is no app associated with this file type in the lab simulator.`;
+    if ((m = part.match(/^此位置已存在名为“(.+)”的文件或文件夹。$/))) return `There is already a file or folder with the name "${m[1]}" in this location.`;
+    if ((m = part.match(/^你需要权限才能执行此操作。\n\n([\s\S]+)$/))) return `You need permission to perform this action.\n\n${m[1]}`;
+    if ((m = part.match(/^确实要永久删除此(文件夹|文件)吗？\n\n([\s\S]+)$/)))
+      return `Are you sure you want to permanently delete this ${m[1] === '文件夹' ? 'folder' : 'file'}?\n\n${m[2]}`;
+    if ((m = part.match(/^确实要永久删除这 (\d+) 个项目吗？$/))) return `Are you sure you want to permanently delete these ${m[1]} items?`;
+    if ((m = part.match(/^目标已包含名为“(.+)”的(文件夹|文件)。$/)))
+      return `The destination already has a ${m[2] === '文件夹' ? 'folder' : 'file'} named "${m[1]}".`;
+    if ((m = part.match(/^([\d,]+) 个文件，([\d,]+) 个文件夹$/))) return `${m[1]} Files, ${m[2]} Folders`;
+    if ((m = part.match(/^(.+)（([\d,]+) 字节）$/))) return `${m[1]} (${m[2]} bytes)`;
+    if ((m = part.match(/^(.+) 可用，共 (.+)$/))) return `${m[1]} free of ${m[2]}`;
+    if ((m = part.match(/^(\d+) 个项目(?: {4}(\d+) 个项目被选中)?$/)))
+      return `${m[1]} item${m[1] === '1' ? '' : 's'}` + (m[2] ? `    ${m[2]} item${m[2] === '1' ? '' : 's'} selected` : '');
+    if ((m = part.match(/^(本地磁盘|DVD 驱动器) \(([A-Z]:)\)$/)))
+      return `${m[1] === '本地磁盘' ? 'Local Disk' : 'DVD Drive'} (${m[2]})`;
+    if ((m = part.match(/^(\*?)(.+) - 记事本$/))) return `${m[1]}${seg(m[2])} - Notepad`;
+    if ((m = part.match(/^是否将更改保存到 (.+)？$/))) return `Do you want to save changes to ${m[1]}?`;
+    if ((m = part.match(/^找不到“(.+)”$/))) return `Cannot find "${m[1]}"`;
+    if ((m = part.match(/^(.+)\n找不到 (.+) 文件。\n\n请检查文件名，然后重试。$/)))
+      return `${m[1]}\nCannot find the ${m[2]} file.\n\nCheck the file name and try again.`;
+    if ((m = part.match(/^第 (\d+) 行，第 (\d+) 列([\s\S]*)$/))) return `Ln ${m[1]}, Col ${m[2]}${m[3]}`;
+    if ((m = part.match(/^已筛选：([\s\S]+?)(?:。事件数：([\d,]+))?$/))) {
+      const parts = m[1].split('；').map(p => {
+        let q;
+        if ((q = p.match(/^日志：(.+)$/))) return 'Log: ' + seg(q[1]);
+        if ((q = p.match(/^级别：(.+)$/))) return 'Levels: ' + q[1].split('，').map(seg).join(', ');
+        if ((q = p.match(/^来源：(.*)$/))) return 'Source: ' + q[1];
+        if ((q = p.match(/^事件 ID：(.+)$/))) return 'Event ID: ' + q[1];
+        return p;
+      });
+      return 'Filtered: ' + parts.join('; ') + (m[2] ? `. Number of events: ${m[2]}` : '');
+    }
+    if ((m = part.match(/^事件数：([\d,]+)$/))) return `Number of events: ${m[1]}`;
+    if ((m = part.match(/^事件属性 - 事件 (\d+)，(.+)$/))) return `Event Properties - Event ${m[1]}, ${m[2]}`;
+    if ((m = part.match(/^日志属性 - (.+)（类型：(.+)）$/))) return `Log Properties - ${seg(m[1])} (Type: ${m[2] === '管理' ? 'Administrative' : seg(m[2])})`;
+    if ((m = part.match(/^事件 (\d+)，(.+)$/))) return `Event ${m[1]}, ${m[2]}`;
+    if ((m = part.match(/^清除前是否保存“(.+)”？$/))) return `Do you want to save "${m[1]}" before clearing it?`;
+    if ((m = part.match(/^确定要删除(保存的日志|自定义视图)“(.+)”吗？$/)))
+      return `Are you sure you want to delete the ${m[1] === '保存的日志' ? 'saved log' : 'custom view'} "${m[2]}"?`;
+    if ((m = part.match(/^(.+) 角色的严重、错误、警告和信息事件。$/)))
+      return `Critical, Error, Warning and Information events for the ${m[1]} role.`;
+    if ((m = part.match(/^(\d+) (天|分钟|秒|个字符|个记住的密码|次无效登录尝试|次登录)$/)))
+      return `${m[1]} ${UNIT_EN[m[2]]}`;
+    if ((m = part.match(/^由于 (.+) 的值现在为 (.+)，以下项目设置将更改为建议值。$/)))
+      return `Because the value of ${seg(m[1])} is now ${patternEn(m[2]) || m[2]}, the settings for the following items will be changed to suggested values.`;
+    if ((m = part.match(/^Active Directory 上的 IP 安全策略 \((.+)\)$/))) return `IP Security Policies on Active Directory (${m[1]})`;
     return suffix(' 的高级安全设置', n => 'Advanced Security Settings for ' + n)
       ?? suffix(' 的权限条目', n => 'Permission Entry for ' + n)
       ?? suffix(' 的审核条目', n => 'Auditing Entry for ' + n)

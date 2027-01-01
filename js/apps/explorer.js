@@ -312,7 +312,7 @@
         ] }])));
       bBack.disabled = !back.length; bFwd.disabled = !fwd.length; bUp.disabled = cur === PC || cur === BIN;
       const n = cur === PC ? drives().length + netDrives().length : list ? list.rows().length : 0;
-      status.textContent = `${n} item${n === 1 ? '' : 's'}${rows.length ? `    ${rows.length} item${rows.length === 1 ? '' : 's'} selected` : ''}`;
+      status.textContent = ''; status.appendChild(h('span', `${n} item${n === 1 ? '' : 's'}${rows.length ? `    ${rows.length} item${rows.length === 1 ? '' : 's'} selected` : ''}`));
     }
     function render() {
       U.clear(main);
@@ -342,9 +342,9 @@
         const inBin = cur === BIN;
         const typeOf = r => (r.junction ? 'Mounted Volume' : r.type === 'dir' ? 'File folder' : WS.ui.fileTypeName(r.name, false));
         list = WS.ui.listView({
-          columns: inBin ? [{ key: 'name', label: 'Name', width: 240, render: r => displayName(r) }, { key: 'origin', label: 'Original Location', width: 220 }, { key: 'deleted', label: 'Date Deleted', width: 150, type: 'date', render: r => U.fmtDateTime(r.deleted) },
+          columns: inBin ? [{ key: 'name', label: 'Name', width: 240, data: true, render: r => displayName(r) }, { key: 'origin', label: 'Original Location', width: 220, data: true }, { key: 'deleted', label: 'Date Deleted', width: 150, type: 'date', render: r => U.fmtDateTime(r.deleted) },
             { key: 'size', label: 'Size', width: 80, align: 'right', type: 'num', render: r => kb(r.size) }, { key: 'kind', label: 'Item type', width: 130, value: typeOf }]
-            : [{ key: 'name', label: 'Name', width: 280, render: r => displayName(r), sort: (a, b, ra, rb) => (ra.type === rb.type ? a.localeCompare(b) : ra.type === 'dir' ? -1 : 1) }, { key: 'modified', label: 'Date modified', width: 150, type: 'date', render: r => U.fmtDateTime(r.modified) },
+            : [{ key: 'name', label: 'Name', width: 280, data: true, render: r => displayName(r), sort: (a, b, ra, rb) => (ra.type === rb.type ? a.localeCompare(b) : ra.type === 'dir' ? -1 : 1) }, { key: 'modified', label: 'Date modified', width: 150, type: 'date', render: r => U.fmtDateTime(r.modified) },
               { key: 'kind', label: 'Type', width: 150, value: typeOf }, { key: 'size', label: 'Size', width: 90, align: 'right', type: 'num', render: r => (r.type === 'dir' ? '' : kb(r.size)) }],
           rows: items, getId: r => (inBin ? r.id : r.name), icon: r => (r.junction ? I.drive : r.type === 'dir' ? I.folder : I.file), multi: true, sortKey: inBin ? 'deleted' : 'name', sortDir: inBin ? -1 : 1,
           emptyText: filter ? 'No items match your search.' : inBin ? 'The Recycle Bin is empty.' : 'This folder is empty.',

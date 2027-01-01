@@ -19,7 +19,7 @@
     const paintTitle = () => win.setTitle(`${dirty() ? '*' : ''}${name()} - Notepad`);
     const paintStatus = () => {
       const before = ta.value.slice(0, ta.selectionStart), ln = before.split('\n').length, col = before.length - before.lastIndexOf('\n');
-      status.textContent = `Ln ${ln}, Col ${col}      100%      Windows (CRLF)      UTF-8`;
+      status.textContent = ''; status.appendChild(h('span', `Ln ${ln}, Col ${col}      100%      Windows (CRLF)      UTF-8`));
       status.style.display = statusOn ? '' : 'none';
     };
     const err = (m, icon = 'error') => WS.ui.msgbox({ title: 'Notepad', icon, message: m });
