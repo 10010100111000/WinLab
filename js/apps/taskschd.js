@@ -12,7 +12,8 @@
   const fmt = iso => {
     if (!iso) return '';
     const d = WS.sys.now(new Date(iso));
-    return d.toLocaleDateString('en-US') + ' ' + d.toLocaleTimeString('en-US');
+    const locale = WS.i18n && WS.i18n.lang() === 'zh' ? 'zh-CN' : 'en-US';
+    return d.toLocaleDateString(locale) + ' ' + d.toLocaleTimeString(locale);
   };
 
   function launch() {
@@ -56,12 +57,16 @@
         h('span.ts-c-last', 'Last Run Time'), h('span.ts-c-result', 'Last Run Result'),
         h('span.ts-c-author', 'Author'))];
       for (const t of tasks) {
+        const nameCell = h('span.ts-c-name', { 'data-i18n-exclude': '' });
+        nameCell.textContent = t.name;
+        const authorCell = h('span.ts-c-author', { 'data-i18n-exclude': '' });
+        authorCell.textContent = t.author;
         const row = h('div.ts-row' + (t.path + t.name === selected ? '.sel' : ''),
-          h('span.ts-c-name', t.name), h('span.ts-c-state', t.state),
+          nameCell, h('span.ts-c-state', t.state),
           h('span.ts-c-trig', t.triggers.map(tr => `Daily ${tr.at}${tr.enabled ? '' : ' (disabled)'}`).join('; ')),
           h('span.ts-c-next', fmt(t.nextRunTime)), h('span.ts-c-last', fmt(t.lastRunTime)),
           h('span.ts-c-result', t.lastRunTime ? '0x' + (t.lastTaskResult >>> 0).toString(16) : ''),
-          h('span.ts-c-author', t.author));
+          authorCell);
         row.addEventListener('click', () => { selected = t.path + t.name; refresh(); });
         row.addEventListener('dblclick', () => properties());
         row.addEventListener('contextmenu', e => {
@@ -71,7 +76,7 @@
         rows.push(row);
       }
       list.replaceChildren(...rows);
-      status.textContent = folder + '  ' + tasks.length + ' task(s)';
+      status.textContent = ''; status.appendChild(h('span', folder + '  ' + tasks.length + ' task(s)'));
     }
     function renderDetail() {
       const t = current();

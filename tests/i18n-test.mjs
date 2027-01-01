@@ -225,7 +225,7 @@ test('batch 1: composite security titles pattern-translate, names stay data', ()
   assert.equal(t('Auditing Entry for report.txt'), 'report.txt 的审核条目');
   assert.equal(t('Set Password for Guest'), '为 Guest 设置密码');
   assert.equal(t('Users Properties'), 'Users 属性');
-  assert.equal(t('System Properties'), '系统 属性');
+  assert.equal(t('System Properties'), '系统属性');
   assert.equal(t('Speakers: 50%'), '扬声器: 50%');
   assert.equal(WS.i18n.isDataName('Users'), true);
   assert.equal(WS.i18n.isDataName('Guest'), true);
@@ -332,4 +332,126 @@ test('batch 2: gpme/secpol Lab subset names, values and window name', () => {
   WS.i18n.setLang('en');
   assert.equal(t('Local Security Policy'), 'Local Security Policy');
   assert.equal(t('Allow log on locally'), 'Allow log on locally');
+});
+
+test('batch 3: regedit / taskschd / msinfo32 / mstsc strings translate; English stays clean', () => {
+  const { WS } = createGuest('zh');
+  const t = WS.i18n.t;
+  assert.equal(t('Confirm Value Delete'), '确认数值删除');
+  assert.equal(t('Are you sure you want to delete this value?'), '确定要删除此数值吗？');
+  assert.equal(t('(Default)'), '(默认)');
+  assert.equal(t('(value not set)'), '(数值未设置)');
+  assert.equal(t('String Value'), '字符串值');
+  assert.equal(t('Export Registry File'), '导出注册表文件');
+  assert.equal(t('About Registry Editor'), '关于注册表编辑器');
+  assert.equal(t('Task Scheduler Library'), '任务计划程序库');
+  assert.equal(t('Next Run Time'), '下次运行时间');
+  assert.equal(t('Last Run Result'), '上次运行结果');
+  assert.equal(t('Author'), '作者');
+  assert.equal(t('Triggers'), '触发器');
+  assert.equal(t('Conditions'), '条件');
+  assert.equal(t('History'), '历史记录');
+  assert.equal(t('Create Task'), '创建任务');
+  assert.equal(t('Run with highest privileges'), '使用最高权限运行');
+  assert.equal(t('Program/script:'), '程序或脚本：');
+  assert.equal(t('OS Name'), '操作系统名称');
+  assert.equal(t('System Summary'), '系统摘要');
+  assert.equal(t('Installed Physical Memory (RAM)'), '已安装的物理内存(RAM)');
+  assert.equal(t('Item'), '项目');
+  assert.equal(t('Log off'), '注销');
+  assert.equal(t('No Remote Desktop session.'), '无远程桌面会话。');
+  WS.i18n.setLang('en');
+  assert.equal(t('Create Task'), 'Create Task');
+  assert.equal(t('OS Name'), 'OS Name');
+  assert.equal(t('Log off'), 'Log off');
+});
+
+test('batch 3: cpl / control / settings strings translate, data names stay data', () => {
+  const { WS } = createGuest('zh');
+  const t = WS.i18n.t;
+  assert.equal(t('System Properties'), '系统属性');
+  assert.equal(t('Computer Name'), '计算机名');
+  assert.equal(t('Environment Variables...'), '环境变量...');
+  assert.equal(t('Environment Variables'), '环境变量');
+  assert.equal(t('New System Variable'), '新建系统变量');
+  assert.equal(t('Variable name:'), '变量名：');
+  assert.equal(t('Computer Name/Domain Changes'), '计算机名/域更改');
+  assert.equal(t('Member of'), '隶属于');
+  assert.equal(t('Credential Manager'), '凭据管理器');
+  assert.equal(t('Devices and Printers'), '设备和打印机');
+  assert.equal(t('Programs and Features'), '程序和功能');
+  assert.equal(t('User Accounts'), '用户帐户');
+  assert.equal(t('Windows Tools'), 'Windows 工具');
+  assert.equal(t('All Control Panel Items'), '所有控制面板项');
+  assert.equal(t('Installed Updates'), '已安装的更新');
+  assert.equal(t('Other users'), '其他用户');
+  assert.equal(t('Advanced network settings'), '高级网络设置');
+  assert.equal(t('Device specifications'), '设备规格');
+  assert.equal(t('Rename this PC'), '重命名此电脑');
+  assert.equal(t('Ways to sign in'), '登录方式');
+  assert.equal(t('Local Account'), '本地帐户');
+  // Account/group names are data, never translated; only the
+  // trailing-space label keys translate.
+  assert.equal(t('Guest'), 'Guest');
+  assert.equal(t('Administrator'), 'Administrator');
+  assert.equal(t('Administrator '), '管理员');
+  assert.equal(t('Remote Desktop Users'), 'Remote Desktop Users');
+  assert.equal(t('Remote Desktop Users '), '远程桌面用户');
+  assert.equal(t('Users Properties'), 'Users 属性');
+  WS.i18n.setLang('en');
+  assert.equal(t('System Properties'), 'System Properties');
+  assert.equal(t('Credential Manager'), 'Credential Manager');
+  assert.equal(t('Administrator '), 'Administrator ');
+});
+
+test('batch 3: composite strings pattern-translate both ways, data segments stay data', () => {
+  const { WS } = createGuest('zh');
+  const t = WS.i18n.t;
+  const back = s => WS.i18n.translateRendered(s, 'en');
+  assert.equal(t('Cannot find HKEY_LOCAL_MACHINE\\SOFTWARE\\Nope.'), '找不到 HKEY_LOCAL_MACHINE\\SOFTWARE\\Nope。');
+  assert.equal(t('Value name: (Default)\nValue data:'), '数值名称：(默认)\n数值数据：');
+  assert.equal(t('Owner: Administrators'), '所有者：Administrators');
+  assert.equal(t('FullControl, ReadKey (inherited)'), 'FullControl, ReadKey (继承)');
+  assert.equal(t('\\WinLab\\  3 task(s)'), '\\WinLab\\  3 个任务');
+  assert.equal(t('Daily 09:00; Daily 10:30 (disabled)'), '每天 09:00; 每天 10:30 (已禁用)');
+  assert.equal(t('Daily at 09:00 — Enabled'), '每天 09:00 — 已启用');
+  assert.equal(t('Run as WS01\\alice, LogonType Interactive, RunLevel Highest'),
+    '以 WS01\\alice 运行，LogonType Interactive，RunLevel Highest');
+  assert.equal(t('Start a program: C:\\Windows\\System32\\cmd.exe /c echo hi (Start in: C:\\Temp)'),
+    '启动程序：C:\\Windows\\System32\\cmd.exe /c echo hi（起始于：C:\\Temp）');
+  assert.equal(t('Enabled: Yes'), '已启用：是');
+  assert.equal(t('Do you want to delete this task?\n\\WinLab\\BatchReport'),
+    '是否删除此任务？\n\\WinLab\\BatchReport');
+  assert.equal(t('10.0.26100 Build 26100'), '10.0.26100 内部版本 26100');
+  assert.equal(t('Intel Xeon ~2300 Mhz, 2 Core(s), 4 Logical Processor(s)'),
+    'Intel Xeon ~2300 Mhz，2 个内核，4 个逻辑处理器');
+  assert.equal(t('alice  RDP-Tcp#0  ID=2  State=Active  LogonTime=2027-01-01 09:00'),
+    'alice  RDP-Tcp#0  ID=2  状态=Active  登录时间=2027-01-01 09:00');
+  assert.equal(t('Connected: alice session 2 (RemoteInteractive, type 10).'),
+    '已连接：alice 会话 2（RemoteInteractive，类型 10）。');
+  assert.equal(t('Connection failed: The user name or password is incorrect.'),
+    '连接失败：用户名或密码不正确。');
+  assert.equal(t('User variables for alice'), 'alice 的用户变量');
+  assert.equal(t('Welcome to the contoso.local domain.'), '欢迎加入 contoso.local 域。');
+  assert.equal(t('WS01\\Administrator already has access.'), 'WS01\\Administrator 已具有访问权限。');
+  assert.equal(t('Search Results for "firewall"'), '“firewall”的搜索结果');
+  assert.equal(t('Security Update for Microsoft Windows (KB5000001)'),
+    '适用于 Microsoft Windows 的安全更新 (KB5000001)');
+  assert.equal(t('Last checked: Never'), '上次检查时间：从不');
+  assert.equal(t('100% (Recommended)'), '100%（推荐）');
+  assert.equal(t('12.3 GB used of 40.0 GB · 27.7 GB free'), '已用 12.3 GB，共 40.0 GB · 可用 27.7 GB');
+  assert.equal(t('Enabled · IP: 192.168.50.10/24 · DNS: None'), '已启用 · IP：192.168.50.10/24 · DNS：无');
+  // Reverse: switching back restores the exact English composites.
+  assert.equal(back('找不到 HKEY_LOCAL_MACHINE\\SOFTWARE\\Nope。'), 'Cannot find HKEY_LOCAL_MACHINE\\SOFTWARE\\Nope.');
+  assert.equal(back('\\WinLab\\  3 个任务'), '\\WinLab\\  3 task(s)');
+  assert.equal(back('每天 09:00; 每天 10:30 (已禁用)'), 'Daily 09:00; Daily 10:30 (disabled)');
+  assert.equal(back('alice 的用户变量'), 'User variables for alice');
+  assert.equal(back('已连接：alice 会话 2（RemoteInteractive，类型 10）。'),
+    'Connected: alice session 2 (RemoteInteractive, type 10).');
+  assert.equal(back('连接失败：用户名或密码不正确。'),
+    'Connection failed: The user name or password is incorrect.');
+  assert.equal(back('上次检查时间：从不'), 'Last checked: Never');
+  assert.equal(back('已启用 · IP：192.168.50.10/24 · DNS：无'),
+    'Enabled · IP: 192.168.50.10/24 · DNS: None');
+  assert.equal(back('系统属性'), 'System Properties');
 });

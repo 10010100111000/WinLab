@@ -22,7 +22,8 @@
       if (!nameTab) return;
       const current = WS.sys.view();
       nameTab.querySelector('.full').textContent = WS.sys.fqdn();
-      nameTab.querySelector('.memberLabel').textContent = current.domain ? 'Domain:' : 'Workgroup:';
+      const memberLabel = nameTab.querySelector('.memberLabel');
+      memberLabel.textContent = ''; memberLabel.appendChild(h('span', current.domain ? 'Domain:' : 'Workgroup:'));
       nameTab.querySelector('.member').textContent = current.domain || current.workgroup;
       nameTab.querySelector('.pending').style.display = current.pendingComputerName || current.pendingReboot.includes('rename') ? '' : 'none';
     };
@@ -269,7 +270,8 @@
     }
     const add = async () => changeMembers(await WS.ui.objectPicker({ types: ['user', 'group'] }), true);
     const remove = () => changeMembers(lv.selected(), false);
-    await WS.ui.dialog({ title: 'Remote Desktop Users', width: 380, className: 'w32-dlg',
+    // Trailing space: dialog title translates, the group name does not.
+    await WS.ui.dialog({ title: 'Remote Desktop Users ', width: 380, className: 'w32-dlg',
       content: h('div.w32', h('div', { style: 'margin-bottom:6px' }, 'The users listed below can connect to this computer, and any members of the Administrators group can connect even if they are not listed.'), lv.el,
         h('div', { style: 'margin:6px 0' }, `${dc ? WS.sys.netbiosDomain() : WS.sys.name}\\Administrator already has access.`),
         h('div', { style: 'display:flex;gap:8px' }, F().button('Add...', add), F().button('Remove', remove))),
@@ -280,7 +282,7 @@
   async function timedate() {
     const tzLabel = h('div', WS.sys.view().timeZone);
     const now = h('div', { style: 'font-size:14px;margin:6px 0' });
-    const tick = () => { const d = WS.sys.now(); now.textContent = `Date: ${WS.util.fmtLongDate(d)}\nTime: ${WS.util.fmtTime(d, true)}`; };
+    const tick = () => { const d = WS.sys.now(); now.textContent = ''; now.appendChild(h('span', `Date: ${WS.util.fmtLongDate(d)}\nTime: ${WS.util.fmtTime(d, true)}`)); };
     tick();
     const timer = setInterval(tick, 1000);
     await WS.ui.propertySheet({

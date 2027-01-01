@@ -170,7 +170,7 @@
           link('Make changes to my account in PC settings', settings('yourinfo')),
           link('Change your account name', soon('Change your account name'), true), link('Change your account type', soon('Change your account type'), true),
           link('Manage another account', () => WS.apps.launch(dc ? 'dsa' : 'lusrmgr'), true), link('Change User Account Control settings', soon('User Account Control Settings'), true)),
-          h('div.cpl-uacard', h('span.cpl-uaav', { html: I.user }), h('div', h('b', 'Administrator'), h('div', dc ? `${WS.sys.netbiosDomain()}\\Administrator` : 'Local Account'), h('div', 'Administrator'), h('div', 'Password protected'))))];
+          h('div.cpl-uacard', h('span.cpl-uaav', { html: I.user }), h('div', h('b', 'Administrator'), h('div', dc ? `${WS.sys.netbiosDomain()}\\Administrator` : 'Local Account'), h('div', 'Administrator '), h('div', 'Password protected'))))]; // trailing space: account-type label, not the account name
     }
     function tools() {
       const list = WS.sm && WS.sm.tools ? WS.sm.tools() : [];
