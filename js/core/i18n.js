@@ -160,6 +160,9 @@
     'Startup type': '启动类型', 'Log On As': '登录为', 'Dependencies': '依存关系',
     'Recovery': '恢复', 'Service name': '服务名称', 'Display name:': '显示名称：',
     'Path to executable': '可执行文件的路径', 'Service status': '服务状态',
+    'Owner:': '所有者：', 'Group:': '组：',
+    'Service object permissions:': '服务对象权限：',
+    'Security descriptor (SDDL):': '安全描述符 (SDDL)：',
     // settings
     'Time & language': '时间和语言', 'Date & time': '日期和时间', 'Language & region': '语言和区域',
     'Language': '语言', 'Windows display language': 'Windows 显示语言',

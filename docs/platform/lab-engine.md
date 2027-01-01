@@ -116,6 +116,7 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 ### 机器启动、运行期与实验资源
 
 - Windows 基础服务由 `windowsServices.ts` 注册。预设通过 `initialServices` 声明额外服务及首次运行状态，`serviceAccounts` 指定服务账户。再次启动时 SCM 按持久化启动类型处理，查询不启动服务。
+- 服务对象安全描述符（owner/group/DACL）的唯一权威是 host `ServiceManager` 记录：插件只给初始 DACL，`sc.exe sdset`（WRITE_DAC/WRITE_OWNER）改后随服务配置持久化（偏离默认才落盘，旧存档无此字段即默认，不迁移），重启/刷新不丢。`sdshow`（READ_CONTROL）、命名 `query`/`qc`（SERVICE_QUERY_STATUS/CONFIG）、start/stop/config 全部经 SRM 按服务对象 GENERIC 映射检查，且访问检查先于状态错误（1056/1062/1058/1051/1052）；枚举全部服务是 SCM 级操作不逐个检查。SDDL 用服务对象权限代码（CC/DC/LC/SW/RP/WP/DT/LO/CR/SD/RC/WD/WO，GA/GR/GW/GX 展开），ACE 存 canonical 顺序（显式 deny 在前）；SACL 不建模，`sdset` 带 `S:` 明确报错不假成功。真实 `sc.exe sdshow` 只请求 DACL|SACL、不输出 O:/G: 并带审计 S: 段；本模拟无 SACL，输出含 O:/G: 以便 sdset→sdshow 往返完整描述符。services.msc 属性 Security 页为只读视图（真实 services.msc 无此页），与 `sc.exe`、PowerShell `Get-Service` 的 `SecurityDescriptor` 读同一描述符。
 - 关机先拒绝新请求，等待本次启动已接收的请求结束，再清空易失状态。客户端绑定创建时的 `bootId`。LabServices 在清理事件中释放该机器的登录会话和票据，持久化 SAM 保留。
 - `machine.clock.advance(ms)` 向前推进本机时间。任务引擎按系统时区计算每日边界，跨越多个边界时每项任务只触发一次。Schedule 停止期间跳过触发，重新启动时从当前时间计算。
 - 文件树的初始内容由 `filesystem-fixtures.js` 提供。桌面加载 SAM 后完成依赖 SID 的授权，`lab-fixtures.js` 与 `task-fixtures.js` 分别建立实验安全资源和任务定义。持久化标志与对象同属机器，删除后的资源不会因打开工具而重建。

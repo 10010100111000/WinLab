@@ -1510,7 +1510,10 @@
     return psobj('System.ServiceProcess.ServiceController', {
       Name: s.name, RequiredServices: s.dependsOn, CanPauseAndContinue: false, CanShutdown: s.status === 'Running' && s.canStop, CanStop: s.canStop, DisplayName: s.display,
       DependentServices: s.dependents, MachineName: '.', ServiceName: s.name, ServicesDependedOn: s.dependsOn, ServiceHandle: null, Status: s.status,
-      ServiceType: WS.services && /svchost/i.test(WS.services.pathOf(s.name)) ? 'Win32ShareProcess' : 'Win32OwnProcess', StartType: startTypeOf(s), Site: null, Container: null
+      ServiceType: WS.services && /svchost/i.test(WS.services.pathOf(s.name)) ? 'Win32ShareProcess' : 'Win32OwnProcess', StartType: startTypeOf(s), Site: null, Container: null,
+      // Same service-object descriptor sc.exe sdshow prints; null
+      // when the caller has no READ_CONTROL on the service object.
+      SecurityDescriptor: (() => { const r = WS.svc.sdshow(s.name); return r && r.ok ? r.sddl : null; })()
     }, { str: 'System.ServiceProcess.ServiceController', methods: {
       async Start() { const r = await WS.svc.start(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Start" with "0" argument(s): "Cannot start service ${s.name} on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
       async Stop() { const r = await WS.svc.stop(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Stop" with "0" argument(s): "Cannot stop ${s.name} service on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
@@ -1557,7 +1560,20 @@
           category: 'PermissionDenied', exception: 'InvalidOperationException',
           id: 'GetServiceError,Microsoft.PowerShell.Commands.GetServiceCommand' });
       }
+      const explicitService = [...(p.Name || []), ...(p.DisplayName || [])]
+        .some(n => !hasWild(n)) || Boolean(p.InputObject);
       for (const s of findServices(ctx, p, 'GetService')) {
+        // Named lookup opens the service object with
+        // SERVICE_QUERY_STATUS; enumeration skips services the
+        // caller may not query.
+        const q = WS.svc.queryStatus(s.name);
+        if (!q.ok) {
+          if (explicitService) ctx.error({ message: `Cannot open service '${s.name}' on computer '.'. Access is denied.`,
+            category: 'PermissionDenied', target: s.name, targetType: 'String',
+            exception: 'ServiceCommandException',
+            id: 'GetServiceError,Microsoft.PowerShell.Commands.GetServiceCommand' });
+          continue;
+        }
         if (WS.rpcLab) WS.rpcLab.record('get-service', s.name + '|' + s.status, true,
           ctx.session.identity || WS.session);
         recordQuery(ctx, 'get-service', s.name
