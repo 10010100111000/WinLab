@@ -60,8 +60,8 @@ export const checkEnvironmentLab: CustomCheckHandler = async (input, { world }) 
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<EnvSnapshot>('lab.environment');
   if (!machine || !snap) {
-    item('WS01 environment state is available', false,
-      'Log on to WS01 as alice and open a terminal first.');
+    item('WS01 环境状态可用', false,
+      '先以 alice 登录 WS01 并打开终端。');
     return done();
   }
   const audit = snap.audit ?? [];
@@ -78,27 +78,27 @@ export const checkEnvironmentLab: CustomCheckHandler = async (input, { world }) 
   switch (mode) {
     case 'observe': {
       const built = snap.aliceBuilt;
-      item('Alice logon environment: WS01 / alice / profile / SystemRoot / Temp',
+      item('alice 登录环境：WS01 / alice / 配置文件 / SystemRoot / Temp',
         getEnv(built, 'COMPUTERNAME') === 'WS01'
         && getEnv(built, 'USERNAME') === 'alice'
         && getEnv(built, 'USERPROFILE') === 'C:\\Users\\alice'
         && getEnv(built, 'SystemRoot') === 'C:\\Windows'
         && (getEnv(built, 'TEMP') || '').endsWith('AppData\\Local\\Temp'));
-      item('USERNAME was changed to TrainingName in one process only (identity unchanged)',
+      item('USERNAME 仅在一个进程中改为 TrainingName（身份未变）',
         sets('USERNAME', 'TrainingName').length >= 1
         && getEnv(built, 'USERNAME') === 'alice');
-      item('whoami compared against the changed USERNAME string',
+      item('已将 whoami 与更改后的 USERNAME 字符串比较',
         queries.some(a => a.action === 'whoami'
           && (a.principalSid || '').toUpperCase() === aliceSid),
-        'whoami (before and after set USERNAME=TrainingName)');
+        'whoami（set USERNAME=TrainingName 前后）');
       return done();
     }
     case 'ps-vars': {
-      item('WINLAB_MODE=Training was set then removed in PowerShell',
+      item('WINLAB_MODE=Training 已在 PowerShell 中设置后删除',
         sets('WINLAB_MODE', 'Training').length >= 1
         && audit.some(a => a.action === 'delete-process'
           && (a.name || '').toUpperCase() === 'WINLAB_MODE' && byAlice(a)));
-      item('PowerShell local variable vs environment variable compared',
+      item('已比较 PowerShell 本地变量与环境变量',
         sets('WINLAB_MODE', 'EnvironmentVariable').length >= 1);
       return done();
     }
@@ -131,15 +131,15 @@ export const checkEnvironmentLab: CustomCheckHandler = async (input, { world }) 
         && a.action === 'child-process' && byAlice(a)
         && a.parentPid === parentPid
         && getEnv(childEnv(a), 'WINLAB_SCOPE') === 'Second');
-      item('Child inherited WINLAB_SCOPE=Parent from the parent process at creation',
+      item('子进程创建时从父进程继承 WINLAB_SCOPE=Parent',
         parentSet >= 0 && childAt > parentSet,
-        'set WINLAB_SCOPE=Parent, then run cmd.exe (child) and read it.');
-      item('Child changed only its own copy to Child (set recorded in the child pid)',
+        'set WINLAB_SCOPE=Parent，然后运行 cmd.exe（子进程）并读取它。');
+      item('子进程只将自己的副本改为 Child（set 记录在子 PID 中）',
         childSet > childAt,
-        'Inside the child CMD: set WINLAB_SCOPE=Child, then exit.');
-      item('Parent was unaffected (still Parent, then Second) and a new child saw Second',
+        '在子 CMD 内：set WINLAB_SCOPE=Child，然后退出。');
+      item('父进程未受影响（仍为 Parent，后为 Second）且新子进程看到 Second',
         secondSet > childSet && secondChild > secondSet,
-        'Back in the parent: set WINLAB_SCOPE=Second; cmd.exe /d /c "set WINLAB_SCOPE"');
+        '回到父进程：set WINLAB_SCOPE=Second；cmd.exe /d /c "set WINLAB_SCOPE"');
       return done();
     }
     case 'persistent': {
@@ -149,32 +149,32 @@ export const checkEnvironmentLab: CustomCheckHandler = async (input, { world }) 
         audit.some(a => a.action === 'set-persistent' && a.scope === 'User'
           && (a.name || '').toUpperCase() === name && a.value === value
           && a.source === source && a.ok && byAlice(a));
-      item('WINLAB_PROFILE=AliceProfile created in the Environment Variables GUI',
+      item('WINLAB_PROFILE=AliceProfile 已在环境变量 GUI 中创建',
         wrote('WINLAB_PROFILE', 'AliceProfile', 'gui')
         && (get(snap.aliceUser, 'WINLAB_PROFILE')?.data === 'AliceProfile'
           || !get(snap.aliceUser, 'WINLAB_PROFILE')),
-        'System Properties -> Environment Variables -> alice user variable (GUI, not setx).');
-      item('setx WINLAB_PERSIST=SavedValue persisted in User scope only',
+        '系统属性 -> 环境变量 -> alice 用户变量（GUI，不是 setx）。');
+      item('setx WINLAB_PERSIST=SavedValue 仅持久化在用户范围',
         wrote('WINLAB_PERSIST', 'SavedValue', 'setx')
         && (get(snap.aliceUser, 'WINLAB_PERSIST')?.data === 'SavedValue'
           || !get(snap.aliceUser, 'WINLAB_PERSIST'))
         && !get(snap.machine, 'WINLAB_PERSIST')
         && !get(snap.machine, 'WINLAB_PROFILE'));
-      item('Bob user environment is separate (no alice variables)',
+      item('bob 用户环境独立（无 alice 变量）',
         !get(snap.bobUser, 'WINLAB_PROFILE') && !get(snap.bobUser, 'WINLAB_AUDIT_TAG'));
       return done();
     }
     case 'path': {
-      item('where whoami resolves to System32 through PATH',
+      item('where whoami 通过 PATH 解析到 System32',
         wheres('whoami').some(a => (a.value || '').toLowerCase().includes('c:\\windows\\system32\\whoami.exe')));
-      item('where where.exe resolves to System32 (PATHEXT not needed with extension)',
+      item('where where.exe 解析到 System32（带扩展名无需 PATHEXT）',
         wheres('where.exe').some(a => (a.value || '').toLowerCase().includes('c:\\windows\\system32\\where.exe')));
-      item('Get-Command compared where (alias) with where.exe (application)',
+      item('Get-Command 已比较 where（别名）与 where.exe（应用程序）',
         ranQuery(queries, 'get-command', 'whoami').length >= 1
         && ranQuery(queries, 'get-command', 'where').length >= 1,
         'Get-Command whoami -All; Get-Command where -All; where.exe where.exe');
       const path = getEnv(snap.aliceBuilt, 'Path') || '';
-      item('Built Path = Machine Path then User Path (AuditA before AuditB), PATHEXT present',
+      item('构建 Path = 机器 Path 后接用户 Path（AuditA 在 AuditB 前），PATHEXT 存在',
         path.toLowerCase().indexOf('c:\\windows\\system32') >= 0
         && path.toLowerCase().indexOf('c:\\winlab-env\\audita') > path.toLowerCase().indexOf('c:\\windows\\system32')
         && path.toLowerCase().indexOf('c:\\winlab-env\\audita') < path.toLowerCase().indexOf('c:\\winlab-env\\auditb')
@@ -183,47 +183,47 @@ export const checkEnvironmentLab: CustomCheckHandler = async (input, { world }) 
     }
     case 'search-order': {
       const hits = wheres('winlab-report.cmd').map(a => (a.value || '').toLowerCase());
-      item('where listed ToolsA before ToolsB, then ToolsB before ToolsA after swap',
+      item('where 先列 ToolsA 后 ToolsB，交换后先 ToolsB 后 ToolsA',
         hits.some(h => h.indexOf('toolsa') >= 0 && h.indexOf('toolsa') < h.indexOf('toolsb'))
         && hits.some(h => h.indexOf('toolsb') >= 0 && h.indexOf('toolsb') < h.indexOf('toolsa')));
       const bare = batches().filter(a => !/[\\/]/.test(a.value || ''))
         .map(a => (a.name || '').toLowerCase());
       const explicit = batches().filter(a => /[\\/]/.test(a.value || ''))
         .map(a => (a.name || '').toLowerCase());
-      item('Bare-name runs followed PATH order (ToolsA first, then ToolsB after swap)',
+      item('裸名运行遵循 PATH 顺序（先 ToolsA，交换后 ToolsB）',
         bare.some(r => r.includes('toolsa\\winlab-report.cmd'))
         && bare.some(r => r.includes('toolsb\\winlab-report.cmd')),
-        'Run winlab-report.cmd by bare name in both PATH orders.');
-      item('Explicit ToolsA path still ran ToolsA regardless of PATH order',
+        '在两种 PATH 顺序下以裸名运行 winlab-report.cmd。');
+      item('显式 ToolsA 路径不论 PATH 顺序仍运行 ToolsA',
         explicit.some(r => r.includes('toolsa\\winlab-report.cmd')),
         'C:\\WinLab-Env\\ToolsA\\winlab-report.cmd');
-      item('Fixture scripts are real files with their own source lines',
+      item('预置脚本为真实文件且各有来源行',
         (snap.files?.toolsA || '').includes('Report source: ToolsA')
         && (snap.files?.toolsB || '').includes('Report source: ToolsB')
         && snap.files?.work === true);
       return done();
     }
     case 'expand': {
-      item('ReportDirectory is REG_EXPAND_SZ with raw %USERPROFILE% reference',
+      item('ReportDirectory 为 REG_EXPAND_SZ 且含原始 %USERPROFILE% 引用',
         snap.reportDirectory?.type === 'REG_EXPAND_SZ'
         && snap.reportDirectory?.data === '%USERPROFILE%\\Reports');
-      item('WINLAB_ROOT set in process; Report Files directory exists',
+      item('WINLAB_ROOT 已在进程中设置；Report Files 目录存在',
         sets('WINLAB_ROOT', 'C:\\WinLab-Env').length >= 1
         && snap.files?.reportFiles === true);
-      item('Expansion actually performed (ExpandEnvironmentVariables + Join-Path/Test-Path)',
+      item('确实执行了展开（ExpandEnvironmentVariables + Join-Path/Test-Path）',
         ranQuery(queries, 'expand-env', '%WINLAB_ROOT%').length >= 1
         && ranQuery(queries, 'join-path', 'Report Files').length >= 1
         && ranQuery(queries, 'test-path', 'Report Files').length >= 1,
         "[Environment]::ExpandEnvironmentVariables('%WINLAB_ROOT%\\ToolsA'); Join-Path + Test-Path -LiteralPath");
-      item('ReportDirectory read raw vs expanded (GetValue options / reg query)',
+      item('ReportDirectory 已按原始与展开读取（GetValue 选项 / reg query）',
         (ranQuery(queries, 'registry-getvalue', 'ReportDirectory', 'raw').length >= 1
           && ranQuery(queries, 'registry-getvalue', 'ReportDirectory', 'expanded').length >= 1)
         || ranQuery(queries, 'reg-query', 'ReportDirectory').length >= 1,
-        'reg query HKCU\\Software\\WinLab\\Env /v ReportDirectory, plus GetValue raw/expanded.');
+        'reg query HKCU\\Software\\WinLab\\Env /v ReportDirectory，以及 GetValue 原始/展开。');
       return done();
     }
     case 'audit-acl': {
-      item('PATH directories inspected with icacls (ToolsA vs System32) and sc qc',
+      item('已用 icacls 查看 PATH 目录（ToolsA 与 System32）并运行 sc qc',
         queries.some(a => a.action === 'icacls' && (a.principalSid || '').toUpperCase() === aliceSid
           && (a.detail || '').toLowerCase().includes('winlab-env\\toolsa'))
         && queries.some(a => a.action === 'icacls' && (a.principalSid || '').toUpperCase() === aliceSid
@@ -232,51 +232,51 @@ export const checkEnvironmentLab: CustomCheckHandler = async (input, { world }) 
         'icacls "C:\\WinLab-Env\\ToolsA"; icacls "%SystemRoot%\\System32"; sc.exe qc Winmgmt');
       const tools = snap.acl?.toolsA;
       const sys32 = snap.acl?.system32;
-      item('Teaching directory: Users Modify (alice can modify)',
+      item('教学目录：Users“修改”（alice 可修改）',
         !!tools && tools.aces.some(a => a.sid.toUpperCase() === USERS && a.rights === 'M'));
-      item('System32: Users Read & execute only, no Modify/Full',
+      item('System32：Users 仅“读取和执行”，无“修改”/完全控制',
         !!sys32 && sys32.aces.some(a => a.sid.toUpperCase() === USERS && a.rights === 'RX')
         && !sys32.aces.some(a => a.sid.toUpperCase() === USERS && (a.rights === 'M' || a.rights === 'F')));
-      item('Machine Path/PATHEXT persisted in Session Manager Environment key',
+      item('机器 Path/PATHEXT 持久化在 Session Manager Environment 项',
         !!get(snap.machine, 'Path') && !!get(snap.machine, 'PATHEXT'));
       return done();
     }
     case 'review': {
       const hits = wheres('winlab-check.cmd').map(a => (a.value || '').toLowerCase());
-      item('Audit candidates found in both orders (swap verified in-process)',
+      item('两种顺序都找到审计候选（交换已在进程内验证）',
         hits.some(h => h.indexOf('audita') >= 0 && h.indexOf('audita') < h.indexOf('auditb'))
         && hits.some(h => h.indexOf('auditb') >= 0 && h.indexOf('auditb') < h.indexOf('audita')));
       const bareRuns = batches().filter(a => !/[\\/]/.test(a.value || ''))
         .map(a => (a.name || '').toLowerCase());
       const explicitRuns = batches().filter(a => /[\\/]/.test(a.value || ''))
         .map(a => (a.name || '').toLowerCase());
-      item('Bare-name runs followed both PATH orders (AuditA, then AuditB after swap)',
+      item('裸名运行遵循两种 PATH 顺序（AuditA，交换后 AuditB）',
         bareRuns.some(r => r.includes('audita\\winlab-check.cmd'))
         && bareRuns.some(r => r.includes('auditb\\winlab-check.cmd')),
-        'Run winlab-check.cmd by bare name, swap PATH in this window, run again.');
-      item('Both audit scripts also ran by absolute path',
+        '以裸名运行 winlab-check.cmd，在此窗口交换 PATH，再运行。');
+      item('两个审计脚本也已按绝对路径运行',
         explicitRuns.some(r => r.includes('audita\\winlab-check.cmd'))
         && explicitRuns.some(r => r.includes('auditb\\winlab-check.cmd')));
-      item('WINLAB_AUDIT_TAG queried from persistent config; identity confirmed',
+      item('已从持久配置查询 WINLAB_AUDIT_TAG；身份已确认',
         ranQuery(queries, 'reg-query', 'WINLAB_AUDIT_TAG').length >= 1
         && queries.some(a => a.action === 'whoami'
           && (a.principalSid || '').toUpperCase() === aliceSid),
         'whoami /user; reg query HKCU\\Environment /v WINLAB_AUDIT_TAG');
-      item('Child CMD inherited the audit tag from the parent environment',
+      item('子 CMD 从父环境继承了审计标记',
         audit.some(a => a.action === 'child-process' && byAlice(a)
           && (a.value || '').includes('Audit-2026')),
         'cmd.exe /d /c "set WINLAB_AUDIT_TAG"');
-      item('Audit candidate directories inspected with icacls',
+      item('已用 icacls 查看审计候选目录',
         queries.some(a => a.action === 'icacls'
           && (a.detail || '').toLowerCase().includes('winlab-env\\audita'))
         && queries.some(a => a.action === 'icacls'
           && (a.detail || '').toLowerCase().includes('winlab-env\\auditb')),
         'icacls C:\\WinLab-Env\\AuditA; icacls C:\\WinLab-Env\\AuditB');
-      item('WINLAB_AUDIT_TAG preset preserved; own persistent variables cleaned up',
+      item('WINLAB_AUDIT_TAG 预置保留；自有持久变量已清理',
         get(snap.aliceUser, 'WINLAB_AUDIT_TAG')?.data === 'Audit-2026'
         && !get(snap.aliceUser, 'WINLAB_PROFILE')
         && !get(snap.aliceUser, 'WINLAB_PERSIST'));
-      item('System Path was not modified to do the swap',
+      item('未修改系统 Path 来做交换',
         !(get(snap.machine, 'Path')?.data || '').toLowerCase().includes('winlab-env'));
       return done();
     }

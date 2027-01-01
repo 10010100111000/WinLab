@@ -69,8 +69,8 @@ export const checkScheduledTaskLab: CustomCheckHandler = async (input, { world }
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<TasksSnapshot>('lab.tasks');
   if (!machine || !snap) {
-    item('WS01 scheduled task state is available', false,
-      'Log on to WS01 and open Task Scheduler or a terminal first.');
+    item('WS01 计划任务状态可用', false,
+      '先登录 WS01 并打开任务计划程序或终端。');
     return done();
   }
   const tasks = snap.tasks ?? [];
@@ -100,64 +100,64 @@ export const checkScheduledTaskLab: CustomCheckHandler = async (input, { world }
 
   switch (mode) {
     case 'observe': {
-      item('Tasks and Schedule service actually queried (schtasks/Get-ScheduledTask + sc)',
+      item('确实查询了任务与 Schedule 服务（schtasks/Get-ScheduledTask + sc）',
         (ranQuery(queries, 'schtasks-query', 'DailyReport').length >= 1
           || ranQuery(queries, 'get-scheduledtask', 'DailyReport').length >= 1)
         && ranQuery(queries, 'sc-query', 'Schedule').length >= 1,
         'schtasks /query /tn "\\WinLab\\DailyReport" /fo LIST /v; sc.exe query Schedule');
-      item('DailyReport and MaintenanceReport exist in \\WinLab\\', !!daily && !!maintenance);
-      item('Schedule service is Running', snap.scheduleService === 'Running');
-      item('Both preset tasks are Ready with a next run time',
+      item('DailyReport 与 MaintenanceReport 存在于 \\WinLab\\', !!daily && !!maintenance);
+      item('Schedule 服务正在运行', snap.scheduleService === 'Running');
+      item('两个预置任务均为就绪且有下次运行时间',
         daily?.state === 'Ready' && maintenance?.state === 'Ready'
         && !!daily?.nextRunTime && !!maintenance?.nextRunTime);
       return done();
     }
     case 'definition': {
-      item('Definition read without running (Get-ScheduledTask / schtasks /xml)',
+      item('未运行即读取定义（Get-ScheduledTask / schtasks /xml）',
         ranQuery(queries, 'get-scheduledtask', 'DailyReport').length >= 1
         || queries.some(a => a.action === 'schtasks-query'
           && (a.detail || '').includes('DailyReport') && (a.detail || '').includes('xml')),
         "Get-ScheduledTask -TaskPath '\\WinLab\\' -TaskName 'DailyReport'");
       const answers = fsFileText(fsState(world, machineId),
         'C:\\Users\\labadmin\\lab09-answers.txt');
-      item('Prediction recorded: who runs it, what file it writes, when it triggers',
+      item('已记录预测：谁运行它、写什么文件、何时触发',
         containsAll(answerLine(answers, 'T2'),
           ['labadmin', 'report.log', daily?.triggers[0]?.at || '09:00']),
-        'Write a T2 line to C:\\Users\\labadmin\\lab09-answers.txt: principal, output file, trigger time.');
-      item('DailyReport principal is labadmin, Interactive, Limited',
+        '向 C:\\Users\\labadmin\\lab09-answers.txt 写 T2 行：主体、输出文件、触发时间。');
+      item('DailyReport 主体为 labadmin、Interactive、Limited',
         daily?.principal.userId === 'WS01\\labadmin'
         && daily?.principal.logonType === 'Interactive'
         && daily?.principal.runLevel === 'Limited');
-      item('DailyReport action is cmd.exe appending to the Daily report log',
+      item('DailyReport 操作为 cmd.exe 向 Daily 报告日志追加',
         daily?.actions[0]?.execute === 'C:\\Windows\\System32\\cmd.exe'
         && daily.actions[0].arguments.includes('C:\\WinLab-Tasks\\Daily\\report.log')
         && daily.actions[0].workingDirectory === 'C:\\WinLab-Tasks\\Daily');
-      item('DailyReport trigger is daily 09:00 and enabled',
+      item('DailyReport 触发器为每天 09:00 且已启用',
         daily?.triggers[0]?.type === 'Daily' && daily.triggers[0].at === '09:00'
         && daily.triggers[0].enabled);
       return done();
     }
     case 'run-daily': {
-      item('DailyReport completed successfully at least twice', okInstances(daily).length >= 2,
-        'Run it once from Task Scheduler and once with schtasks /run.');
-      item('One run came from the GUI and one from schtasks (sources distinguished)',
+      item('DailyReport 至少成功完成两次', okInstances(daily).length >= 2,
+        '从任务计划程序运行一次，再用 schtasks /run 运行一次。');
+      item('一次运行来自 GUI、一次来自 schtasks（来源已区分）',
         audit.some(a => a.action === 'run' && (a.task || '').endsWith('\\DailyReport')
           && a.ok && a.detail === 'gui')
         && audit.some(a => a.action === 'run' && (a.task || '').endsWith('\\DailyReport')
           && a.ok && a.detail === 'schtasks'),
-        'Right-click Run in Task Scheduler once; schtasks /run once.');
-      item('report.log gained a line per run (append, not overwrite)',
+        '在任务计划程序右键运行一次；schtasks /run 一次。');
+      item('report.log 每次运行增加一行（追加，不是覆盖）',
         (snap.files?.dailyLog.length ?? 0) >= 2);
-      item('LastTaskResult is 0', daily?.lastTaskResult === 0);
+      item('LastTaskResult 为 0', daily?.lastTaskResult === 0);
       return done();
     }
     case 'practice': {
-      item('PracticeReport is (or was, before Task 9 cleanup) registered in \\WinLab\\', !!practice);
+      item('PracticeReport 已（或在 Task 9 清理前曾）注册于 \\WinLab\\', !!practice);
       const definitions = audit
         .filter(a => (a.action === 'register' || a.action === 'update')
           && (a.task || '').endsWith('\\PracticeReport') && a.ok && a.detail)
         .map(a => { try { return JSON.parse(a.detail || '{}'); } catch { return {}; } });
-      item('Registered definition matches the lesson (labadmin/Interactive/Limited, daily trigger, cmd action, working directory)',
+      item('注册定义与课程一致（labadmin/Interactive/Limited、每天触发器、cmd 操作、工作目录）',
         definitions.some(d =>
           /labadmin$/i.test(d.principal?.userId || '')
           && d.principal?.logonType === 'Interactive'
@@ -166,8 +166,8 @@ export const checkScheduledTaskLab: CustomCheckHandler = async (input, { world }
           && /cmd\.exe$/i.test(d.actions?.[0]?.execute || '')
           && (d.actions?.[0]?.arguments || '').includes('practice.log')
           && d.actions?.[0]?.workingDirectory === 'C:\\WinLab-Tasks\\Daily'),
-        'Create PracticeReport exactly as described (principal, daily trigger, cmd.exe action, Start in).');
-      item('practice.log was written by a task instance (not a manual echo)',
+        '按说明准确创建 PracticeReport（主体、每天触发器、cmd.exe 操作、起始于）。');
+      item('practice.log 由任务实例写入（不是手动 echo）',
         okInstances(practice).some(i => i.arguments.includes('practice.log'))
         && (snap.files?.practiceLog.length ?? 0) >= 1);
       const triggerOff = audit.some(a => a.action === 'update'
@@ -176,7 +176,7 @@ export const checkScheduledTaskLab: CustomCheckHandler = async (input, { world }
       const triggerOn = audit.some(a => a.action === 'update'
         && (a.task || '').endsWith('\\PracticeReport')
         && (a.detail || '').includes('"triggerEnabled":[true]'));
-      item('Trigger was disabled and re-enabled (task itself stayed enabled)',
+      item('触发器已禁用后重新启用（任务本身保持启用）',
         triggerOff && triggerOn && practice?.settings.enabled === true);
       const offAt = audit.findIndex(a => a.action === 'update'
         && (a.task || '').endsWith('\\PracticeReport')
@@ -184,13 +184,13 @@ export const checkScheduledTaskLab: CustomCheckHandler = async (input, { world }
       const onAt = audit.findIndex((a, i) => i > offAt && a.action === 'update'
         && (a.task || '').endsWith('\\PracticeReport')
         && (a.detail || '').includes('"triggerEnabled":[true]'));
-      item('Demand run still worked while the trigger was disabled',
+      item('触发器禁用期间按需运行仍有效',
         offAt >= 0 && onAt > offAt && audit.slice(offAt + 1, onAt).some(a =>
           a.action === 'run' && (a.task || '').endsWith('\\PracticeReport') && a.ok && !a.code),
-        'Disable only the trigger, run on demand, then re-enable the trigger.');
+        '只禁用触发器，按需运行，然后重新启用触发器。');
       const disabledRun = audit.some(a => a.action === 'run'
         && (a.task || '').endsWith('\\PracticeReport') && !a.ok && a.code === 'Disabled');
-      item('Running the disabled task was refused, then it was re-enabled',
+      item('运行已禁用任务被拒绝，然后已重新启用',
         disabledRun && audits('disable', 'PracticeReport', true).length >= 1
         && audits('enable', 'PracticeReport', true).length >= 1);
       return done();
@@ -201,71 +201,71 @@ export const checkScheduledTaskLab: CustomCheckHandler = async (input, { world }
         && i.arguments.includes('identity-limited.txt'));
       const highest = instances.find(i => i.runLevel === 'Highest'
         && i.arguments.includes('identity.txt'));
-      item('Limited run: same labadmin SID, Medium integrity, Administrators deny-only',
+      item('Limited 运行：相同 labadmin SID、Medium 完整性、Administrators 仅拒绝',
         !!limited && (limited.principalSid || '').toUpperCase() === labadminSid
         && limited.integrityLevel === 'Medium'
         && limited.denyOnlySids.some(s => s.toUpperCase() === ADMINS));
-      item('Highest run: same SID, High integrity, Administrators enabled',
+      item('Highest 运行：相同 SID、High 完整性、Administrators 已启用',
         !!highest && (highest.principalSid || '').toUpperCase() === labadminSid
         && highest.integrityLevel === 'High'
         && !highest.denyOnlySids.some(s => s.toUpperCase() === ADMINS));
-      item('identity-limited.txt holds the Limited (Medium) whoami output',
+      item('identity-limited.txt 含 Limited（Medium）whoami 输出',
         (snap.files?.identityLimited || '').includes('S-1-16-8192')
         && (snap.files?.identityLimited || '').toUpperCase().includes(labadminSid),
-        'Limited run writes identity-limited.txt first.');
-      item('identity.txt holds the elevated (High) whoami output',
+        'Limited 运行先写 identity-limited.txt。');
+      item('identity.txt 含提升（High）whoami 输出',
         (snap.files?.identity || '').includes('S-1-16-12288'));
-      item('MaintenanceReport principal is SYSTEM (ServiceAccount), not the caller',
+      item('MaintenanceReport 主体为 SYSTEM（ServiceAccount），不是调用者',
         maintenance?.principal.sid === 'S-1-5-18'
         && maintenance?.principal.logonType === 'ServiceAccount');
-      item('PracticeReport restored to Limited and its original action',
+      item('PracticeReport 已恢复 Limited 与其原操作',
         practice?.principal.runLevel === 'Limited' && originalAction(practice),
-        'Restore the original cmd.exe practice.log action and Limited.');
+        '恢复原 cmd.exe practice.log 操作与 Limited。');
       return done();
     }
     case 'instance': {
       const instances = practice?.runtime.instances ?? [];
       const sleep = instances.filter(i => i.action.toLowerCase().endsWith('powershell.exe')
         && i.arguments.includes('Start-Sleep'));
-      item('A PowerShell sleep instance ran as a real process', sleep.length >= 1
+      item('PowerShell sleep 实例作为真实进程运行', sleep.length >= 1
         && sleep.every(i => i.pid != null));
-      item('Second demand start was ignored (IgnoreNew), no parallel instance',
+      item('第二次按需启动被忽略（IgnoreNew），无并行实例',
         audit.some(a => a.action === 'run' && (a.task || '').endsWith('\\PracticeReport')
           && a.code === 'IgnoreNew'));
-      item('Instance was ended and the definition still exists, back to Ready',
+      item('实例已结束且定义仍存在，回到就绪',
         sleep.some(i => i.state === 'Terminated') && !!practice
         && (practice.state === 'Ready' || !find('PracticeReport')));
-      item('Multiple-instances policy is IgnoreNew and original action restored',
+      item('多实例策略为 IgnoreNew 且原操作已恢复',
         practice?.settings.multipleInstances === 'IgnoreNew' && originalAction(practice),
-        'Settings: If the task is already running -> Do not start a new instance; restore the original action.');
+        '设置：如果任务已在运行 -> 不启动新实例；恢复原操作。');
       return done();
     }
     case 'permissions': {
-      item('Bob actually queried MaintenanceReport successfully (Read allowed)',
+      item('bob 确实成功查询了 MaintenanceReport（允许读取）',
         !!maintenance && maintenance.security.aces.some(a =>
           a.sid.toUpperCase() === USERS && a.rights.includes('Read') && !a.rights.includes('Run'))
         && queries.some(a => a.action === 'schtasks-query' && a.ok
           && (a.detail || '').includes('MaintenanceReport')
           && (a.principalSid || '').toUpperCase() === bobSid),
-        'As bob: schtasks /query /tn "\\WinLab\\MaintenanceReport" /fo LIST /v');
-      item('Task DACL read back through Schedule.Service COM GetSecurityDescriptor',
+        '以 bob 身份：schtasks /query /tn "\\WinLab\\MaintenanceReport" /fo LIST /v');
+      item('已通过 Schedule.Service COM GetSecurityDescriptor 读回任务 DACL',
         ranQuery(queries, 'task-getsecuritydescriptor', 'MaintenanceReport').length >= 1,
         '$r.GetSecurityDescriptor(4)');
-      item('Bob running MaintenanceReport was denied by the task DACL',
+      item('bob 运行 MaintenanceReport 被任务 DACL 拒绝',
         audits('run', 'MaintenanceReport', false, bobSid).length >= 1);
       const maintAcl = snap.dirAcl?.maintenance;
-      item('Bob inspected the directory ACL with icacls',
+      item('bob 已用 icacls 查看目录 ACL',
         queries.some(a => a.action === 'icacls'
           && (a.detail || '').toLowerCase().includes('winlab-tasks\\maintenance')
           && (a.principalSid || '').toUpperCase() === bobSid),
-        'As bob: icacls C:\\WinLab-Tasks\\Maintenance');
-      item('Bob tried to create bob-test.txt and was denied by the file ACL',
+        '以 bob 身份：icacls C:\\WinLab-Tasks\\Maintenance');
+      item('bob 尝试创建 bob-test.txt 并被文件 ACL 拒绝',
         fileOps(world, machineId).some(a =>
           (a.action === 'write' || a.action === 'append') && !a.ok
           && (a.detail || '').toLowerCase().includes('bob-test.txt')
           && (a.principalSid || '').toUpperCase() === bobSid),
-        'As bob: echo test > C:\\WinLab-Tasks\\Maintenance\\bob-test.txt (expect Access is denied).');
-      item('Maintenance directory: Users read-only, bob-test.txt was not created',
+        '以 bob 身份：echo test > C:\\WinLab-Tasks\\Maintenance\\bob-test.txt（预期拒绝访问）。');
+      item('Maintenance 目录：Users 只读，bob-test.txt 未创建',
         !!maintAcl && maintAcl.aces.some(a => a.sid.toUpperCase() === USERS && a.rights === 'RX')
         && !maintAcl.aces.some(a => a.sid.toUpperCase() === bobSid && a.rights !== 'RX')
         && snap.files?.bobTest === false);
@@ -275,18 +275,18 @@ export const checkScheduledTaskLab: CustomCheckHandler = async (input, { world }
       const events = (snap.events ?? [])
         .filter(e => e.message.includes('\\WinLab\\PracticeReport'));
       const ids = new Set(events.map(e => e.id));
-      item('Operational log enabled; PracticeReport events 100/200/201/102 present',
+      item('操作日志已启用；PracticeReport 事件 100/200/201/102 存在',
         snap.historyEnabled === true && [100, 200, 201, 102].every(id => ids.has(id)));
-      item('TaskScheduler Operational history actually queried',
+      item('确实查询了 TaskScheduler 操作历史',
         queries.some(a => a.action === 'get-winevent'
           && (a.detail || '').includes('TaskScheduler')),
         "Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; Id = 100,102,200,201 }");
       const instances = practice?.runtime.instances ?? [];
       const failed = instances.findIndex(i => i.action.includes('missing.exe')
         && i.result === 0x80070002);
-      item('Missing program failed with 0x80070002 (203 for this task)',
+      item('缺失程序以 0x80070002 失败（本任务事件 203）',
         failed >= 0 && events.some(e => e.id === 203));
-      item('Original action restored and succeeded again after the failure',
+      item('失败后原操作已恢复并再次成功',
         failed >= 0 && originalAction(practice)
         && instances.slice(failed + 1).some(i =>
           i.result === 0 && i.arguments.includes('practice.log')));
@@ -295,22 +295,22 @@ export const checkScheduledTaskLab: CustomCheckHandler = async (input, { world }
     case 'review': {
       const answers = fsFileText(fsState(world, machineId),
         'C:\\Users\\labadmin\\lab09-answers.txt');
-      item('Investigation record: trigger, SYSTEM principal, logon type, output',
+      item('调查记录：触发器、SYSTEM 主体、登录类型、输出',
         containsAll(answerLine(answers, 'T9'),
           ['07:15', 'SYSTEM', 'ServiceAccount', 'inventory.log']),
-        'Write a T9 line to C:\\Users\\labadmin\\lab09-answers.txt before running it.');
-      item('InventoryCheck definition read before running it',
+        '运行它之前向 C:\\Users\\labadmin\\lab09-answers.txt 写 T9 行。');
+      item('运行 InventoryCheck 前已读取其定义',
         ranQuery(queries, 'get-scheduledtask', 'InventoryCheck').length >= 1
         || ranQuery(queries, 'schtasks-query', 'InventoryCheck').length >= 1);
-      item('InventoryCheck is a daily 07:15 SYSTEM task',
+      item('InventoryCheck 为每天 07:15 的 SYSTEM 任务',
         inventory?.principal.sid === 'S-1-5-18'
         && inventory?.triggers[0]?.at === '07:15');
-      item('InventoryCheck ran successfully and wrote inventory.log',
+      item('InventoryCheck 成功运行并写入 inventory.log',
         okInstances(inventory).length >= 1 && (snap.files?.inventoryLog.length ?? 0) >= 1);
-      item('PracticeReport was unregistered; its log file remains',
+      item('PracticeReport 已注销；其日志文件仍在',
         !find('PracticeReport') && audits('delete', 'PracticeReport', true).length >= 1
         && (snap.files?.practiceLog.length ?? 0) >= 1);
-      item('Preset tasks are intact', !!daily && !!maintenance && !!inventory);
+      item('预置任务完好', !!daily && !!maintenance && !!inventory);
       return done();
     }
   }

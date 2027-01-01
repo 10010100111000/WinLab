@@ -455,3 +455,90 @@ test('batch 3: composite strings pattern-translate both ways, data segments stay
     'Enabled · IP: 192.168.50.10/24 · DNS: None');
   assert.equal(back('系统属性'), 'System Properties');
 });
+
+test('batch 4: service logon accounts translate in display, stay data as principals', () => {
+  const { WS } = createGuest('zh');
+  const t = WS.i18n.t;
+  // services.msc "Log On As" column values.
+  assert.equal(t('Network Service'), '网络服务');
+  assert.equal(t('Local Service'), '本地服务');
+  assert.equal(t('Local System'), '本地系统');
+  // Principal-name context: the account name itself is data, untranslated.
+  assert.equal(WS.i18n.isDataName('Network Service'), true);
+  assert.equal(WS.i18n.isDataName('Local Service'), true);
+  assert.equal(t('Permissions for Network Service'), 'Network Service 的权限');
+  assert.equal(t('NT AUTHORITY\\NETWORK SERVICE'), 'NT AUTHORITY\\NETWORK SERVICE');
+  assert.equal(t('Guest'), 'Guest');
+  // Shutdown tracker + bugcheck strings.
+  assert.equal(t('Shutdown Event Tracker'), '关机事件跟踪器');
+  assert.equal(t('Hardware: Maintenance (Planned)'), '硬件：维护（计划内）');
+  assert.equal(t('45% complete'), '已完成 45%');
+  assert.equal(WS.i18n.translateRendered('45% complete', 'zh'), '已完成 45%');
+  assert.equal(WS.i18n.translateRendered('已完成 45%', 'en'), '45% complete');
+  assert.equal(WS.i18n.translateRendered('Stop code: CRITICAL_PROCESS_DIED', 'zh'),
+    '终止代码：CRITICAL_PROCESS_DIED');
+  assert.equal(WS.i18n.translateRendered('终止代码：CRITICAL_PROCESS_DIED', 'en'),
+    'Stop code: CRITICAL_PROCESS_DIED');
+  assert.equal(WS.i18n.translateRendered(
+    'Choose a reason that best describes why you want to restart this computer', 'zh'),
+    '选择最能说明你要重新启动此计算机的原因');
+  assert.equal(WS.i18n.translateRendered(
+    'The previous system shutdown at 9:41:07 AM on 1/1/2027 was unexpected.', 'zh'),
+    '上一次系统关机（1/1/2027 9:41:07 AM）是意外的。');
+  assert.equal(WS.i18n.translateRendered(
+    '上一次系统关机（1/1/2027 9:41:07 AM）是意外的。', 'en'),
+    'The previous system shutdown at 9:41:07 AM on 1/1/2027 was unexpected.');
+  // English mode stays clean.
+  WS.i18n.setLang('en');
+  assert.equal(t('Network Service'), 'Network Service');
+  assert.equal(t('Local Service'), 'Local Service');
+  assert.equal(t('Shutdown Event Tracker'), 'Shutdown Event Tracker');
+});
+
+test('batch 4: filled templates and multi-line inspector output re-render on switch', () => {
+  const { WS, body, h } = createGuest('zh');
+  const tr = WS.i18n.translateRendered;
+  // Filled {placeholder} template lines match in both directions; the
+  // captured UI word translates, account names stay data.
+  assert.equal(tr('Thread B (alice): read = allowed', 'zh'),
+    '线程 B（alice）：读取 = 允许');
+  assert.equal(tr('线程 B（alice）：读取 = 允许', 'en'),
+    'Thread B (alice): read = allowed');
+  assert.equal(tr('Demo failed: Access is denied.', 'zh'),
+    '演示失败：拒绝访问。');
+  assert.equal(tr('Demo failed: some raw error 0x5', 'zh'),
+    '演示失败：some raw error 0x5');
+  // Inspector output is one multi-line text node: each line translates,
+  // data lines (SID / account) pass through verbatim.
+  const out = h('div.insp-out');
+  out.textContent = '线程 B（alice）：读取 = 允许\nS-1-5-21-1001 alice\n演示失败：boom';
+  body.appendChild(out);
+  WS.i18n.setLang('en');
+  assert.equal(out.textContent,
+    'Thread B (alice): read = allowed\nS-1-5-21-1001 alice\nDemo failed: boom');
+  WS.i18n.setLang('zh');
+  assert.equal(out.textContent,
+    '线程 B（alice）：读取 = 允许\nS-1-5-21-1001 alice\n演示失败：boom');
+});
+
+test('batch 4: onChange listeners fire after switch and unsubscribe cleanly', () => {
+  const { WS, body, h } = createGuest('zh');
+  const seen = [];
+  const off = WS.i18n.onChange(lang => seen.push(lang));
+  WS.i18n.setLang('en');
+  assert.deepEqual(seen, ['en']);
+  off();
+  WS.i18n.setLang('zh');
+  assert.deepEqual(seen, ['en'], 'unsubscribed listener not called again');
+  // rerenderOnChange stops once the surface leaves the document.
+  const el = h('div');
+  body.appendChild(el);
+  let renders = 0;
+  WS.i18n.rerenderOnChange(el, () => { renders++; });
+  WS.i18n.setLang('en');
+  assert.equal(renders, 1);
+  body.removeChild(el);
+  WS.i18n.setLang('zh');
+  WS.i18n.setLang('en');
+  assert.equal(renders, 1, 'disconnected surface unsubscribes itself');
+});

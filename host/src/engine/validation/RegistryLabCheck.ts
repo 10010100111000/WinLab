@@ -97,11 +97,11 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
 
   const machine = world?.getMachine(machineId);
   if (!machine) {
-    item('WS01 registry state is available', false, 'Machine not found.');
+    item('WS01 注册表状态可用', false, '找不到机器。');
     return done();
   }
   if (machine.getExtensionState('os.registry') === undefined) {
-    item('WS01 registry state is available', false, 'Registry has not been initialized.');
+    item('WS01 注册表状态可用', false, '注册表尚未初始化。');
     return done();
   }
   const snap = readRegistrySnapshot(machine);
@@ -117,13 +117,13 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
 
   switch (mode) {
     case 'observe': {
-      item('CurrentVersion was actually queried (reg query / Get-ItemProperty)',
+      item('确实查询了 CurrentVersion（reg query / Get-ItemProperty）',
         ranQuery(queries, 'reg-query', 'CurrentVersion').length >= 1
         || ranQuery(queries, 'get-itemproperty', 'CurrentVersion').length >= 1,
         'reg query "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" /v CurrentBuild');
-      item('CurrentVersion ProductName is a REG_SZ value',
+      item('CurrentVersion ProductName 为 REG_SZ 值',
         snap.currentVersion?.ProductName?.type === 'REG_SZ');
-      item('CurrentBuild is REG_SZ "26100" (numeric-looking string, not DWORD)',
+      item('CurrentBuild 为 REG_SZ“26100”（看似数字的字符串，不是 DWORD）',
         is(snap.currentVersion?.CurrentBuild, 'REG_SZ', '26100'));
       return done();
     }
@@ -131,27 +131,27 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
       const bobMiss = queries.findIndex(a => a.action === 'reg-query' && !a.ok
         && (a.principalSid || '').toUpperCase() === bobSid
         && (a.detail || '').toLowerCase().includes('theme'));
-      item('Bob queried Theme and missed before writing Green (isolation observed)',
+      item('bob 在写入 Green 前查询 Theme 未找到（已观察隔离）',
         bobMiss >= 0,
-        'As bob, before writing: reg query "HKCU\\Software\\WinLab\\Registry" /v Theme');
-      item('Alice HKCU and HKU\\<SID> are the same hive (queried by real SID)',
+        '以 bob 身份，写入前：reg query "HKCU\\Software\\WinLab\\Registry" /v Theme');
+      item('alice 的 HKCU 与 HKU\\<SID> 为同一配置单元（已按真实 SID 查询）',
         !!aliceSid && queries.some(a => a.action === 'reg-query' && a.ok
           && (a.detail || '').toUpperCase().includes('HKU\\' + aliceSid)),
         'reg query "HKU\\<alice SID>\\Software\\WinLab\\Registry" /v Theme');
-      item('Alice HKCU Theme is REG_SZ Blue', is(snap.alice?.Theme, 'REG_SZ', 'Blue'),
-        'As alice: reg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Blue /f');
-      item('Bob HKCU Theme is REG_SZ Green (separate hive)', is(snap.bob?.Theme, 'REG_SZ', 'Green'),
-        'As bob: reg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Green /f');
+      item('alice HKCU Theme 为 REG_SZ Blue', is(snap.alice?.Theme, 'REG_SZ', 'Blue'),
+        '以 alice 身份：reg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Blue /f');
+      item('bob HKCU Theme 为 REG_SZ Green（独立配置单元）', is(snap.bob?.Theme, 'REG_SZ', 'Green'),
+        '以 bob 身份：reg add "HKCU\\Software\\WinLab\\Registry" /v Theme /t REG_SZ /d Green /f');
       return done();
     }
     case 'types': {
-      item('RetryCount is REG_DWORD 10', is(snap.alice?.RetryCount, 'REG_DWORD', 10));
-      item('LogPath is REG_EXPAND_SZ with raw %TEMP% preserved',
+      item('RetryCount 为 REG_DWORD 10', is(snap.alice?.RetryCount, 'REG_DWORD', 10));
+      item('LogPath 为 REG_EXPAND_SZ 且保留原始 %TEMP%',
         is(snap.alice?.LogPath, 'REG_EXPAND_SZ', '%TEMP%\\WinLab.log'));
-      item('Servers is REG_MULTI_SZ server01/server02',
+      item('Servers 为 REG_MULTI_SZ server01/server02',
         is(snap.alice?.Servers, 'REG_MULTI_SZ', ['server01', 'server02']));
-      item('Marker is REG_BINARY 41 42', is(snap.alice?.Marker, 'REG_BINARY', [0x41, 0x42]));
-      item('LogPath read raw and expanded (expansion depends on the reading API)',
+      item('Marker 为 REG_BINARY 41 42', is(snap.alice?.Marker, 'REG_BINARY', [0x41, 0x42]));
+      item('LogPath 已按原始与展开两种方式读取（展开取决于读取 API）',
         ranQuery(queries, 'registry-getvalue', 'LogPath', 'raw').length >= 1
         && ranQuery(queries, 'registry-getvalue', 'LogPath', 'expanded').length >= 1,
         '$key.GetValue(\'LogPath\', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); $key.GetValue(\'LogPath\')');
@@ -163,62 +163,62 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
         const del = attempts('deleteValue', name, true);
         return set.length >= 1 && del.some(d => d > set[0]);
       };
-      item('Enabled was created then deleted (audit sequence, not just absent)',
+      item('Enabled 先创建后删除（审计顺序，不只是不存在）',
         seq('Enabled'),
-        'reg add ...\\Client /v Enabled /t REG_DWORD /d 1 /f, then reg delete ... /v Enabled /f');
-      item('Mode was created then deleted (audit sequence, not just absent)',
+        'reg add ...\\Client /v Enabled /t REG_DWORD /d 1 /f，然后 reg delete ... /v Enabled /f');
+      item('Mode 先创建后删除（审计顺序，不只是不存在）',
         seq('Mode'),
-        'reg add ... /v Mode /t REG_SZ /d Test /f, then reg delete ... /v Mode /f');
-      item('Recursive enumeration and exact search were run',
+        'reg add ... /v Mode /t REG_SZ /d Test /f，然后 reg delete ... /v Mode /f');
+      item('已运行递归枚举与精确搜索',
         queries.some(a => a.action === 'reg-query' && a.ok
           && (a.detail || '').includes('/s') && !(a.detail || '').includes('/f'))
         && queries.some(a => a.action === 'reg-query' && a.ok
           && (a.detail || '').toLowerCase().includes('/f enabled')),
         'reg query "HKCU\\Software\\WinLab\\Registry" /s and /s /f Enabled /e');
-      item('Client subkey still exists after deleting its value', !!snap.aliceClientExists);
-      item('Enabled and Mode values are gone, parent key intact',
+      item('删除其值后 Client 子项仍存在', !!snap.aliceClientExists);
+      item('Enabled 与 Mode 值已消失，父项完好',
         !snap.aliceClient?.Enabled && !snap.alice?.Mode);
       return done();
     }
     case 'key-acl': {
-      item('Policy ends as Changed (granted write stuck, revoked write did not)',
+      item('Policy 最终为 Changed（授权写入生效，撤销后写入未生效）',
         is(snap.machineKey?.Policy, 'REG_SZ', 'Changed'));
       const denied = attempts('setValue', 'Policy', false);
       const granted = attempts('setValue', 'Policy', true);
-      item('Alice was denied before the grant and after revocation, allowed between',
+      item('alice 在授权前与撤销后被拒绝，期间被允许',
         denied.length >= 2 && granted.length >= 1
         && denied[0] < granted[0] && granted[0] < denied[denied.length - 1],
-        'Deny, grant SetValue in regedit Permissions, write, revoke, deny again.');
-      item('Alice could not create a subkey with only SetValue',
+        '先拒绝，在 regedit 权限中授予 SetValue，写入，撤销，再次拒绝。');
+      item('alice 仅凭 SetValue 不能创建子项',
         attempts('createKey', 'Sub', false).length >= 1);
       const aces = snap.acl?.aces ?? [];
-      item('No explicit ACE for alice remains on the key',
+      item('该项上不再有 alice 的显式 ACE',
         !aces.some(a => !a.inherited && a.sid.toUpperCase() === aliceSid));
-      item('Key security descriptor inspected with Get-Acl',
+      item('已用 Get-Acl 查看项安全描述符',
         ranQuery(queries, 'get-acl', 'WinLab\\Registry').length >= 1,
         "Get-Acl 'HKLM:\\SOFTWARE\\WinLab\\Registry'");
       return done();
     }
     case 'wow64': {
-      item('64-bit view Architecture is Native64', is(snap.viewDemo64?.Architecture, 'REG_SZ', 'Native64'));
-      item('32-bit view Architecture is Compat32', is(snap.viewDemo32?.Architecture, 'REG_SZ', 'Compat32'));
+      item('64 位视图 Architecture 为 Native64', is(snap.viewDemo64?.Architecture, 'REG_SZ', 'Native64'));
+      item('32 位视图 Architecture 为 Compat32', is(snap.viewDemo32?.Architecture, 'REG_SZ', 'Compat32'));
       return done();
     }
     case 'service-config': {
-      item('Compared through both interfaces (sc qc + reg query EventLog)',
+      item('已通过两种界面比较（sc qc + reg query EventLog）',
         ranQuery(queries, 'sc-qc', 'EventLog').length >= 1
         && ranQuery(queries, 'reg-query', 'Services\\EventLog').length >= 1,
         'sc.exe qc EventLog; reg query "HKLM\\SYSTEM\\CurrentControlSet\\Services\\EventLog"');
-      item('EventLog ImagePath is REG_EXPAND_SZ svchost path',
+      item('EventLog ImagePath 为 REG_EXPAND_SZ svchost 路径',
         snap.eventLog?.ImagePath?.type === 'REG_EXPAND_SZ'
         && String(snap.eventLog.ImagePath.data).includes('svchost.exe'));
-      item('EventLog Start is REG_DWORD 2 (Automatic)', is(snap.eventLog?.Start, 'REG_DWORD', 2));
-      item('EventLog ObjectName is NT AUTHORITY\\LocalService',
+      item('EventLog Start 为 REG_DWORD 2（自动）', is(snap.eventLog?.Start, 'REG_DWORD', 2));
+      item('EventLog ObjectName 为 NT AUTHORITY\\LocalService',
         is(snap.eventLog?.ObjectName, 'REG_SZ', 'NT AUTHORITY\\LocalService'));
       return done();
     }
     case 'startup': {
-      item('Run keys queried in HKCU and both HKLM views, sample queried read-only',
+      item('已查询 HKCU 与两个 HKLM 视图的 Run 项，样本只读查询',
         queries.some(a => a.action === 'reg-query'
           && /HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run/i.test(a.detail || ''))
         && queries.some(a => a.action === 'reg-query'
@@ -228,37 +228,37 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
           && /HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run/i.test(a.detail || '')
           && (a.detail || '').includes('/reg:32'))
         && ranQuery(queries, 'reg-query', 'StartupExample').length >= 1,
-        'Query HKCU Run, HKLM Run /reg:64 and /reg:32, and the StartupExample sample.');
+        '查询 HKCU Run、HKLM Run /reg:64 与 /reg:32，以及 StartupExample 样本。');
       const answers = fsFileText(fsState(world, machineId),
         'C:\\Users\\labadmin\\lab08-answers.txt');
-      item('Evidence-boundary judgment recorded (config exists != executed)',
+      item('已记录证据边界判断（配置存在 != 已执行）',
         containsAll(answerLine(answers, 'T8'), ['ReportViewer'])
         && /not|no|未|不/.test((answerLine(answers, 'T8') || '').toLowerCase()),
-        'Write a T8 line to C:\\Users\\labadmin\\lab08-answers.txt stating what the ReportViewer config does and does not prove.');
-      item('StartupExample ReportViewer value is intact (config only, not executed)',
+        '向 C:\\Users\\labadmin\\lab08-answers.txt 写 T8 行，说明 ReportViewer 配置能证明什么、不能证明什么。');
+      item('StartupExample ReportViewer 值完好（仅配置，未执行）',
         is(snap.startupExample?.ReportViewer, 'REG_SZ', '"C:\\Program Files\\WinLab\\viewer.exe" --report'));
-      item('No ReportViewer was written to the real Run key', !snap.run64?.ReportViewer);
+      item('未向真实 Run 项写入 ReportViewer', !snap.run64?.ReportViewer);
       return done();
     }
     case 'review': {
-      item('InventoryVersion differs by view (64-bit vs 32-bit)',
+      item('InventoryVersion 因视图不同（64 位 vs 32 位）',
         is(snap.inventory64?.InventoryVersion, 'REG_SZ', '64-bit')
         && is(snap.inventory32?.InventoryVersion, 'REG_SZ', '32-bit'));
-      item('Inventory Count is REG_DWORD 7, LogPath keeps raw %TEMP%',
+      item('Inventory Count 为 REG_DWORD 7，LogPath 保留原始 %TEMP%',
         is(snap.inventory64?.Count, 'REG_DWORD', 7)
         && is(snap.inventory64?.LogPath, 'REG_EXPAND_SZ', '%TEMP%\\inventory.log'));
-      item('Per-user Inventory owners are alice and bob respectively',
+      item('每用户 Inventory 所有者分别为 alice 与 bob',
         is(snap.aliceInventory?.Owner, 'REG_SZ', 'alice')
         && is(snap.bobInventory?.Owner, 'REG_SZ', 'bob'));
-      item('A denied machine-scope Inventory write is in the audit',
+      item('被拒绝的机器范围 Inventory 写入已记入审计',
         attempts('setValue', 'Count', false).length >= 1);
-      item('Import restored Theme to Blue and Extra survived (merge, not rollback)',
+      item('导入将 Theme 恢复为 Blue 且 Extra 保留（合并，不是回滚）',
         is(snap.alice?.Theme, 'REG_SZ', 'Blue') && !!snap.alice?.Extra);
       const fs = fsState(world, machineId);
       const backup = ['alice', 'bob', 'labadmin']
         .map(u => fsFileText(fs, `C:\\Users\\${u}\\AppData\\Local\\Temp\\WinLabRegistry\\backup.reg`))
         .find(t => t != null) ?? null;
-      item('backup.reg exists and contains the exported Theme=Blue',
+      item('backup.reg 存在且含导出的 Theme=Blue',
         !!backup && /"Theme"="Blue"/.test(backup),
         'reg export "HKCU\\Software\\WinLab\\Registry" "%TEMP%\\WinLabRegistry\\backup.reg" /y');
       const exported = queries.findIndex(a => a.action === 'reg-export'
@@ -269,9 +269,9 @@ export const checkRegistryLab: CustomCheckHandler = async (input, { world }) => 
         && /extra=/i.test(a.detail || ''));
       const imported = queries.findIndex((a, i) => i > Math.max(orange, extra)
         && a.action === 'reg-import' && (a.detail || '').toLowerCase().includes('backup.reg'));
-      item('Export -> change Theme to Orange + add Extra -> import sequence experienced',
+      item('已经历导出 -> Theme 改 Orange + 添加 Extra -> 导入顺序',
         exported >= 0 && orange > exported && extra > exported && imported > orange,
-        'Export first, then Theme=Orange and Extra, then reg import backup.reg.');
+        '先导出，然后 Theme=Orange 与 Extra，再 reg import backup.reg。');
       return done();
     }
   }

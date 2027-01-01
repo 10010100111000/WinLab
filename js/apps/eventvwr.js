@@ -206,7 +206,7 @@
     const L = label => (WS.i18n ? WS.i18n.t(label) : label).padEnd(15);
     return [`${L('Log Name:')}${e.log}`, `${L('Source:')}${e.source}`, `${L('Date:')}${U.fmtDateTime(e.time)}`, `${L('Event ID:')}${e.id}`, `${L('Task Category:')}${e.task}`,
       `${L('Level:')}${WS.i18n ? WS.i18n.t(levelText(e)) : levelText(e)}`, `${L('Keywords:')}${WS.i18n ? WS.i18n.t(E.keyword(e)) : E.keyword(e)}`, `${L('User:')}${e.user}`, `${L('Computer:')}${e.computer}`, WS.i18n ? WS.i18n.t('Description:') : 'Description:',
-      String(e.message).replace(/\r?\n/g, '\r\n'), WS.i18n ? WS.i18n.t('Event Xml:') : 'Event Xml:', eventXml(e)].join('\r\n');
+      String(E.localizeMessage ? E.localizeMessage(e.message) : e.message).replace(/\r?\n/g, '\r\n'), WS.i18n ? WS.i18n.t('Event Xml:') : 'Event Xml:', eventXml(e)].join('\r\n');
   }
   const api = { clipboard: '' };
   function copyText(text) {
@@ -224,7 +224,7 @@
   function generalPage(e) {
     const lab = t => h('div.ev-lab', t), val = (t, wide) => h('div.ev-val' + (wide ? '.wide' : ''), t == null ? '' : String(t));
     return h('div.ev-general',
-      h('div.ev-msg', { tabIndex: 0 }, e.message),
+      h('div.ev-msg', { tabIndex: 0 }, E.localizeMessage ? E.localizeMessage(e.message) : e.message),
       h('div.ev-grid',
         lab('Log Name:'), val(e.log, true),
         lab('Source:'), val(e.source), lab('Logged:'), val(U.fmtDateTime(e.time)),
@@ -267,6 +267,15 @@
       U.clear(body); body.appendChild(st.tab === 'Details' ? detailsPage(e, st) : generalPage(e));
     }
     paint();
+    // The message body is rendered from the stored template in the
+    // display language, so a language switch must repaint this pane
+    // (refreshDom alone cannot rewrite the multi-line message).
+    if (WS.i18n && WS.i18n.onChange) {
+      const off = WS.i18n.onChange(() => {
+        if (!body.isConnected) { off(); return; }
+        paint();
+      });
+    }
     return h('div.ev-pane', strip, body);
   }
 

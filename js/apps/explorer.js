@@ -32,7 +32,16 @@
   const viewOpts = () => (WS.personal && WS.personal.explorerView ? WS.personal.explorerView() : { showHidden: false, showExtensions: false });
   /** Hidden items shows H items; protected operating-system files (H+S) stay hidden, as in Windows. */
   const visible = x => !x.hidden || (viewOpts().showHidden && !x.system);
-  const displayName = r => {
+  // Known shell folders display localized in Chinese Windows (Desktop
+  // -> 桌面) only in their profile location; every other file/folder
+  // name is data and is never translated (the Name column is data:true,
+  // tree folder nodes are data:true except these).
+  const KNOWN_FOLDERS = new Set(['Desktop', 'Documents', 'Downloads',
+    'Pictures', 'Music', 'Videos']);
+  const isKnownFolder = (dir, name) => KNOWN_FOLDERS.has(name)
+    && /^[A-Z]:\\Users\\[^\\]+$/i.test(String(dir || '').replace(/\\$/, ''));
+  const displayName = (r, dir) => {
+    if (r.type === 'dir' && isKnownFolder(dir, r.name) && WS.i18n) return WS.i18n.t(r.name);
     if (viewOpts().showExtensions || r.type === 'dir') return r.name;
     const dot = r.name.lastIndexOf('.');
     return dot > 0 ? r.name.slice(0, dot) : r.name;
@@ -53,7 +62,9 @@
     const tree = WS.ui.tree({ nodes: () => [{ id: PC, label: PC, icon: I.thisPC, expanded: true, children: () => [...drives().map(l => folderNode(l + ':\\', label(l), WS.storage.isCdrom(l) ? I.cdrom : l === 'C' ? I.driveSystem : I.drive)), ...netDrives().map(l => folderNode(l + ':\\', label(l), netIcon(l)))] }],
       onSelect: n => { if (n.id !== cur) go(n.id); } });
     function folderNode(path, text, icon) {
-      return { id: path, label: text, icon: icon || I.folder, hasChildren: !WS.storage.isCdrom(path[0]),
+      const parent = path.replace(/\\[^\\]+\\?$/, '');
+      return { id: path, label: text, data: !isKnownFolder(parent, text),
+        icon: icon || I.folder, hasChildren: !WS.storage.isCdrom(path[0]),
         children: () => { try { return WS.fs.list(path, null, { hidden: true }).filter(x => x.type === 'dir' && visible(x)).sort((a, b) => a.name.localeCompare(b.name)).map(x => folderNode(join(path, x.name), x.name)); } catch (e) { return []; } } };
     }
     win.body.appendChild(h('div.ex', h('div.ex-top', bBack, bFwd, bUp, addr, search), cmd, h('div.ex-body', h('div.ex-tree', tree.el), main), status));
@@ -342,9 +353,9 @@
         const inBin = cur === BIN;
         const typeOf = r => (r.junction ? 'Mounted Volume' : r.type === 'dir' ? 'File folder' : WS.ui.fileTypeName(r.name, false));
         list = WS.ui.listView({
-          columns: inBin ? [{ key: 'name', label: 'Name', width: 240, data: true, render: r => displayName(r) }, { key: 'origin', label: 'Original Location', width: 220, data: true }, { key: 'deleted', label: 'Date Deleted', width: 150, type: 'date', render: r => U.fmtDateTime(r.deleted) },
+          columns: inBin ? [{ key: 'name', label: 'Name', width: 240, data: true, render: r => displayName(r, cur) }, { key: 'origin', label: 'Original Location', width: 220, data: true }, { key: 'deleted', label: 'Date Deleted', width: 150, type: 'date', render: r => U.fmtDateTime(r.deleted) },
             { key: 'size', label: 'Size', width: 80, align: 'right', type: 'num', render: r => kb(r.size) }, { key: 'kind', label: 'Item type', width: 130, value: typeOf }]
-            : [{ key: 'name', label: 'Name', width: 280, data: true, render: r => displayName(r), sort: (a, b, ra, rb) => (ra.type === rb.type ? a.localeCompare(b) : ra.type === 'dir' ? -1 : 1) }, { key: 'modified', label: 'Date modified', width: 150, type: 'date', render: r => U.fmtDateTime(r.modified) },
+            : [{ key: 'name', label: 'Name', width: 280, data: true, render: r => displayName(r, cur), sort: (a, b, ra, rb) => (ra.type === rb.type ? a.localeCompare(b) : ra.type === 'dir' ? -1 : 1) }, { key: 'modified', label: 'Date modified', width: 150, type: 'date', render: r => U.fmtDateTime(r.modified) },
               { key: 'kind', label: 'Type', width: 150, value: typeOf }, { key: 'size', label: 'Size', width: 90, align: 'right', type: 'num', render: r => (r.type === 'dir' ? '' : kb(r.size)) }],
           rows: items, getId: r => (inBin ? r.id : r.name), icon: r => (r.junction ? I.drive : r.type === 'dir' ? I.folder : I.file), multi: true, sortKey: inBin ? 'deleted' : 'name', sortDir: inBin ? -1 : 1,
           emptyText: filter ? 'No items match your search.' : inBin ? 'The Recycle Bin is empty.' : 'This folder is empty.',
@@ -381,6 +392,14 @@
     addr.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const v = addr.value.trim(); if (/^this pc$/i.test(v)) go(PC); else go(v); } else if (e.key === 'Escape') addr.value = cur; });
     search.addEventListener('input', () => { filter = search.value.trim().toLowerCase(); if (list) { list.refresh(); paintCmd(); } });
     win.listen('fs', () => { if (renaming) return; if (list) { list.refresh(); paintCmd(); tree.refresh(); } else render(); });
+    if (WS.i18n && WS.i18n.onChange) {
+      const off = WS.i18n.onChange(() => {
+        if (!win.body.isConnected) { off(); return; }
+        if (renaming) return;
+        if (list) { list.refresh(); paintCmd(); }
+        tree.refresh();
+      });
+    }
     win.listen('storage', () => { if (!renaming) render(); });
     win.listen('smb', () => tree.refresh());
     win.listen('netuse', () => { tree.refresh(); if (cur === PC) render(); });

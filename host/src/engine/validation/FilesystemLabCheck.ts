@@ -48,8 +48,8 @@ export const checkFilesystemLab: CustomCheckHandler = async (input, { world }) =
   const fs = fsState(world, machineId);
   const root = fs?.drives?.C;
   if (!root) {
-    item('WS01 file system is initialized', false,
-      `Open the WS01 desktop first; ${LAB_DIR} is seeded when the machine file system is first created.`);
+    item('WS01 文件系统已初始化', false,
+      `先打开 WS01 桌面；${LAB_DIR} 在机器文件系统首次创建时预置。`);
     return done();
   }
   const files = fs?.files ?? {};
@@ -68,165 +68,165 @@ export const checkFilesystemLab: CustomCheckHandler = async (input, { world }) =
   switch (mode) {
     case 'volume-filesystem': {
       const line = answerLine(answers, 'T1');
-      item('Answers record C: file system type NTFS',
+      item('提交文件记录了 C: 文件系统类型 NTFS',
         containsAll(line, ['ntfs']),
-        `Run Get-Volume -DriveLetter C and write e.g. "T1 C: NTFS" into ${ANSWERS}.`);
+        `运行 Get-Volume -DriveLetter C，例如将“T1 C: NTFS”写入 ${ANSWERS}。`);
       return done();
     }
     case 'reports-note': {
       const note = reportsFile('note.txt');
-      item(`${REPORTS}\\note.txt exists with "training note"`,
+      item(`${REPORTS}\\note.txt 存在且含“training note”`,
         isFile(note) && (contentOf(note) ?? '').includes('training note'),
-        'Create the reports folder under the lab directory and write note.txt in it (Task 2).');
-      item('note.txt was read through a relative path from inside reports',
+        '在实验目录下创建 reports 文件夹并在其中写入 note.txt（Task 2）。');
+      item('note.txt 已从 reports 内部通过相对路径读取',
         ops.some(entry => entry.action === 'read-path' && entry.ok
           && sameText(entry.detail, `${REPORTS}\\note.txt`)
           && !!entry.raw && !/^[a-z]:/i.test(entry.raw)
           && (entry.raw.toLowerCase().endsWith('note.txt'))
           && ((entry.cwd ?? '').toLowerCase().endsWith('reports')
             || !entry.raw.toLowerCase().includes('reports'))),
-        'Set-Location into reports, then Get-Content -LiteralPath .\\note.txt '
-        + 'so the relative path resolves against the current directory.');
+        'Set-Location 进入 reports，然后 Get-Content -LiteralPath .\\note.txt，'
+        + '使相对路径按当前目录解析。');
       return done();
     }
     case 'draft-literal': {
       const draft = reportsFile('draft[1].txt');
-      item(`${REPORTS}\\draft[1].txt exists with content "draft"`,
+      item(`${REPORTS}\\draft[1].txt 存在且内容为“draft”`,
         isFile(draft) && (contentOf(draft) ?? '').includes('draft'),
-        'Create reports\\draft[1].txt with content draft using -LiteralPath (Task 3).');
-      item('reports was enumerated and the enumeration returned draft[1].txt',
+        '使用 -LiteralPath 创建内容为 draft 的 reports\\draft[1].txt（Task 3）。');
+      item('reports 已枚举且枚举返回了 draft[1].txt',
         ops.some(entry => entry.action === 'list' && entry.ok
           && sameText(entry.detail, REPORTS)
           && (entry.names ?? []).some(name => sameText(name, 'draft[1].txt'))),
-        'Enumerate with Get-ChildItem -LiteralPath .\\reports (and -Filter/-File variants).');
+        '用 Get-ChildItem -LiteralPath .\\reports 枚举（及 -Filter/-File 变体）。');
       return done();
     }
     case 'invoice-extension': {
       const invoice = reportsFile('invoice.pdf');
-      item(`${REPORTS}\\invoice.pdf exists with plain-text content`,
+      item(`${REPORTS}\\invoice.pdf 存在且为纯文本内容`,
         isFile(invoice) && (contentOf(invoice) ?? '').includes('plain text'),
-        'Create invoice.pdf.txt containing "plain text", then rename it to invoice.pdf (Task 4).');
-      item('reports\\invoice.pdf.txt no longer exists', !reportsFile('invoice.pdf.txt'),
-        'Rename invoice.pdf.txt to invoice.pdf; do not leave a copy behind (Task 4).');
-      item('The rename from invoice.pdf.txt to invoice.pdf is recorded',
+        '创建包含“plain text”的 invoice.pdf.txt，再将其重命名为 invoice.pdf（Task 4）。');
+      item('reports\\invoice.pdf.txt 已不存在', !reportsFile('invoice.pdf.txt'),
+        '将 invoice.pdf.txt 重命名为 invoice.pdf；不要留下副本（Task 4）。');
+      item('invoice.pdf.txt 到 invoice.pdf 的重命名已记录',
         ops.some(entry => entry.action === 'rename' && entry.ok
           && sameText(entry.from, `${REPORTS}\\invoice.pdf.txt`)
           && sameText(entry.to, 'invoice.pdf')),
-        'Use Rename-Item on invoice.pdf.txt; creating invoice.pdf directly skips the lesson.');
+        '对 invoice.pdf.txt 使用 Rename-Item；直接创建 invoice.pdf 会跳过本课要点。');
       return done();
     }
     case 'hidden-file': {
       const hidden = reportsFile('hidden.txt');
-      item(`${REPORTS}\\hidden.txt exists with "visible to inspection"`,
+      item(`${REPORTS}\\hidden.txt 存在且含“visible to inspection”`,
         isFile(hidden) && (contentOf(hidden) ?? '').includes('visible to inspection'),
-        'Create reports\\hidden.txt with that content (Task 5).');
+        '创建含该内容的 reports\\hidden.txt（Task 5）。');
       const setHidden = findFrom(ops, 0, entry => entry.action === 'set-attrs' && entry.ok
         && sameText(entry.detail, `${REPORTS}\\hidden.txt`) && /H/.test(entry.attrs ?? ''));
-      item('hidden.txt was actually given the hidden attribute (attrib +h)', setHidden >= 0,
-        'Run attrib +h .\\reports\\hidden.txt.');
+      item('hidden.txt 确实被设置了隐藏属性（attrib +h）', setHidden >= 0,
+        '运行 attrib +h .\\reports\\hidden.txt。');
       const plainList = setHidden >= 0 ? findFrom(ops, setHidden + 1, entry =>
         entry.action === 'list' && entry.ok && sameText(entry.detail, REPORTS)
         && !entry.hidden
         && !(entry.names ?? []).some(name => sameText(name, 'hidden.txt'))) : -1;
-      item('Plain enumeration after +h does not return hidden.txt', plainList >= 0,
-        'After attrib +h, run Get-ChildItem -LiteralPath .\\reports and observe it missing.');
+      item('+h 后普通枚举不返回 hidden.txt', plainList >= 0,
+        'attrib +h 后运行 Get-ChildItem -LiteralPath .\\reports，观察它不见了。');
       const forceList = setHidden >= 0 ? findFrom(ops, setHidden + 1, entry =>
         entry.action === 'list' && entry.ok && sameText(entry.detail, REPORTS)
         && !!entry.hidden
         && (entry.names ?? []).some(name => sameText(name, 'hidden.txt'))) : -1;
-      item('Get-ChildItem -Force enumeration returns hidden.txt', forceList >= 0,
-        'Run Get-ChildItem -LiteralPath .\\reports -Force and observe hidden.txt.');
-      item('Read-only attribute was practised (attrib +r)',
+      item('Get-ChildItem -Force 枚举返回 hidden.txt', forceList >= 0,
+        '运行 Get-ChildItem -LiteralPath .\\reports -Force，观察 hidden.txt。');
+      item('已练习只读属性（attrib +r）',
         ops.some(entry => entry.action === 'set-attrs' && entry.ok
           && sameText(entry.detail, `${REPORTS}\\hidden.txt`) && /R/.test(entry.attrs ?? '')),
-        'Run attrib +r .\\reports\\hidden.txt, inspect with attrib, then clear both.');
-      item('Hidden and read-only attributes are cleared at the end',
+        '运行 attrib +r .\\reports\\hidden.txt，用 attrib 查看，然后清除两者。');
+      item('最后隐藏与只读属性均已清除',
         isFile(hidden) && !/[HR]/.test(deref(hidden)?.attrs ?? ''),
-        'Finish with attrib -r -h .\\reports\\hidden.txt.');
+        '最后运行 attrib -r -h .\\reports\\hidden.txt。');
       return done();
     }
     case 'copy-content': {
       const note = reportsFile('note.txt');
       const copy = reportsFile('copy.txt');
-      item(`${REPORTS}\\copy.txt exists and matches note.txt content`,
+      item(`${REPORTS}\\copy.txt 存在且与 note.txt 内容一致`,
         isFile(copy) && isFile(note)
           && contentOf(copy) === contentOf(note) && (contentOf(note) ?? '').length > 0,
-        'Copy reports\\note.txt to reports\\copy.txt with Copy-Item (Task 6); '
-        + 're-copy after any later edit to note.txt.');
+        '用 Copy-Item 将 reports\\note.txt 复制为 reports\\copy.txt（Task 6）；'
+        + '之后若再编辑 note.txt 需重新复制。');
       const copiedAt = findFrom(ops, 0, entry => entry.action === 'copy' && entry.ok
         && sameText(entry.from, `${REPORTS}\\note.txt`)
         && sameText(entry.to, `${REPORTS}\\copy.txt`));
-      item('copy.txt was produced by copying note.txt (not typed separately)', copiedAt >= 0,
-        'Use Copy-Item -LiteralPath .\\reports\\note.txt -Destination .\\reports\\copy.txt.');
+      item('copy.txt 由复制 note.txt 产生（不是另行输入）', copiedAt >= 0,
+        '使用 Copy-Item -LiteralPath .\\reports\\note.txt -Destination .\\reports\\copy.txt。');
       const readAfter = (path: string) => copiedAt >= 0 && findFrom(ops, copiedAt + 1, entry =>
         (entry.action === 'read' || entry.action === 'read-path') && entry.ok
         && sameText(entry.detail, path)) >= 0;
-      item('Both files were read back after the copy (hash comparison)',
+      item('复制后两个文件都被读回（哈希比较）',
         readAfter(`${REPORTS}\\note.txt`) && readAfter(`${REPORTS}\\copy.txt`),
-        'Compare with Get-FileHash -Algorithm SHA256 on both files.');
+        '对两个文件用 Get-FileHash -Algorithm SHA256 比较。');
       return done();
     }
     case 'streams': {
       const streams = reportsFile('streams.txt');
-      item(`${REPORTS}\\streams.txt exists with default content "main content"`,
+      item(`${REPORTS}\\streams.txt 存在且默认内容为“main content”`,
         isFile(streams) && (contentOf(streams) ?? '').includes('main content'),
-        "Create reports\\streams.txt with Set-Content -Value 'main content' (Task 7).");
+        "用 Set-Content -Value 'main content' 创建 reports\\streams.txt（Task 7）。");
       const wroteStream = findFrom(ops, 0, entry => entry.action === 'write-path' && entry.ok
         && sameText(entry.detail, `${REPORTS}\\streams.txt`)
         && sameText(entry.stream, 'training'));
-      item('The named stream "training" was actually created', wroteStream >= 0,
-        "Write it: Set-Content -LiteralPath .\\reports\\streams.txt -Stream training -Value 'extra metadata'.");
-      item('Streams were enumerated while training existed',
+      item('命名流“training”确实已创建', wroteStream >= 0,
+        "写入：Set-Content -LiteralPath .\\reports\\streams.txt -Stream training -Value 'extra metadata'。");
+      item('training 存在时已枚举数据流',
         wroteStream >= 0 && findFrom(ops, wroteStream + 1, entry =>
           entry.action === 'list-streams' && entry.ok
           && sameText(entry.detail, `${REPORTS}\\streams.txt`)
           && (entry.streams ?? []).some(name => sameText(name, 'training'))) >= 0,
-        'Enumerate with Get-Item -LiteralPath .\\reports\\streams.txt -Stream * before deleting.');
-      item('The training stream was removed after creation',
+        '删除前用 Get-Item -LiteralPath .\\reports\\streams.txt -Stream * 枚举。');
+      item('training 流创建后已删除',
         wroteStream >= 0 && findFrom(ops, wroteStream + 1, entry =>
           entry.action === 'remove-stream' && entry.ok
           && sameText(entry.detail, `${REPORTS}\\streams.txt`)
           && sameText(entry.stream, 'training')) >= 0,
-        'Remove only the named stream: Remove-Item -LiteralPath .\\reports\\streams.txt -Stream training.');
-      item('The named stream "training" is gone and the default stream remains',
+        '只删除命名流：Remove-Item -LiteralPath .\\reports\\streams.txt -Stream training。');
+      item('命名流“training”已消失且默认流仍在',
         isFile(streams) && !deref(streams)?.streams?.training,
-        'After removal, Get-Item -Stream * should show only the default stream.');
+        '删除后 Get-Item -Stream * 应只显示默认流。');
       return done();
     }
     case 'links': {
       const original = reportsFile('original.txt');
       const alias = reportsFile('alias.txt');
-      item('reports\\original.txt and reports\\alias.txt are hard links to one file record',
+      item('reports\\original.txt 与 reports\\alias.txt 是同一文件记录的硬链接',
         !!original?.fileId && original.fileId === alias?.fileId && !!files[original.fileId],
-        'Create alias.txt as a hard link: New-Item -ItemType HardLink -Path .\\reports\\alias.txt '
-        + '-Target .\\reports\\original.txt (Task 8). A copy is a separate file and does not pass. '
-        + 'Check before deleting alias.txt.');
-      item('Content appended through alias.txt is visible in original.txt',
+        '将 alias.txt 创建为硬链接：New-Item -ItemType HardLink -Path .\\reports\\alias.txt '
+        + '-Target .\\reports\\original.txt（Task 8）。副本是独立文件，无法通过。'
+        + '在删除 alias.txt 前检查。');
+      item('通过 alias.txt 追加的内容在 original.txt 中可见',
         (contentOf(original) ?? '').includes('changed through alias')
           && ops.some(entry => entry.action === 'write-path' && entry.ok && entry.append
             && sameText(entry.detail, `${REPORTS}\\alias.txt`)),
-        "Append through the link: Add-Content -LiteralPath .\\reports\\alias.txt -Value 'changed through alias'.");
+        "通过链接追加：Add-Content -LiteralPath .\\reports\\alias.txt -Value 'changed through alias'。");
       const view = at('WinLab', 'Filesystem', 'archive-view');
       const target = (view?.junction ?? '').replace(/\\+$/, '').toLowerCase();
-      item(`${LAB_DIR}\\archive-view is a junction to ${LAB_DIR}\\archive`,
+      item(`${LAB_DIR}\\archive-view 是指向 ${LAB_DIR}\\archive 的目录联接`,
         target === `${LAB_DIR}\\archive`.toLowerCase(),
-        'Create the archive folder, then New-Item -ItemType Junction -Path .\\archive-view '
-        + '-Target C:\\WinLab\\Filesystem\\archive (Task 8).');
+        '创建 archive 文件夹，然后 New-Item -ItemType Junction -Path .\\archive-view '
+        + '-Target C:\\WinLab\\Filesystem\\archive（Task 8）。');
       return done();
     }
     case 'system-directories': {
       const line = answerLine(answers, 'T9');
-      item('Answers record the user profile and temp directory paths',
+      item('提交文件记录了用户配置文件与临时目录路径',
         containsAll(line, ['c:\\users\\labadmin', 'temp']),
-        `Write e.g. "T9 USERPROFILE=C:\\Users\\labadmin TEMP=C:\\Users\\labadmin\\AppData\\Local\\Temp" into ${ANSWERS}.`);
+        `例如将“T9 USERPROFILE=C:\\Users\\labadmin TEMP=C:\\Users\\labadmin\\AppData\\Local\\Temp”写入 ${ANSWERS}。`);
       return done();
     }
     case 'review-investigation': {
       const reviewFile = (name: string) => at('WinLab', 'Filesystem', 'review', name);
       const record = fsFileText(fs, `${REVIEW}\\investigation.txt`);
-      item(`${REVIEW}\\investigation.txt exists and is not empty`,
+      item(`${REVIEW}\\investigation.txt 存在且非空`,
         record != null && record.trim().length > 0,
-        `Write your investigation record to ${REVIEW}\\investigation.txt (Task 10).`);
+        `将调查记录写入 ${REVIEW}\\investigation.txt（Task 10）。`);
 
       const plain = reviewFile('readme.txt');
       const doubleExt = reviewFile('statement.pdf.txt');
@@ -234,22 +234,22 @@ export const checkFilesystemLab: CustomCheckHandler = async (input, { world }) =
       const streamed = reviewFile('summary.txt');
       const ledger = reviewFile('ledger.txt');
       const ledgerCopy = reviewFile('ledger-copy.txt');
-      const untouched = 'A seeded review file was deleted or changed; the investigation is read-only — reset the lab to restore the fixture.';
-      item('seeded ordinary and double-extension review files are intact',
+      const untouched = '预置审查文件被删除或更改；调查为只读——重置实验以恢复预置文件。';
+      item('预置普通与双扩展名审查文件完好',
         isFile(plain) && (contentOf(plain) ?? '').includes('Review folder readme')
           && !/[HSR]/.test(deref(plain)?.attrs ?? '')
           && isFile(doubleExt) && (contentOf(doubleExt) ?? '').includes('plain text statement')
           && !/[HSR]/.test(deref(doubleExt)?.attrs ?? ''),
         untouched);
-      item('seeded hidden review file is intact and still hidden',
+      item('预置隐藏审查文件完好且仍隐藏',
         isFile(hidden) && (contentOf(hidden) ?? '').includes('internal review notes')
           && /H/.test(deref(hidden)?.attrs ?? ''),
         untouched);
-      item('seeded review file still carries its named stream',
+      item('预置审查文件仍带其命名流',
         isFile(streamed) && (contentOf(streamed) ?? '').includes('quarterly summary')
           && (deref(streamed)?.streams?.origin?.content ?? '').includes('seeded training data'),
         untouched);
-      item('seeded hard-link pair still names one file record',
+      item('预置硬链接对仍指向同一文件记录',
         !!ledger?.fileId && ledger.fileId === ledgerCopy?.fileId && !!files[ledger.fileId]
           && (contentOf(ledger) ?? '').includes('ledger entry'),
         untouched);
@@ -262,25 +262,25 @@ export const checkFilesystemLab: CustomCheckHandler = async (input, { world }) =
         ['internal-notes.txt', hidden], ['summary.txt', streamed],
         ['ledger.txt', ledger], ['ledger-copy.txt', ledgerCopy]
       ];
-      item('Record names every seeded review file',
+      item('记录列出了每个预置审查文件',
         containsAll(record, seeded.map(([name]) => name)),
-        'List each file found with Get-ChildItem -Force, including the hidden one.');
+        '列出用 Get-ChildItem -Force 找到的每个文件，包括隐藏文件。');
       const hashes = await Promise.all(seeded.map(async ([name, node]) =>
         ({ name, hash: isFile(node) ? await sha256Hex(contentOf(node) ?? '') : '' })));
       const cited = hashes.filter(({ hash }) => hash && containsAll(record, [hash]));
-      item('Record cites matching SHA256 values for the seeded files',
+      item('记录引用了预置文件的匹配 SHA256 值',
         cited.length >= 4,
-        'Record the Get-FileHash -Algorithm SHA256 value for each file; '
-        + 'the checker recomputes them from the live fixture.');
-      item('Record identifies the hidden file and the named stream',
+        '记录每个文件的 Get-FileHash -Algorithm SHA256 值；'
+        + '检查器会根据实时预置文件重新计算。');
+      item('记录指出了隐藏文件与命名流',
         /internal-notes\.txt[^\n]*(hidden|隐藏)/i.test(record ?? '')
           && containsAll(record, ['origin']),
-        'Mark internal-notes.txt as hidden and name the summary.txt stream (origin).');
-      item('Record answers why Get-ChildItem -Force is not privilege elevation',
+        '将 internal-notes.txt 标为隐藏，并写明 summary.txt 的流（origin）。');
+      item('记录回答了为何 Get-ChildItem -Force 不是权限提升',
         /force/i.test(record ?? '')
           && /(不是|并非|不会|not|does not)[^\n]{0,30}(权限|提升|elevation|privilege|access control)/i.test(record ?? ''),
-        'Answer in the record: -Force only changes enumeration filtering, '
-        + 'it does not bypass access control.');
+        '在记录中回答：-Force 只改变枚举过滤，'
+        + '它不会绕过访问控制。');
       return done();
     }
   }

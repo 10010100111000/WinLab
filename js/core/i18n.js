@@ -1537,7 +1537,8 @@
     'Local Port': '本地端口',
     'Local Principals': '本地主体',
     'Local Security Setting': '本地安全设置',
-    'Local System': '本地系统',
+    'Local System': '本地系统', 'Local Service': '本地服务',
+    'Network Service': '网络服务',
     'Local System account': '本地系统帐户',
     'Local Users and Groups (Local)': '本地用户和组 (本地)',
     'Local members:': '本地成员:',
@@ -3990,6 +3991,50 @@
     'Local accounts are managed in Local Users and Groups.': '本地帐户在本地用户和组中管理。',
     'Syncing...': '正在同步...',
     'System type': '系统类型',
+    // ---- batch 4: shutdown event tracker + bugcheck screen ----
+    'Shutdown Event Tracker': '关机事件跟踪器',
+    'Why did the computer shut down unexpectedly?': '计算机为什么意外关机？',
+    'Option:': '选项：', 'Problem ID:': '问题 ID：',
+    'A comment is required for this option.': '此选项需要填写注释。',
+    'Other (Planned)': '其他（计划内）', 'Other (Unplanned)': '其他（计划外）',
+    'Hardware: Maintenance (Planned)': '硬件：维护（计划内）',
+    'Hardware: Maintenance (Unplanned)': '硬件：维护（计划外）',
+    'Hardware: Installation (Planned)': '硬件：安装（计划内）',
+    'Hardware: Installation (Unplanned)': '硬件：安装（计划外）',
+    'Operating System: Upgrade (Planned)': '操作系统：升级（计划内）',
+    'Operating System: Reconfiguration (Planned)': '操作系统：重新配置（计划内）',
+    'Operating System: Reconfiguration (Unplanned)': '操作系统：重新配置（计划外）',
+    'Operating System: Service pack (Planned)': '操作系统：Service Pack（计划内）',
+    'Operating System: Hot fix (Planned)': '操作系统：修补程序（计划内）',
+    'Operating System: Hot fix (Unplanned)': '操作系统：修补程序（计划外）',
+    'Operating System: Security fix (Planned)': '操作系统：安全修补程序（计划内）',
+    'Operating System: Security fix (Unplanned)': '操作系统：安全修补程序（计划外）',
+    'Application: Maintenance (Planned)': '应用程序：维护（计划内）',
+    'Application: Maintenance (Unplanned)': '应用程序：维护（计划外）',
+    'Application: Installation (Planned)': '应用程序：安装（计划内）',
+    'Application: Unresponsive': '应用程序：无响应',
+    'Application: Unstable': '应用程序：不稳定',
+    'Security issue': '安全问题',
+    'Loss of network connectivity (Unplanned)': '网络连接丢失（计划外）',
+    'A shutdown or restart for an unknown reason': '因未知原因关机或重新启动',
+    'Shutdown or restart for hardware maintenance (such as adding or replacing RAM)': '为硬件维护（例如添加或更换内存）而关机或重新启动',
+    'Shutdown or restart to begin or complete hardware installation': '为开始或完成硬件安装而关机或重新启动',
+    'Shutdown or restart for an operating system upgrade': '为升级操作系统而关机或重新启动',
+    'Shutdown or restart for operating system configuration change': '为更改操作系统配置而关机或重新启动',
+    'Shutdown or restart to install a service pack': '为安装 Service Pack 而关机或重新启动',
+    'Shutdown or restart to install a hot fix': '为安装修补程序而关机或重新启动',
+    'Shutdown or restart to install a security fix': '为安装安全修补程序而关机或重新启动',
+    'Shutdown or restart for application maintenance': '为应用程序维护而关机或重新启动',
+    'Shutdown or restart for application installation': '为安装应用程序而关机或重新启动',
+    'Shutdown or restart because an application stopped responding': '因应用程序停止响应而关机或重新启动',
+    'Shutdown or restart because an application behaved unpredictably': '因应用程序行为异常而关机或重新启动',
+    'Shutdown or restart because of a security issue': '因安全问题而关机或重新启动',
+    'Shutdown or restart because of a loss of network connectivity': '因网络连接丢失而关机或重新启动',
+    'Your device ran into a problem and needs to restart. We\u2019re just collecting some error info, and then we\u2019ll restart for you.':
+      '你的设备遇到问题，需要重新启动。我们只收集某些错误信息，然后为你重新启动。',
+    'For more information about this issue and possible fixes, visit https://www.windows.com/stopcode':
+      '有关此问题和可能的解决方法的详细信息，请访问 https://www.windows.com/stopcode',
+    'If you call a support person, give them this info:': '如果致电支持人员，请向他们提供以下信息：',
   };
 
   // Composite titles built by concatenation, which no whole-string entry
@@ -4006,6 +4051,7 @@
     'ANONYMOUS LOGON', 'LOCAL SERVICE', 'NETWORK SERVICE', 'SERVICE', 'BATCH',
     'DIALUP', 'REMOTE INTERACTIVE LOGON', 'This Organization', 'Backup Operators',
     'Remote Desktop Users', 'Power Users', 'Replicator', 'Account Operators',
+    'Local System', 'Local Service', 'Network Service',
     'Server Operators', 'Print Operators', 'DnsAdmins', 'DnsUpdateProxy']);
   // Batch-2 composite strings (taskmgr / explorer / eventvwr / gpme /
   // notepad): sentences and labels built by concatenation with a data
@@ -4016,6 +4062,47 @@
   const UNIT_ZH = { days: '天', minutes: '分钟', seconds: '秒', characters: '个字符',
     'passwords remembered': '个记住的密码', 'invalid logon attempts': '次无效登录尝试', logons: '次登录' };
   const UNIT_EN = Object.fromEntries(Object.entries(UNIT_ZH).map(([en, zh]) => [zh, en]));
+  // Dictionary templates with {placeholder} slots (inspector output lines
+  // built as t('... {result}').replace(...)): once the value is filled in
+  // no whole-string entry matches, so a language switch could not
+  // re-render the line. Compile each template to a matcher in both
+  // directions; captured values pass through verbatim unless they are
+  // themselves a known UI word ('allowed' <-> '允许'), and account names
+  // / SIDs / paths are never in the dictionary as values.
+  const TEMPLATE_PATTERNS = Object.entries(ZH)
+    .filter(([en, zh]) => en.includes('{') && zh.includes('{'))
+    .map(([en, zh]) => {
+      const compile = text => {
+        const names = [];
+        const source = text.split(/(\{\w+\})/).map(part => {
+          const m = part.match(/^\{(\w+)\}$/);
+          if (m) { names.push(m[1]); return '(.+?)'; }
+          return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }).join('');
+        return { re: new RegExp('^' + source + '$'), names };
+      };
+      return { en, zh, fromEn: compile(en), fromZh: compile(zh) };
+    });
+  function templatePattern(s, toZh) {
+    for (const tpl of TEMPLATE_PATTERNS) {
+      const from = toZh ? tpl.fromEn : tpl.fromZh;
+      const m = s.match(from.re);
+      if (!m) continue;
+      const values = {};
+      from.names.forEach((name, i) => {
+        const v = m[i + 1];
+        values[name] = DATA_NAMES.has(v) ? v
+          : toZh ? (ZH[v] || v) : (EN_REVERSE[v] || v);
+      });
+      return (toZh ? tpl.zh : tpl.en).replace(/\{(\w+)\}/g,
+        (whole, name) => (name in values ? values[name] : whole));
+    }
+    return null;
+  }
+  // Reverse dictionary for template captures; EN itself is built below,
+  // after patternZh/patternEn, so keep a lazily filled twin here.
+  const EN_REVERSE = { '允许': 'allowed', '拒绝': 'denied' };
+  for (const k of Object.keys(ZH)) if (!k.includes('&') && !(ZH[k] in EN_REVERSE)) EN_REVERSE[ZH[k]] = k;
   function patternZh(s) {
     const seg = x => (DATA_NAMES.has(x) ? x : ZH[x] || x);
     if (s.startsWith('Administrator: ')) return '管理员: ' + seg(s.slice('Administrator: '.length));
@@ -4151,7 +4238,14 @@
       return `${ZH[m[1]]} · IP：${m[2] === 'None' ? '无' : m[2]} · DNS：${m[3] === 'None' ? '无' : m[3]}`;
     if ((m = s.match(/^(.+) · (Connected|No internet)$/))) return `${m[1]} · ${ZH[m[2]]}`;
     if ((m = s.match(/^Ethernet (\d+)$/))) return `以太网 ${m[1]}`;
-    return forTitle('Advanced Security Settings for ', ' 的高级安全设置')
+    if ((m = s.match(/^(\d+)% complete$/))) return `已完成 ${m[1]}%`;
+    if ((m = s.match(/^Stop code: (.+)$/))) return `终止代码：${m[1]}`;
+    if ((m = s.match(/^Choose a reason that best describes why you want to (restart|shut down) this computer$/)))
+      return `选择最能说明你要${m[1] === 'restart' ? '重新启动' : '关闭'}此计算机的原因`;
+    if ((m = s.match(/^The previous system shutdown at (.+) on (.+) was unexpected\.$/)))
+      return `上一次系统关机（${m[2]} ${m[1]}）是意外的。`;
+    return templatePattern(s, true)
+      ?? forTitle('Advanced Security Settings for ', ' 的高级安全设置')
       ?? forTitle('Permission Entry for ', ' 的权限条目')
       ?? forTitle('Auditing Entry for ', ' 的审核条目')
       ?? forTitle('Permissions for ', ' 的权限')
@@ -4291,7 +4385,14 @@
       return `${m[1] === '已启用' ? 'Enabled' : 'Disabled'} · IP: ${m[2] === '无' ? 'None' : m[2]} · DNS: ${m[3] === '无' ? 'None' : m[3]}`;
     if ((m = part.match(/^(.+) · (已连接|无 Internet)$/))) return `${m[1]} · ${m[2] === '已连接' ? 'Connected' : 'No internet'}`;
     if ((m = part.match(/^以太网 (\d+)$/))) return `Ethernet ${m[1]}`;
-    return suffix(' 的高级安全设置', n => 'Advanced Security Settings for ' + n)
+    if ((m = part.match(/^已完成 (\d+)%$/))) return `${m[1]}% complete`;
+    if ((m = part.match(/^终止代码：(.+)$/))) return `Stop code: ${m[1]}`;
+    if ((m = part.match(/^选择最能说明你要(重新启动|关闭)此计算机的原因$/)))
+      return `Choose a reason that best describes why you want to ${m[1] === '重新启动' ? 'restart' : 'shut down'} this computer`;
+    if ((m = part.match(/^上一次系统关机（(\S+) (.+)）是意外的。$/)))
+      return `The previous system shutdown at ${m[2]} on ${m[1]} was unexpected.`;
+    return templatePattern(part, false)
+      ?? suffix(' 的高级安全设置', n => 'Advanced Security Settings for ' + n)
       ?? suffix(' 的权限条目', n => 'Permission Entry for ' + n)
       ?? suffix(' 的审核条目', n => 'Auditing Entry for ' + n)
       ?? suffix(' 的权限', n => 'Permissions for ' + n)
@@ -4395,6 +4496,18 @@
       const parts = core.split(/\s*·\s*/);
       const out = parts.map(one);
       if (out.every(p => p != null)) return m[1] + out.join(' · ') + m[3];
+    }
+    if (core.includes('\n')) {
+      let changed = false;
+      const out = core.split('\n').map(line => {
+        const lm = line.match(/^(\s*)([\s\S]*?)(\s*)$/);
+        if (!lm[2]) return line;
+        const next = one(lm[2]);
+        if (next == null || next === lm[2]) return line;
+        changed = true;
+        return lm[1] + next + lm[3];
+      });
+      if (changed) return m[1] + out.join('\n') + m[3];
     }
     return null;
   }
@@ -4595,8 +4708,27 @@
     if (document.documentElement) document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   }
 
+  const langListeners = new Set();
   WS.i18n = {
     t,
+    // Re-render hooks for surfaces whose text is built from live data
+    // (event message pane, explorer known-folder names): called after
+    // refreshDom on every language switch. Returns an unsubscribe fn;
+    // listeners must be pure re-renders (no side effects / re-running
+    // demos) and should unsubscribe once their surface is gone.
+    onChange(fn) {
+      langListeners.add(fn);
+      return () => langListeners.delete(fn);
+    },
+    // Register a pure re-render for a surface element; unsubscribes
+    // itself once the element leaves the document.
+    rerenderOnChange(el, fn) {
+      const off = WS.i18n.onChange(() => {
+        if (el && el.isConnected === false) { off(); return; }
+        fn();
+      });
+      return off;
+    },
     has,
     isDataName: name => DATA_NAMES.has(name),
     lang: () => lang,
@@ -4613,6 +4745,9 @@
       lang = target;
       try { localStorage.setItem(KEY, lang); } catch (e) { /* ignore */ }
       refreshDom(document);
+      for (const fn of [...langListeners]) {
+        try { fn(lang); } catch (e) { /* one surface must not block the rest */ }
+      }
       if (WS.bus && typeof WS.bus.emit === 'function') {
         WS.bus.emit('i18n:changed', lang);
       }

@@ -76,8 +76,8 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.logonSession');
   if (!snap) {
-    item('Logon-session state published', false,
-      'Open the lab desktop and run whoami / session-inspector first.');
+    item('登录会话状态已发布', false,
+      '先打开实验桌面并运行 whoami / session-inspector。');
     return done();
   }
   const audit = snap.audit || [];
@@ -100,32 +100,32 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
     audit.some(a => a.action === action && a.ok === ok && (!pred || pred(a)));
 
   if (mode === 'multiple-logons') {
-    item('Two alice Interactive logon sessions exist (original + independent runas)',
+    item('存在两个 alice Interactive 登录会话（原始 + 独立 runas）',
       !!original && !!independent && same(original.userSid, independent.userSid),
-      'runas alice, start child windows, then runas alice again.');
-    item('Ordinary child processes share the original AuthenticationId',
+      'runas alice，启动子窗口，然后再次 runas alice。');
+    item('普通子进程共享原始 AuthenticationId',
       originalProcs.length >= 3,
-      'From SessionAlice: start cmd.exe twice (SessionChildA/B).');
-    item('whoami /user and /logonid observed in both alice contexts',
+      '从 SessionAlice：启动两次 cmd.exe（SessionChildA/B）。');
+    item('已在两个 alice 上下文观察 whoami /user 与 /logonid',
       ['/user', '/logonid'].every(arg =>
         did('whoami', true, a => a.detail === arg && same(a.principalName, 'alice')
           && authKey(a.authenticationId) === authKey(original?.authenticationId))
         && did('whoami', true, a => a.detail === arg && same(a.principalName, 'alice')
           && authKey(a.authenticationId) === authKey(independent?.authenticationId))),
-      'Run whoami /user and whoami /logonid in SessionAlice and SessionAliceIndependent.');
-    item('Same user SID, different logon SIDs',
+      '在 SessionAlice 与 SessionAliceIndependent 中运行 whoami /user 与 whoami /logonid。');
+    item('相同用户 SID，不同登录 SID',
       !!original && !!independent && original.logonSid === logonSidOf(original.authenticationId)
       && independent.logonSid === logonSidOf(independent.authenticationId)
       && original.logonSid !== independent.logonSid);
   }
 
   if (mode === 'token-statistics') {
-    item('Session Inspector opened', did('session-inspector'));
-    item('Token Inspector opened (desktop token statistics)', did('token-inspector'));
-    item('Alice tokens carry TokenId/ModifiedId/GroupCount/PrivilegeCount',
+    item('已打开 Session Inspector', did('session-inspector'));
+    item('已打开 Token Inspector（桌面令牌统计）', did('token-inspector'));
+    item('alice 令牌带 TokenId/ModifiedId/GroupCount/PrivilegeCount',
       aliceProcs.length >= 2 && aliceProcs.every(p => !!p.token!.tokenIdLuid
         && !!p.token!.modifiedId && p.token!.groupCount > 0 && p.token!.privilegeCount > 0));
-    item('Independent logon has a different TokenId and AuthenticationId',
+    item('独立登录有不同的 TokenId 与 AuthenticationId',
       !!original && !!independent
       && originalProcs.some(p => aliceProcs.some(q =>
         authKey(q.token!.authenticationId) === authKey(independent.authenticationId)
@@ -134,61 +134,61 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
 
   if (mode === 'logon-sid-scope') {
     const originalSid = logonSidOf(original?.authenticationId);
-    item('UserScope DACL grants the alice user SID',
+    item('UserScope DACL 授予 alice 用户 SID',
       !!alice && !!snap.userScope?.aces.some(a => same(a.sid, alice.sid) && a.type === 'allow'));
-    item('LogonScope DACL grants only the original logon SID (not alice)',
+    item('LogonScope DACL 仅授予原始登录 SID（不是 alice）',
       !!snap.logonScope?.aces.some(a => same(a.sid, originalSid) && a.type === 'allow')
       && !!alice && !snap.logonScope.aces.some(a => same(a.sid, alice.sid)));
-    item('Original logon read both scope files',
+    item('原始登录已读两个 scope 文件',
       did('read', true, a => /UserScope\.txt$/i.test(a.detail || '')
         && authKey(a.authenticationId) === authKey(original?.authenticationId))
       && did('read', true, a => /LogonScope\.txt$/i.test(a.detail || '')
         && authKey(a.authenticationId) === authKey(original?.authenticationId)),
-      'In SessionAlice: type both files under C:\\WinLab-Session.');
-    item('Independent logon read UserScope but was denied LogonScope',
+      '在 SessionAlice：type C:\\WinLab-Session 下两个文件。');
+    item('独立登录读了 UserScope 但被拒绝 LogonScope',
       did('read', true, a => /UserScope\.txt$/i.test(a.detail || '')
         && authKey(a.authenticationId) === authKey(independent?.authenticationId))
       && did('read', false, a => /LogonScope\.txt$/i.test(a.detail || '')
         && authKey(a.authenticationId) === authKey(independent?.authenticationId)),
-      'In SessionAliceIndependent: type both files; LogonScope must be denied.');
-    item('whoami /groups observed in the original logon (real whoami filters the logon SID group)',
+      '在 SessionAliceIndependent：type 两个文件；LogonScope 必须被拒绝。');
+    item('已在原始登录观察 whoami /groups（真实 whoami 过滤登录 SID 组）',
       did('whoami', true, a => a.detail === '/groups' && same(a.principalName, 'alice')
         && authKey(a.authenticationId) === authKey(original?.authenticationId)),
-      'In SessionAlice: whoami /groups. If the original windows were all closed, log on as alice again (scope rebinds) and redo Tasks 1/3.');
+      '在 SessionAlice：whoami /groups。若原始窗口已全部关闭，再以 alice 登录（scope 重新绑定）并重做 Task 1/3。');
   }
 
   if (mode === 'enumerate') {
-    item('Win32_LogonSession enumerated via CIM',
+    item('已通过 CIM 枚举 Win32_LogonSession',
       did('get-ciminstance', true, a => /Win32_LogonSession/i.test(a.detail || '')));
-    item('Win32_LoggedOnUser association queried for an alice LogonId',
+    item('已为 alice LogonId 查询 Win32_LoggedOnUser 关联',
       did('get-cimassociatedinstance', true, a => /Win32_LoggedOnUser/i.test(a.detail || '')
         && [original, independent].some(c => c
           && String(a.logonId) === String(c.authenticationId.lowPart >>> 0))));
-    item('Both alice sessions are current (not Ended) logon sessions',
+    item('两个 alice 会话均为当前（未 Ended）登录会话',
       !!original && !!independent && original.state !== 'Ended' && independent.state !== 'Ended');
   }
 
   if (mode === 'terminal-vs-logon') {
-    item('query user and query session observed',
+    item('已观察 query user 与 query session',
       did('query-user') && did('query-session'));
-    item('Get-Process SessionId observed on an alice process',
+    item('已在 alice 进程观察 Get-Process SessionId',
       did('get-process', true, a => (a.processes ?? [])
         .some(pr => /alice/i.test(pr.user || ''))),
-      'In an alice PowerShell window: Get-Process -Id $PID.');
-    item('Same terminal SessionId, different AuthenticationIds',
+      '在 alice PowerShell 窗口：Get-Process -Id $PID。');
+    item('相同终端 SessionId，不同 AuthenticationId',
       !!original && !!independent && original.sessionId === independent.sessionId
       && authKey(original.authenticationId) !== authKey(independent.authenticationId));
   }
 
   if (mode === 'lifecycle') {
-    item('Original alice session still Active through child process references',
+    item('原始 alice 会话通过子进程引用仍 Active',
       !!original && original.state === 'Active' && originalProcs.length >= 2
       && !originalProcs.some(p => /SessionAlice$/i.test(p.title || '')),
-      'Close SessionAlice, keep SessionChildA/B, refresh session-inspector.');
-    item('Independent alice session Ended after last reference released',
+      '关闭 SessionAlice，保留 SessionChildA/B，刷新 session-inspector。');
+    item('独立 alice 会话在最后引用释放后 Ended',
       !!independent && independent.state === 'Ended',
-      'Close SessionAliceIndependent, then refresh session-inspector.');
-    item('4634 written for the independent session (no 4647: not user logoff)',
+      '关闭 SessionAliceIndependent，然后刷新 session-inspector。');
+    item('已为独立会话写入 4634（无 4647：不是用户注销）',
       !!independent && events.some(e => e.id === 4634
         && same(e.data.TargetLogonId, independent.targetLogonId)
         && e.data.LogonType === '2')
@@ -198,61 +198,61 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
 
   if (mode === 'events') {
     const bobCtx = contexts.find(c => same(c.userName, 'bob'));
-    item('bob whoami /user and /logonid observed in his logon',
+    item('已在 bob 登录中观察 whoami /user 与 /logonid',
       (() => {
         const bobCtx0 = contexts.find(c => same(c.userName, 'bob'));
         return !!bobCtx0 && ['/user', '/logonid'].every(arg =>
           did('whoami', true, a => a.detail === arg && same(a.principalName, 'bob')
             && authKey(a.authenticationId) === authKey(bobCtx0.authenticationId)));
       })(),
-      'In SessionBob: whoami /user and whoami /logonid before logoff.');
-    item('Bob logon session ended by user-initiated logoff',
+      '在 SessionBob：注销前 whoami /user 与 whoami /logonid。');
+    item('bob 登录会话由用户启动注销结束',
       !!bobCtx && bobCtx.state === 'Ended' && !!bobCtx.userInitiatedLogoff,
-      'runas bob, whoami /user, whoami /logonid, then logoff.');
-    item('4647 has TargetLogonId and no LogonType; 4634 carries LogonType',
+      'runas bob，whoami /user，whoami /logonid，然后 logoff。');
+    item('4647 有 TargetLogonId 且无 LogonType；4634 带 LogonType',
       !!bobCtx && events.some(e => e.id === 4647
         && same(e.data.TargetLogonId, bobCtx.targetLogonId) && !e.data.LogonType)
       && events.some(e => e.id === 4634
         && same(e.data.TargetLogonId, bobCtx.targetLogonId) && e.data.LogonType === '2'));
-    item('4624 events correlate by TargetLogonId for alice and bob',
+    item('4624 事件按 TargetLogonId 与 alice 和 bob 关联',
       !!original && !!bobCtx
       && events.some(e => e.id === 4624 && same(e.data.TargetLogonId, original.targetLogonId))
       && events.some(e => e.id === 4624 && same(e.data.TargetLogonId, bobCtx.targetLogonId)));
-    item('Security events queried with Get-WinEvent (4624/4634/4647)',
+    item('已用 Get-WinEvent 查询安全事件（4624/4634/4647）',
       did('get-winevent', true, a => (a.eventIds || []).includes(4624)
         && (a.eventIds || []).includes(4634) && (a.eventIds || []).includes(4647)));
   }
 
   if (mode === 'netonly-cache') {
     const netonly = contexts.find(c => c.logonType === 9);
-    item('NewCredentials context: local identity is labadmin, outbound is alice',
+    item('NewCredentials 上下文：本地身份为 labadmin，出站为 alice',
       !!netonly && same(netonly.userName, 'labadmin')
       && same(netonly.outboundUserName, 'alice')
       && authKey(netonly.authenticationId) !== authKey(original?.authenticationId));
-    item('whoami /user and /logonid in netonly window still show the caller',
+    item('netonly 窗口 whoami /user 与 /logonid 仍显示调用者',
       !!netonly && ['/user', '/logonid'].every(arg =>
         did('whoami', true, a => a.detail === arg && same(a.principalName, 'labadmin')
           && authKey(a.authenticationId) === authKey(netonly.authenticationId))),
-      'In the netonly window: whoami /user and whoami /logonid.');
-    item('klist observed (workgroup: no Kerberos tickets is normal)',
+      '在 netonly 窗口：whoami /user 与 whoami /logonid。');
+    item('已观察 klist（工作组：无 Kerberos 票据为正常）',
       did('klist'));
   }
 
   if (mode === 'investigate') {
     const bobCtx = contexts.find(c => same(c.userName, 'bob'));
-    item('Two live alice processes share the original logon session',
+    item('两个存活 alice 进程共享原始登录会话',
       originalProcs.length >= 2 && !!original && original.state === 'Active');
-    item('Independent alice and bob sessions are Ended with 4634 evidence',
+    item('独立 alice 与 bob 会话已 Ended 并有 4634 证据',
       !!independent && independent.state === 'Ended'
       && !!bobCtx && bobCtx.state === 'Ended'
       && events.some(e => e.id === 4634 && same(e.data.TargetLogonId, independent.targetLogonId))
       && events.some(e => e.id === 4634 && same(e.data.TargetLogonId, bobCtx.targetLogonId)));
-    item('Session Inspector used for the investigation', did('session-inspector'));
-    item('netonly context still present and CIM enumeration queried',
+    item('已用 Session Inspector 调查', did('session-inspector'));
+    item('netonly 上下文仍存在且已查询 CIM 枚举',
       contexts.some(c => c.logonType === 9 && c.state !== 'Ended')
       && did('get-ciminstance', true, a => /Win32_LogonSession/i.test(a.detail || '')),
-      'Keep the netonly window open; Get-CimInstance Win32_LogonSession.');
-    item('Decimal CIM LogonId converts to the hex TargetLogonId',
+      '保持 netonly 窗口打开；Get-CimInstance Win32_LogonSession。');
+    item('十进制 CIM LogonId 转换为十六进制 TargetLogonId',
       !!original && BigInt(original.targetLogonId)
         === ((BigInt(original.authenticationId.highPart >>> 0) << 32n)
           | BigInt(original.authenticationId.lowPart >>> 0)));
@@ -260,14 +260,14 @@ export const checkLogonSessionLab: CustomCheckHandler = async (input, { world })
 
   if (mode === 'restore') {
     const live = contexts.filter(c => c.id !== 'desktop' && c.state !== 'Ended');
-    item('Secondary logon windows closed (no live runas/netonly contexts)',
-      live.length === 0, 'Close alice child windows and the netonly window.');
-    item('Teaching objects removed', snap.sessionDirPresent === false,
-      'Remove C:\\WinLab-Session.');
-    item('Logoff audit restored to No Auditing, history kept',
+    item('辅助登录窗口已关闭（无存活 runas/netonly 上下文）',
+      live.length === 0, '关闭 alice 子窗口与 netonly 窗口。');
+    item('教学对象已删除', snap.sessionDirPresent === false,
+      '删除 C:\\WinLab-Session。');
+    item('注销审核已恢复为不审核，历史保留',
       snap.auditPolicy?.logoff === 0 && events.some(e => e.id === 4634),
-      'Elevated: auditpol /set /subcategory:Logoff /success:disable');
-    item('alice and bob accounts still enabled',
+      '提升窗口：auditpol /set /subcategory:Logoff /success:disable');
+    item('alice 与 bob 帐户仍启用',
       !!alice?.enabled && !!bob?.enabled);
   }
 

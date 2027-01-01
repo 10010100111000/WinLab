@@ -38,6 +38,7 @@
       h('button', { style: { margin: '8px 8px 8px 0', padding: '6px 14px' },
         onclick: render }, 'Refresh accounts'));
     render();
+    if (WS.i18n && WS.i18n.rerenderOnChange) WS.i18n.rerenderOnChange(out, render);
     win.body.append(h('div', { style: { height: '100%', overflow: 'auto', background: '#fff', color: '#111' } },
       bar, out));
     return win;

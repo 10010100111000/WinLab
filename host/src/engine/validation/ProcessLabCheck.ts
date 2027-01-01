@@ -63,8 +63,8 @@ export const checkProcessLab: CustomCheckHandler = async (input, { lab, world })
   const machine = world?.getMachine(machineId);
   const snapshot = machine?.getVolatile<ProcessSnapshot>('lab.processes');
   if (!snapshot || !Array.isArray(snapshot.processes)) {
-    item('WS01 process model is initialized', false,
-      'Open the WS01 desktop and log on first; the process list is published by the running machine.');
+    item('WS01 进程模型已初始化', false,
+      '先打开 WS01 桌面并登录；进程列表由运行中的机器发布。');
     return done();
   }
   const live = snapshot.processes;
@@ -83,47 +83,47 @@ export const checkProcessLab: CustomCheckHandler = async (input, { lab, world })
     case 'two-cmd-instances': {
       const aLive = cmdStartedWithTitle(live, 'WinLab-A');
       const aHistory = cmdStartedWithTitle(history, 'WinLab-A');
-      item('WinLab-A cmd.exe instance was created and has been closed',
+      item('WinLab-A cmd.exe 实例已创建并已关闭',
         aHistory.length > 0 && aLive.length === 0,
-        'Start cmd.exe /d /k title WinLab-A, then close it (exit) and confirm '
-        + 'its PID disappears while WinLab-B stays.');
-      item('WinLab-B cmd.exe instance is still running', winLabB.length > 0,
-        'Start cmd.exe /d /k title WinLab-B and keep it open.');
+        '启动 cmd.exe /d /k title WinLab-A，然后关闭它（exit）并确认'
+        + '其 PID 消失而 WinLab-B 仍在。');
+      item('WinLab-B cmd.exe 实例仍在运行', winLabB.length > 0,
+        '启动 cmd.exe /d /k title WinLab-B 并保持打开。');
       if (aHistory.length && winLabB.length) {
-        item('The two instances had different PIDs', aHistory[0].pid !== winLabB[0].pid);
-        item('Both instances run C:\\Windows\\System32\\cmd.exe',
+        item('两个实例的 PID 不同', aHistory[0].pid !== winLabB[0].pid);
+        item('两个实例都运行 C:\\Windows\\System32\\cmd.exe',
           [...aHistory, ...winLabB].every(p => sameText(p.path, 'C:\\Windows\\System32\\cmd.exe')));
       }
       return done();
     }
     case 'enumerate-cmd': {
-      item('WinLab-B is enumerable as a cmd.exe process', winLabB.length > 0,
-        'Keep the WinLab-B CMD open and find it with tasklist /fi and Get-Process -Name cmd.');
+      item('WinLab-B 可作为 cmd.exe 进程枚举', winLabB.length > 0,
+        '保持 WinLab-B CMD 打开，用 tasklist /fi 与 Get-Process -Name cmd 找到它。');
       if (winLabB.length) {
         const b = winLabB[0];
-        item('WinLab-B has a session ID and start time', b.session != null && !!b.started);
-        item('WinLab-B carries a primary token with a principal SID', !!b.token?.principalSid);
+        item('WinLab-B 有会话 ID 与启动时间', b.session != null && !!b.started);
+        item('WinLab-B 携带带主体 SID 的主令牌', !!b.token?.principalSid);
         const line = answerLine(answers, 'T2');
-        item('Answers record the enumerated WinLab-B PID and session',
+        item('提交文件记录了枚举到的 WinLab-B PID 与会话',
           containsAll(line, [String(b.pid), String(b.session ?? 1)]),
-          `Write e.g. "T2 pid=${b.pid} session=${b.session ?? 1}" into ${ANSWERS} `
-          + 'from your tasklist / Get-Process output.');
+          `例如将“T2 pid=${b.pid} session=${b.session ?? 1}”写入 ${ANSWERS} `
+          + '（来自你的 tasklist / Get-Process 输出）。');
       }
       return done();
     }
     case 'cmdline-path': {
-      item('WinLab-B command line records its title argument',
+      item('WinLab-B 命令行记录了其 title 参数',
         winLabB.some(p => (p.cmdLine || '').toLowerCase().includes('/k title winlab-b')),
-        'The instance must be started as cmd.exe /d /k title WinLab-B so Win32_Process CommandLine shows it.');
-      item('WinLab-B executable path is System32 cmd.exe',
+        '实例必须以 cmd.exe /d /k title WinLab-B 启动，使 Win32_Process CommandLine 显示它。');
+      item('WinLab-B 可执行路径为 System32 cmd.exe',
         winLabB.some(p => sameText(p.path, 'C:\\Windows\\System32\\cmd.exe')));
       const line = answerLine(answers, 'T3');
-      item('Answers record the CIM command line and the signature status',
+      item('提交文件记录了 CIM 命令行与签名状态',
         containsAll(line, ['title winlab-b', 'system32\\cmd.exe'])
           && /(valid|有效)/i.test(line ?? ''),
-        'Query Win32_Process via Get-CimInstance and Get-AuthenticodeSignature, then write '
-        + `e.g. "T3 C:\\Windows\\System32\\cmd.exe /k title WinLab-B signature Valid" into ${ANSWERS}. `
-        + 'The simulated file-properties dialog has no Digital Signatures tab; use the cmdlet.');
+        '通过 Get-CimInstance 查询 Win32_Process 并运行 Get-AuthenticodeSignature，然后'
+        + `例如将“T3 C:\\Windows\\System32\\cmd.exe /k title WinLab-B signature Valid”写入 ${ANSWERS}。`
+        + '模拟文件属性对话框没有“数字签名”选项卡；请使用该 cmdlet。');
       return done();
     }
     case 'parent-child': {
@@ -131,13 +131,13 @@ export const checkProcessLab: CustomCheckHandler = async (input, { lab, world })
         && winLabB.some(b => p.ppid === b.pid));
       const childHistory = history.filter(p => sameText(p.image, 'powershell.exe')
         && winLabB.some(b => p.ppid === b.pid));
-      item('A powershell.exe child of WinLab-B was created and has exited',
+      item('WinLab-B 的 powershell.exe 子进程已创建并已退出',
         childHistory.length > 0 && childLive.length === 0,
-        'In the WinLab-B window run powershell.exe -NoProfile -NoExit, check $PID '
-        + 'and ParentProcessId, then exit the child before checking.');
-      item('Parent WinLab-B CMD is still running after the child exits', winLabB.length > 0);
+        '在 WinLab-B 窗口运行 powershell.exe -NoProfile -NoExit，查看 $PID '
+        + '与 ParentProcessId，然后在检查前退出子进程。');
+      item('子进程退出后父 WinLab-B CMD 仍在运行', winLabB.length > 0);
       if (childHistory.length && winLabB.length && childHistory[0].started && winLabB[0].started) {
-        item('Parent started before the child',
+        item('父进程先于子进程启动',
           new Date(winLabB[0].started).getTime() <= new Date(childHistory[0].started).getTime());
       }
       return done();
@@ -146,13 +146,13 @@ export const checkProcessLab: CustomCheckHandler = async (input, { lab, world })
       const titled = bobCmd.filter(p =>
         (p.cmdLine || '').toLowerCase().includes('title winlab-bob')
         || sameText(p.title, 'WinLab-Bob'));
-      item('A WinLab-Bob cmd.exe process runs with bob\'s token', titled.length > 0,
-        'Use runas /user:%COMPUTERNAME%\\bob "cmd.exe /d /k title WinLab-Bob" and keep it open.');
+      item('WinLab-Bob cmd.exe 进程以 bob 的令牌运行', titled.length > 0,
+        '使用 runas /user:%COMPUTERNAME%\\bob "cmd.exe /d /k title WinLab-Bob" 并保持打开。');
       if (titled.length) {
-        item('Bob process token SID matches the SAM account SID',
+        item('bob 进程令牌 SID 与 SAM 帐户 SID 一致',
           sameText(titled[0].token?.principalSid, sidOf('bob')));
-        item('Bob process is in the interactive session', titled[0].session === 1);
-        item('Bob token is not elevated', titled[0].token?.isElevated === false);
+        item('bob 进程位于交互会话', titled[0].session === 1);
+        item('bob 令牌未提升', titled[0].token?.isElevated === false);
       }
       return done();
     }
@@ -164,16 +164,16 @@ export const checkProcessLab: CustomCheckHandler = async (input, { lab, world })
       const high = live.filter(p => sameText(p.image, 'cmd.exe') && !p.fixture
         && sameText(p.token?.principalSid, adminSid)
         && p.token?.integrityLevel === 'High' && p.token?.isElevated);
-      item('WinLab-B itself is the Medium filtered token (Administrators deny-only)',
+      item('WinLab-B 本身为 Medium 筛选令牌（Administrators 仅拒绝）',
         mediumB.length > 0,
-        'WinLab-B must be the ordinary labadmin CMD; compare whoami /groups in it (S-1-16-8192).');
-      item('Elevated labadmin CMD has a High full token', high.length > 0,
-        'Open CMD with Run as administrator / Start-Process cmd -Verb RunAs and keep it open.');
+        'WinLab-B 必须是普通 labadmin CMD；在其中比较 whoami /groups（S-1-16-8192）。');
+      item('提升的 labadmin CMD 有 High 完整令牌', high.length > 0,
+        '以管理员身份运行 / Start-Process cmd -Verb RunAs 打开 CMD 并保持打开。');
       if (mediumB.length && high.length) {
-        item('Same user SID, different tokens',
+        item('相同用户 SID，不同令牌',
           sameText(mediumB[0].token?.principalSid, high[0].token?.principalSid)
             && mediumB[0].pid !== high[0].pid);
-        item('Both in the interactive session',
+        item('两者都在交互会话',
           mediumB[0].session === 1 && high[0].session === 1);
       }
       return done();
@@ -187,52 +187,52 @@ export const checkProcessLab: CustomCheckHandler = async (input, { lab, world })
       const closedAt = openedAt >= 0
         ? findFrom(audit, openedAt + 1, a => a.type === 'file-handle-close' && isHandleFile(a.path))
         : -1;
-      item('winlab-handle.txt was opened with FileShare.None', openedAt >= 0,
-        'Open it with [System.IO.File]::Open($path, \'Open\', \'Read\', \'None\').');
-      item('The handle was disposed (sharing lock released)', closedAt >= 0,
-        'Run $f.Dispose() after observing the sharing failure.');
+      item('winlab-handle.txt 已以 FileShare.None 打开', openedAt >= 0,
+        '用 [System.IO.File]::Open($path, \'Open\', \'Read\', \'None\') 打开它。');
+      item('句柄已释放（共享锁已解除）', closedAt >= 0,
+        '观察共享失败后运行 $f.Dispose()。');
       const sharingDenied = findFrom(ops, 0, entry => entry.action === 'read'
         && !entry.ok && !!entry.sharing && isHandleFile(entry.detail));
-      item('Another open actually failed with a sharing violation while the handle was held',
+      item('句柄持有期间另一次打开确实因共享冲突失败',
         sharingDenied >= 0,
-        'While the FileShare.None handle is open, Get-Content the file in another '
-        + 'window; it must fail because the file is in use, not because of the DACL.');
+        'FileShare.None 句柄打开期间，在另一个'
+        + '窗口 Get-Content 该文件；它必须因文件正在使用而失败，而不是因 DACL。');
       const readAfter = sharingDenied >= 0 ? findFrom(ops, sharingDenied + 1, entry =>
         (entry.action === 'read' || entry.action === 'read-path') && entry.ok
         && isHandleFile(entry.detail)) : -1;
-      item('Reading succeeded after Dispose', readAfter >= 0,
-        'After $f.Dispose(), Get-Content the file successfully.');
-      item('The test file was deleted at the end',
+      item('Dispose 后读取成功', readAfter >= 0,
+        '$f.Dispose() 后成功 Get-Content 该文件。');
+      item('测试文件最后已删除',
         readAfter >= 0 && findFrom(ops, readAfter + 1, entry =>
           entry.action === 'delete' && entry.ok && isHandleFile(entry.detail)) >= 0,
-        'Finish with Remove-Item on winlab-handle.txt.');
+        '最后对 winlab-handle.txt 运行 Remove-Item。');
       return done();
     }
     case 'terminate-denied': {
       const denied = audit.filter(a => a.type === 'terminate-access' && a.allowed === false
         && !a.fixture && sameText(a.targetUser, 'bob') && sameText(a.callerUser, 'alice'));
-      item('alice\'s terminate request against bob\'s process was denied',
+      item('alice 对 bob 进程的终止请求被拒绝',
         denied.length > 0,
-        'As alice (runas) run Stop-Process -Id <WinLab-Bob PID> -ErrorAction Stop; '
-        + 'it must fail with Access is denied. A denial for any other caller does not pass.');
-      item('Bob\'s process is still running after the denied request', bobCmd.length > 0,
-        'Keep the WinLab-Bob CMD open until after the check, then let bob exit normally.');
+        '以 alice 身份（runas）运行 Stop-Process -Id <WinLab-Bob PID> -ErrorAction Stop；'
+        + '必须以“拒绝访问”失败。其他调用者的拒绝无法通过。');
+      item('请求被拒绝后 bob 的进程仍在运行', bobCmd.length > 0,
+        '保持 WinLab-Bob CMD 打开到检查之后，再让 bob 正常退出。');
       return done();
     }
     case 'review-investigation': {
       const fixture = live.filter(p => p.fixture);
-      item('Three pre-started review processes are still running', fixture.length >= 3,
-        'Reset the lab if a review process was ended; the investigation must not terminate them.');
+      item('三个预启动审查进程仍在运行', fixture.length >= 3,
+        '若审查进程被结束请重置实验；调查不得终止它们。');
       const cmdlines = new Set(fixture.map(p => (p.cmdLine || '').toLowerCase()));
-      item('Review processes have distinct command lines', cmdlines.size >= 3);
-      item('Every review process has PID, parent, path, session and token SID',
+      item('审查进程的命令行各不相同', cmdlines.size >= 3);
+      item('每个审查进程都有 PID、父进程、路径、会话与令牌 SID',
         fixture.every(p => p.pid > 0 && p.ppid != null && !!p.path
           && p.session != null && !!p.token?.principalSid));
       const record = fsFileText(fsState(world, machineId), INVESTIGATION);
-      item(`Investigation evidence table exists at ${INVESTIGATION}`,
+      item(`调查证据表存在于 ${INVESTIGATION}`,
         record != null && record.trim().length > 0,
-        `Write one line per review process to ${INVESTIGATION}: PID, image, path, `
-        + 'command line, parent PID, account, session.');
+        `每个审查进程一行写入 ${INVESTIGATION}：PID、映像、路径、`
+        + '命令行、父 PID、帐户、会话。');
       const nameOf = (p: ProcRecord) => p.token?.principalName
         ?? (sameText(p.token?.principalSid, sidOf('bob')) ? 'bob'
           : sameText(p.token?.principalSid, sidOf('alice')) ? 'alice' : p.user ?? '');
@@ -241,10 +241,10 @@ export const checkProcessLab: CustomCheckHandler = async (input, { lab, world })
         containsAll(line, [String(p.pid), nameOf(p)])
         && (p.cmdLine ?? '').split(/\s+/).some(token =>
           token.length > 4 && line.toLowerCase().includes(token.toLowerCase()))));
-      item('Evidence table covers every review process (PID, command line, account on one line)',
+      item('证据表涵盖每个审查进程（PID、命令行、帐户在同一行）',
         fixture.length >= 3 && covered.length >= 3,
-        'Each review process needs its own line with its real PID, a distinctive '
-        + 'command-line token and its running account, from tasklist/Get-Process/CIM.');
+        '每个审查进程需要单独一行，含其真实 PID、有区分度的'
+        + '命令行标记及其运行帐户，来自 tasklist/Get-Process/CIM。');
       return done();
     }
   }

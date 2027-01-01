@@ -79,8 +79,8 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.logonTypes');
   if (!machine || !snap || !snap.audit) {
-    item('WS01 logon-types state is available', false,
-      'Log on to WS01 and open logon-inspector first.');
+    item('WS01 登录类型状态可用', false,
+      '先登录 WS01 并打开 logon-inspector。');
     return done();
   }
   const audit = snap.audit;
@@ -100,82 +100,82 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
 
   if (mode === 'interactive') {
     const aliceCtx = ctxOf(2, 'alice')[0];
-    item('runas alice created an Interactive (type 2) context with her SAM SID',
+    item('runas alice 以其 SAM SID 创建了 Interactive（类型 2）上下文',
       !!aliceCtx && same(aliceCtx.userSid, alice?.sid) && aliceCtx.desktop
       && did('runas', true, a => same(a.targetName, 'alice') && a.logonType === 2),
-      'runas /user:WS01\\alice cmd.exe, then whoami there.');
-    item('alice window queried hostname/whoami /user /logonid',
+      'runas /user:WS01\\alice cmd.exe，然后在其中 whoami。');
+    item('alice 窗口已查询 hostname/whoami /user /logonid',
       did('hostname', true, a => same(a.principalName, 'alice'))
       && did('whoami', true, a => same(a.principalName, 'alice') && /\/user/.test(a.detail || ''))
       && did('whoami', true, a => same(a.principalName, 'alice') && /\/logonid/.test(a.detail || '')),
-      'In the alice window: hostname, whoami, whoami /user, whoami /logonid.');
-    item('4624 type 2 for alice matches the context TargetLogonId; desktop stays labadmin',
+      '在 alice 窗口：hostname、whoami、whoami /user、whoami /logonid。');
+    item('alice 的 4624 类型 2 与上下文 TargetLogonId 一致；桌面仍为 labadmin',
       !!aliceCtx && eventOf(4624, '2', 'alice')
         .some(e => e.data.TargetLogonId === aliceCtx.targetLogonId
           && same(e.data.TargetUserSid, alice?.sid)
           && !!e.data.AuthenticationPackageName)
       && same(desktopName, 'labadmin'),
-      'Find the alice 4624 in the Security log; Subject is not the new logon.');
+      '在安全日志中找到 alice 4624；主题不是新登录。');
   } else if (mode === 'structured-events') {
-    item('Get-WinEvent queried Security 4624/4625 with structured fields',
+    item('Get-WinEvent 已查询安全日志 4624/4625 并含结构化字段',
       did('get-winevent', true, a => (a.eventIds ?? []).includes(4624)
         && (a.eventIds ?? []).includes(4625)
         && (a.eventData ?? []).some(d => d.LogonType === '2'
           && same(d.TargetUserName, 'alice'))),
       'Get-WinEvent -FilterHashtable @{LogName=\'Security\';Id=4624,4625;StartTime=$start} and read ToXml().');
-    item('one controlled failure produced 4625 without a fabricated LogonId',
+    item('一次受控失败产生了 4625 且无虚构 LogonId',
       events.some(e => e.id === 4625 && e.data.TargetLogonId === '0x0'
         && /^0xC00000/i.test(e.data.Status || ''))
       && did('runas', false, a => a.tokenIssued === false),
-      'Try runas once with a wrong password; TargetLogonId must stay 0x0.');
-    item('success and failure fields are distinguishable (Status/SubStatus)',
+      '以错误密码尝试一次 runas；TargetLogonId 必须保持 0x0。');
+    item('成功与失败字段可区分（Status/SubStatus）',
       eventOf(4624, '2', 'alice').some(e => e.data.Status === '0x0')
       && events.some(e => e.id === 4625 && !!e.data.SubStatus),
-      'Compare Status/SubStatus of the 4624 and the 4625.');
+      '比较 4624 与 4625 的 Status/SubStatus。');
   } else if (mode === 'network') {
     const conn = (snap.smbConnections ?? []).find(c => c.state === 'Connected'
       && same(c.shareName, 'Reports'));
     const netCtx = ctxOf(3, 'alice')[0];
-    item('SMB loopback connection to Reports as alice, report read',
+    item('以 alice 身份 SMB loopback 连接 Reports，报告已读',
       !!conn && /alice/i.test(conn.userName) && conn.reportRead && conn.numOpens >= 1
       && did('smb-connect', true, a => same(a.targetName, 'alice')),
-      'net use \\\\WS01\\Reports /user:WS01\\alice *, then type \\\\WS01\\Reports\\report.txt.');
-    item('Network (type 3) context: no desktop, 4624 matches, SMB SessionId distinct',
+      'net use \\\\WS01\\Reports /user:WS01\\alice *，然后 type \\\\WS01\\Reports\\report.txt。');
+    item('Network（类型 3）上下文：无桌面、4624 一致、SMB SessionId 不同',
       !!netCtx && !netCtx.desktop && !!conn
       && conn.targetLogonId === netCtx.targetLogonId
       && conn.sessionId !== netCtx.targetLogonId
       && eventOf(4624, '3', 'alice')
         .some(e => e.data.TargetLogonId === netCtx.targetLogonId),
-      'Get-SmbConnection and Get-SmbSession; compare SessionId with TargetLogonId.');
-    item('Get-SmbConnection and Get-SmbSession queried real state',
+      'Get-SmbConnection 与 Get-SmbSession；比较 SessionId 与 TargetLogonId。');
+    item('Get-SmbConnection 与 Get-SmbSession 已查询真实状态',
       did('get-smb-connection', true, a => (a.connections ?? [])
         .some(c => same(c.shareName, 'Reports')))
       && did('get-smb-session', true),
-      'Run Get-SmbConnection and Get-SmbSession.');
-    item('share ACL grants alice Read (not Full); desktop identity unchanged',
+      '运行 Get-SmbConnection 与 Get-SmbSession。');
+    item('共享 ACL 授予 alice 读取（不是完全控制）；桌面身份未变',
       !!snap.share && snap.share.access.some(a => /alice/i.test(a.account)
         && /read/i.test(a.right) && /allow/i.test(a.type))
       && same(desktopName, 'labadmin'),
-      'The Reports share is read-only for alice; whoami still shows labadmin.');
+      'Reports 共享对 alice 只读；whoami 仍显示 labadmin。');
   } else if (mode === 'remote-interactive') {
     const rdpCtx = ctxOf(10, 'alice')[0];
     const rdpGroup = (snap.groups ?? []).find(g => g.sid === 'S-1-5-32-555');
-    item('alice is in Remote Desktop Users (not via Administrators)',
+    item('alice 在 Remote Desktop Users 中（不是通过 Administrators）',
       !!rdpGroup && !!alice && rdpGroup.memberSids.includes(alice.sid)
       && !(snap.groups ?? []).find(g => g.sid === ADMIN)?.memberSids.includes(alice.sid),
-      'net localgroup "Remote Desktop Users" should list alice.');
-    item('mstsc created a RemoteInteractive (type 10) desktop session for alice',
+      'net localgroup "Remote Desktop Users" 应列出 alice。');
+    item('mstsc 为 alice 创建了 RemoteInteractive（类型 10）桌面会话',
       !!rdpCtx && rdpCtx.desktop && rdpCtx.sessionId > 1
       && eventOf(4624, '10', 'alice')
         .some(e => e.data.TargetLogonId === rdpCtx.targetLogonId)
       && did('rdp-connect', true, a => same(a.targetName, 'alice')),
-      'mstsc, connect to WS01 as WS01\\alice.');
-    item('bob without the right was refused (4625 type 10, 0xC000015B)',
+      'mstsc，以 WS01\\alice 连接 WS01。');
+    item('无权利的 bob 被拒绝（4625 类型 10，0xC000015B）',
       eventOf(4625, '10', 'bob').some(e => e.data.Status === '0xC000015B'
         && e.data.TargetLogonId === '0x0')
       && ctxOf(10, 'bob').length === 0,
-      'Try mstsc as WS01\\bob; correct password, missing logon right.');
-    item('disconnect kept the session, reconnect reused it, query user observed it',
+      '以 WS01\\bob 尝试 mstsc；密码正确，缺登录权利。');
+    item('断开保留会话、重连复用它、query user 已观察',
       (() => {
         const discAt = audit.findIndex(a => a.action === 'rdp-disconnect' && a.ok);
         return discAt >= 0
@@ -183,36 +183,36 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
       })()
       && did('query-user', true, a => (a.sessions ?? [])
         .some(s => same(s.user, 'alice') && /^rdp-tcp#/.test(s.sessionName))),
-      'Disconnect in mstsc, query user, reconnect, query user again. Log off only in Task 10.');
+      '在 mstsc 断开、query user、重连、再 query user。只在 Task 10 注销。');
   } else if (mode === 'batch-service') {
     const batchCtx = ctxOf(4, 'batchstudent')[0];
     const svcCtx = ctxOf(5, 'svcreport')[0];
-    item('BatchReport is a Password-principal task for batchstudent',
+    item('BatchReport 为 batchstudent 的 Password 主体任务',
       !!snap.task && /batchstudent/i.test(snap.task.principal.userId)
       && snap.task.principal.logonType === 'Password'
       && !!snap.task.principal.credentialRef,
       'Get-ScheduledTask -TaskPath \'\\WinLab\\\' -TaskName BatchReport | Select-Object -ExpandProperty Principal.');
-    item('task ran as Batch (type 4), appended batch.log, no desktop, not admin',
+    item('任务以 Batch（类型 4）运行、追加 batch.log、无桌面、非管理员',
       !!batchCtx && !batchCtx.desktop && same(batchCtx.userSid, batch?.sid)
       && !batchCtx.tokenSids.includes(ADMIN)
       && eventOf(4624, '4', 'batchstudent')
         .some(e => e.data.TargetLogonId === batchCtx.targetLogonId)
       && /batchstudent/.test(snap.batchLog || ''),
-      'Start-ScheduledTask BatchReport, then Get-ScheduledTaskInfo and read batch.log.');
-    item('task and service definitions observed (Get-ScheduledTask/Info, CIM Win32_Service)',
+      'Start-ScheduledTask BatchReport，然后 Get-ScheduledTaskInfo 并读取 batch.log。');
+    item('已观察任务与服务定义（Get-ScheduledTask/Info、CIM Win32_Service）',
       did('get-scheduledtask', true, a => /BatchReport/i.test(a.detail || ''))
       && did('get-scheduledtaskinfo', true, a => /BatchReport/i.test(a.detail || ''))
       && did('get-ciminstance', true, a => /Win32_Service/i.test(a.detail || '')
         && /WinLabReport/i.test(a.detail || '')),
-      'Get-ScheduledTask, Get-ScheduledTaskInfo and Get-CimInstance Win32_Service for WinLabReport.');
-    item('WinLabReport service runs as svcreport (Service, type 5), not admin',
+      '对 WinLabReport 运行 Get-ScheduledTask、Get-ScheduledTaskInfo 与 Get-CimInstance Win32_Service。');
+    item('WinLabReport 服务以 svcreport 运行（Service，类型 5），非管理员',
       !!snap.service && same(snap.service.logon, 'WS01\\svcreport')
       && snap.service.status === 'Running'
       && !!svcCtx && !svcCtx.desktop && same(svcCtx.userSid, svc?.sid)
       && !svcCtx.tokenSids.includes(ADMIN)
       && eventOf(4624, '5', 'svcreport')
         .some(e => e.data.TargetLogonId === svcCtx.targetLogonId),
-      'Get-CimInstance Win32_Service WinLabReport, then Start-Service WinLabReport.');
+      'Get-CimInstance Win32_Service WinLabReport，然后 Start-Service WinLabReport。');
   } else if (mode === 'logon-rights') {
     const rights = snap.userRights ?? {};
     const seq = audit.map((a, i) => ({ a, i }))
@@ -220,7 +220,7 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
     const failIdx = seq.findIndex(x => !x.a.ok);
     const okAfter = failIdx >= 0
       && seq.slice(failIdx + 1).some(x => x.a.ok);
-    item('five allow/deny logon-right pairs exist in effective policy',
+    item('有效策略中存在五对允许/拒绝登录权利',
       ['SeInteractiveLogonRight', 'SeDenyInteractiveLogonRight',
         'SeNetworkLogonRight', 'SeDenyNetworkLogonRight',
         'SeBatchLogonRight', 'SeDenyBatchLogonRight',
@@ -228,101 +228,101 @@ export const checkLogonTypesLab: CustomCheckHandler = async (input, { world }) =
         'SeRemoteInteractiveLogonRight', 'SeDenyRemoteInteractiveLogonRight']
         .every(k => Array.isArray(rights[k]))
       && did('secpol', true),
-      'secpol.msc → User Rights Assignment; compare with logon-inspector.');
-    item('Deny batch right made the task fail with 4625 type 4 / 0xC000015B',
+      'secpol.msc → 用户权限分配；与 logon-inspector 比较。');
+    item('拒绝批处理权利使任务以 4625 类型 4 / 0xC000015B 失败',
       failIdx >= 0
       && eventOf(4625, '4', 'batchstudent')
         .some(e => e.data.Status === '0xC000015B' && e.data.TargetLogonId === '0x0'),
-      'Set SeDenyBatchLogonRight for batchstudent, run BatchReport, read the 4625.');
-    item('secedit export shows Batch allow/deny SIDs',
+      '为 batchstudent 设置 SeDenyBatchLogonRight，运行 BatchReport，读取 4625。');
+    item('secedit 导出显示批处理允许/拒绝 SID',
       !!snap.rightsInfPresent
       && /^SeBatchLogonRight\s*=.*\*S-1-5-/m.test(snap.rightsInf || '')
       && /^SeDenyBatchLogonRight\s*=.*\*S-1-5-/m.test(snap.rightsInf || ''),
-      'secedit /export /cfg C:\\WinLab\\rights.inf /areas USER_RIGHTS while the deny is set.');
-    item('deny removed and task succeeded again (password never changed)',
+      '拒绝设置期间 secedit /export /cfg C:\\WinLab\\rights.inf /areas USER_RIGHTS。');
+    item('拒绝已移除且任务再次成功（密码从未更改）',
       okAfter && !!batch
       && !(rights.SeDenyBatchLogonRight ?? []).includes(batch.sid)
       && (rights.SeBatchLogonRight ?? []).includes(batch.sid),
-      'Remove the deny entry and run BatchReport again.');
+      '移除拒绝条目并再次运行 BatchReport。');
   } else if (mode === 'new-credentials') {
     const netonly = contexts.find(c => c.logonType === 9);
-    item('runas /netonly created NewCredentials (type 9); local identity stays labadmin',
+    item('runas /netonly 创建了 NewCredentials（类型 9）；本地身份仍为 labadmin',
       !!netonly && same(netonly.userName, 'labadmin')
       && same(netonly.outboundUserName, 'alice')
       && eventOf(4624, '9', 'labadmin')
         .some(e => same(e.data.TargetOutboundUserName, 'alice'))
       && did('whoami', true, a => same(a.principalName, 'labadmin')
         && same(a.outboundUserName, 'alice')),
-      'runas /netonly /user:WS01\\alice cmd.exe, then whoami /user in that window.');
-    item('outbound alice credential accessed the share (server-side type 3)',
+      'runas /netonly /user:WS01\\alice cmd.exe，然后在该窗口 whoami /user。');
+    item('出站 alice 凭据访问了共享（服务器端类型 3）',
       did('netonly-share-access', true, a => same(a.targetName, 'alice'))
       && ctxOf(3, 'alice').length >= 1,
-      'In the /netonly window: type \\\\WS01\\Reports\\report.txt.');
-    item('wrong outbound password opened a window but failed at share access',
+      '在 /netonly 窗口：type \\\\WS01\\Reports\\report.txt。');
+    item('错误出站密码打开了窗口但共享访问失败',
       contexts.filter(c => c.logonType === 9).length >= 2
       && did('smb-connect', false, a => same(a.targetName, 'alice')),
-      'runas /netonly with a wrong password, then type the report: access must fail.');
-    item('ordinary runas alice is a different local SID from /netonly labadmin',
+      '以错误密码 runas /netonly，然后 type 报告：访问必须失败。');
+    item('普通 runas alice 与 /netonly labadmin 的本地 SID 不同',
       !!alice && ctxOf(2, 'alice').some(c => same(c.userSid, alice.sid))
       && !!netonly && !same(netonly.userSid, alice.sid),
-      'Compare whoami /user in the ordinary runas window and the /netonly window.');
+      '比较普通 runas 窗口与 /netonly 窗口的 whoami /user。');
   } else if (mode === 'concept-types') {
     const rows = snap.rows ?? [];
-    item('logon-inspector opened; type table covers 0,2,3,4,5,7,8,9,10,11,12,13',
+    item('已打开 logon-inspector；类型表涵盖 0,2,3,4,5,7,8,9,10,11,12,13',
       did('logon-inspector', true)
       && [0, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13]
         .every(t => rows.some(r => r.type === t)),
-      'Open logon-inspector and read the type table.');
+      '打开 logon-inspector 并阅读类型表。');
     // Type 7 (Unlock) is legitimately produced by the Task 4 RDP
     // disconnect/reconnect, so it is not in the concept-only set.
-    item('types 0/8/11/12/13 are concept-only (no fabricated contexts or events)',
+    item('类型 0/8/11/12/13 仅为概念（无虚构上下文或事件）',
       [0, 8, 11, 12, 13].every(t => !contexts.some(c => c.logonType === t)
         && !events.some(e => e.data.LogonType === String(t))),
-      'Type 8 is not proof of cleartext on the wire; 11 is cached domain logon, not workgroup SAM.');
-    item('observed contexts keep logon type distinct from token type',
+      '类型 8 不是线路明文的证明；11 是缓存域登录，不是工作组 SAM。');
+    item('观察到的上下文将登录类型与令牌类型区分',
       contexts.length >= 5
       && contexts.every(c => c.tokenType === 'Primary')
       && new Set(contexts.map(c => c.logonType)).size >= 5,
-      'Compare User SID, AuthenticationId, TokenType, SessionId in logon-inspector.');
+      '在 logon-inspector 中比较 User SID、AuthenticationId、TokenType、SessionId。');
   } else if (mode === 'investigate') {
-    item('four logons correlate: interactive 2, network 3, batch 4, remote 10',
+    item('四种登录关联：交互 2、网络 3、批处理 4、远程 10',
       ctxOf(2, 'alice').length >= 1 && ctxOf(3, 'alice').length >= 1
       && ctxOf(4, 'batchstudent').length >= 1 && ctxOf(10, 'alice').length >= 1
       && [2, 3, 4, 10].every(t => events.some(e => e.id === 4624
         && e.data.LogonType === String(t))),
-      'Correlate the four operations by time window, SID, LogonType, TargetLogonId.');
-    item('same alice SID, distinct logon sessions (TargetLogonIds differ)',
+      '按时间窗口、SID、LogonType、TargetLogonId 关联四次操作。');
+    item('相同 alice SID、不同登录会话（TargetLogonId 不同）',
       !!alice && [2, 3, 10].every(t => ctxOf(t, 'alice')
         .every(c => same(c.userSid, alice.sid)))
       && new Set([2, 3, 10].flatMap(t => ctxOf(t, 'alice').map(c => c.targetLogonId))).size >= 3,
-      'One SID can own many logon sessions; missing fields stay "not recorded".');
-    item('investigation tools used (logon-inspector + query user)',
+      '一个 SID 可拥有多个登录会话；缺失字段保持“未记录”。');
+    item('已使用调查工具（logon-inspector + query user）',
       did('logon-inspector', true) && did('query-user', true),
-      'Open logon-inspector and run query user.');
-    item('desktop identity is still labadmin; bob never got a remote session',
+      '打开 logon-inspector 并运行 query user。');
+    item('桌面身份仍为 labadmin；bob 从未获得远程会话',
       same(desktopName, 'labadmin') && ctxOf(10, 'bob').length === 0 && !!bob?.enabled,
-      'whoami on the desktop; bob\'s 4625 is not a session.');
+      '在桌面 whoami；bob 的 4625 不是会话。');
   } else if (mode === 'restore') {
-    item('RDP session logged off (not merely disconnected)',
+    item('RDP 会话已注销（不只是断开）',
       did('rdp-logoff', true)
       && !(snap.rdpSessions ?? []).some(s => s.state !== 'LoggedOff'),
-      'Log off in mstsc; query user must no longer list alice.');
-    item('SMB connection closed; desktop unaffected',
+      '在 mstsc 中注销；query user 不得再列出 alice。');
+    item('SMB 连接已关闭；桌面未受影响',
       did('smb-close', true)
       && !(snap.smbConnections ?? []).some(c => c.state === 'Connected')
       && same(desktopName, 'labadmin'),
-      'net use \\\\WS01\\Reports /delete.');
-    item('teaching service stopped; batch deny removed; rights.inf deleted',
+      'net use \\\\WS01\\Reports /delete。');
+    item('教学服务已停止；批处理拒绝已移除；rights.inf 已删除',
       snap.service?.status === 'Stopped'
       && !!batch
       && !(snap.userRights?.SeDenyBatchLogonRight ?? []).includes(batch.sid)
       && !snap.rightsInfPresent,
-      'Stop-Service WinLabReport; remove C:\\WinLab\\rights.inf; do not clear the Security log.');
-    item('share and task still usable after restore',
+      'Stop-Service WinLabReport；删除 C:\\WinLab\\rights.inf；不要清除安全日志。');
+    item('恢复后共享与任务仍可用',
       !!snap.share && !!snap.reportPresent && !!snap.task
       && snap.task.principal.logonType === 'Password'
       && events.length > 0,
-      'Reports share and BatchReport remain; audit history is retained.');
+      'Reports 共享与 BatchReport 保留；审计历史保留。');
   }
   return done();
 };
