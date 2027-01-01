@@ -18,14 +18,30 @@ function configureNic(
   step: UnifiedProvisionStepSpec
 ) {
   const machineId = step.machineId ?? String(step.parameters.machineId ?? '');
-  const nic = Object.values(networks[machineId]?.interfaces ?? {})[0];
+  const interfaces = Object.values(networks[machineId]?.interfaces ?? {})
+    .sort((a, b) => a.interfaceIndex - b.interfaceIndex);
+  // Kernel NIC ids are nic-<machine>-<index>; blueprint ids differ, so
+  // align by the trailing index when the step names one.
+  const named = typeof step.parameters.interfaceId === 'string'
+    ? /-(\d+)$/.exec(step.parameters.interfaceId) : null;
+  const nic = named ? interfaces[Number(named[1])] : interfaces[0];
   if (!nic) throw new Error('Provision target NIC is unavailable: ' + machineId);
-  const ip = String(step.parameters.ip ?? '');
-  const prefixLength = Number(step.parameters.prefixLength ?? 24);
-  const dns = Array.isArray(step.parameters.dns) ? step.parameters.dns.map(String) : [];
-  nic.addresses = [{ address: ip, prefixLength, origin: 'static' }];
-  nic.dhcp = { enabled: false, state: 'disabled' };
-  nic.dnsServers = dns;
+  if (typeof step.parameters.ip === 'string' && step.parameters.ip) {
+    nic.addresses = [{ address: step.parameters.ip,
+      prefixLength: Number(step.parameters.prefixLength ?? 24), origin: 'static' }];
+  } else if (step.parameters.ip === null) {
+    nic.addresses = [];
+  }
+  if (typeof step.parameters.dhcp === 'boolean') {
+    nic.dhcp = step.parameters.dhcp
+      ? { enabled: true, state: 'discovering' }
+      : { enabled: false, state: 'disabled' };
+  } else if (typeof step.parameters.ip === 'string' && step.parameters.ip) {
+    nic.dhcp = { enabled: false, state: 'disabled' };
+  }
+  if (Array.isArray(step.parameters.dns)) {
+    nic.dnsServers = step.parameters.dns.map(String);
+  }
 }
 
 function slug(value: string): string {

@@ -104,6 +104,17 @@
     if (o.terminating) ctx.throw(rec); else ctx.error(rec);
   }
   const resolve = (ctx, p) => ctx.resolvePath(String(p));
+  /** UNC parts when the path addresses another machine's share
+   *  (directly or through a mapped drive), else null. */
+  function remoteUncOf(raw) {
+    const text = String(raw || '');
+    const mapped = /^([a-z]):\\?(.*)$/i.exec(text);
+    const drive = mapped ? WS.netuse.get(mapped[1]) : null;
+    const uncText = drive ? drive.remote + (mapped[2] ? '\\' + mapped[2] : '')
+      : /^\\\\/.test(text) ? text : null;
+    const unc = uncText ? WS.netuse.uncParts(uncText) : null;
+    return unc && !WS.netuse.isLocalServer(unc.server) ? unc : null;
+  }
   /** Expand wildcards in a path argument to existing paths. A literal path (-LiteralPath) is never expanded:
    *  brackets in it name the file itself, they are not a character class. */
   function expandPaths(ctx, p, literal) {
@@ -154,9 +165,46 @@
   cmdlet({ name: 'Get-ChildItem', module: MGMT, aliases: [], synopsis: 'Gets the items and child items in one or more specified locations.',
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName'] }, LiteralPath: { type: 'string[]', alias: ['PSPath'] }, Filter: { pos: 1 }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' },
       Recurse: { type: 'switch', alias: ['s'] }, Depth: { type: 'int' }, Force: { type: 'switch' }, Name: { type: 'switch' }, Directory: { type: 'switch', alias: ['ad', 'd'] }, File: { type: 'switch', alias: ['af'] }, Hidden: { type: 'switch', alias: ['ah', 'h'] } },
-    process(ctx, p) {
+    async process(ctx, p) {
       const paths = p.Path ? p.Path.map(raw => ({ raw, literal: false })) : p.LiteralPath ? p.LiteralPath.map(raw => ({ raw, literal: true })) : [{ raw: '.', literal: false }];
       for (const { raw, literal } of paths) {
+        // UNC and mapped-drive paths to another machine go through SMB.
+        const mapped = /^([a-z]):\\?(.*)$/i.exec(raw);
+        const drive = mapped ? WS.netuse.get(mapped[1]) : null;
+        const uncText = drive ? drive.remote + (mapped[2] ? '\\' + mapped[2] : '')
+          : /^\\\\/.test(raw) ? raw : null;
+        const unc = uncText ? WS.netuse.uncParts(uncText) : null;
+        if (unc && !WS.netuse.isLocalServer(unc.server)) {
+          const identity = (ctx.session && ctx.session.identity) || WS.session;
+          const result = await WS.smbClient.listDir(unc.server, unc.share, unc.rest.join('\\'), { identity });
+          if (!result.ok) {
+            fsError(ctx, { code: result.code === 5 ? 'AccessDenied' : 'NotFound', message: result.error }, raw, { id: 'PathNotFound' });
+            continue;
+          }
+          if (result.entries) {
+            for (const entry of result.entries) {
+              const st = {
+                name: entry.name, type: entry.type, size: entry.size,
+                path: uncText.replace(/\\$/, '') + '\\' + entry.name,
+                modified: Date.now(), created: Date.now(), accessed: Date.now(),
+                extension: entry.name.includes('.') ? entry.name.slice(entry.name.lastIndexOf('.')) : '',
+                attrs: ''
+              };
+              if ((!p.Directory || st.type === 'dir') && (!p.File || st.type === 'file')) {
+                ctx.out(p.Name ? st.name : itemObj(st));
+              }
+            }
+          } else if (result.content != null) {
+            const name = unc.rest[unc.rest.length - 1] || unc.share;
+            const st = {
+              name, type: 'file', size: result.content.length, path: uncText,
+              modified: Date.now(), created: Date.now(), accessed: Date.now(),
+              extension: name.includes('.') ? name.slice(name.lastIndexOf('.')) : '', attrs: ''
+            };
+            ctx.out(p.Name ? st.name : itemObj(st));
+          }
+          continue;
+        }
         if (/^env:\\?\*?$/i.test(raw)) {
           const env = { ...ctx.session.environment() };
           Object.keys(env).filter(k => env[k] != null).sort((a, b) => a.localeCompare(b)).forEach(k => ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: env[k], Key: k })));
@@ -473,6 +521,20 @@
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, set: 'Path', alias: ['FullName', 'PSPath'] }, LiteralPath: { type: 'string[]', set: 'LiteralPath' }, TotalCount: { type: 'long', alias: ['First', 'Head'] }, Tail: { type: 'int', alias: ['Last'] }, Raw: { type: 'switch' }, Encoding: {}, Stream: {} },
     async process(ctx, p) {
       for (const { raw, literal } of pathArgs(p)) {
+        const unc = remoteUncOf(raw);
+        if (unc) {
+          const identity = (ctx.session && ctx.session.identity) || WS.session;
+          const result = await WS.smbClient.readFile(unc.server, unc.share, unc.rest.join('\\'), { identity });
+          if (!result.ok) { fsError(ctx, { code: result.code === 5 ? 'AccessDenied' : 'NotFound', message: result.error }, raw); continue; }
+          const text = result.content || '';
+          if (p.Raw) { ctx.out(text); continue; }
+          let lines = text.split(/\r?\n/);
+          if (lines.length && lines[lines.length - 1] === '') lines.pop();
+          if (p.TotalCount != null) lines = lines.slice(0, p.TotalCount);
+          if (p.Tail != null) lines = lines.slice(-p.Tail);
+          ctx.outMany(lines);
+          continue;
+        }
         const paths = expandPaths(ctx, raw, literal);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) {
@@ -517,6 +579,20 @@
       const vals = ctx.state.vals;
       const text = vals.map(toStr).join(p.NoNewline ? '' : '\r\n') + (p.NoNewline || !vals.length ? '' : '\r\n');
       for (const { raw, literal } of pathArgs(p)) {
+       const unc = remoteUncOf(raw);
+       if (unc) {
+         if (!(await ctx.confirm(append ? 'Add Content' : 'Set Content', `Path: ${raw}`))) continue;
+         const identity = (ctx.session && ctx.session.identity) || WS.session;
+         let content = text;
+         if (append) {
+           const existing = await WS.smbClient.readFile(unc.server, unc.share, unc.rest.join('\\'), { identity });
+           if (existing.ok) content = (existing.content || '') + text;
+         }
+         const result = await WS.smbClient.writeFile(unc.server, unc.share, unc.rest.join('\\'), content, { identity });
+         if (!result.ok) fsError(ctx, { code: result.code === 5 ? 'AccessDenied' : 'NotFound', message: result.error }, raw);
+         else if (p.PassThru) ctx.outMany(vals);
+         continue;
+       }
        for (const path of expandPaths(ctx, raw, literal)) {
         if (!(await ctx.confirm(append ? 'Add Content' : 'Set Content', `Path: ${path}`))) continue;
         try {

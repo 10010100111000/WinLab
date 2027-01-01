@@ -1,9 +1,11 @@
 import type { MachineEventBus } from './MachineEventBus';
 
 export type TransportProtocol = 'tcp' | 'udp';
+/** ICMP echo rides the same firewall hooks; it never binds a port. */
+export type PacketProtocol = TransportProtocol | 'icmp';
 
 export interface PortPacket {
-  readonly protocol: TransportProtocol;
+  readonly protocol: PacketProtocol;
   readonly srcMachineId: string;
   readonly srcIp: string;
   readonly srcPort: number;
@@ -187,6 +189,9 @@ export class PortBindingTable {
   }
 
   async dispatch(packet: PortPacket, receive?: PortHandler, serviceName?: string): Promise<PortDispatchResult> {
+    if (packet.protocol === 'icmp') {
+      return { accepted: false, code: 'PORT_CLOSED', error: 'ICMP has no port binding.' };
+    }
     const entry = this.resolveEntry(packet.protocol, packet.dstPort, packet.dstIp);
     if (!entry || (serviceName && entry.binding.serviceName.toLowerCase() !== serviceName.toLowerCase())) {
       return {

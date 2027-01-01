@@ -108,6 +108,7 @@
     win.canClose = confirmDiscard;
     win.notepad = { text: () => ta.value, setText: t => { ta.value = t; ta.dispatchEvent(new Event('input')); }, path: () => path, dirty, save, saveAs, open, newFile, exit };
     if (args.path) { if (!WS.fs.exists(args.path)) path = WS.fs.full(args.path); else load(args.path); }
+    else if (args.text != null) { ta.value = String(args.text); if (args.title) win.setTitle(`${args.title} - Notepad`); }
     paintTitle(); paintStatus();
     setTimeout(() => ta.focus(), 30);
     return win;

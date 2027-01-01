@@ -441,7 +441,54 @@
       } });
     },
     exists: path => !!WS.fs.stat(toStr(path)),
-    readalltext: path => WS.fs.readFile(toStr(path))
+    readalltext: async function (path) {
+      const unc = WS.netuse.uncParts(toStr(path));
+      if (unc && !WS.netuse.isLocalServer(unc.server)) {
+        const result = await WS.smbClient.readFile(unc.server, unc.share, unc.rest.join('\\'),
+          { identity: (this && this.identity) || WS.session });
+        if (!result.ok) throw rtError(result.error, { category: 'PermissionDenied', exception: 'IOException', id: 'IOException' });
+        return result.content || '';
+      }
+      return WS.fs.readFile(toStr(path));
+    },
+    // [System.IO.File]::OpenRead(UNC) holds a real SMB open file on the
+    // server until Dispose(); a local path holds a filesystem handle.
+    openread: async function (path) {
+      const unc = WS.netuse.uncParts(toStr(path));
+      if (unc && !WS.netuse.isLocalServer(unc.server)) {
+        const identity = (this && this.identity) || WS.session;
+        const result = await WS.smbClient.openFile(unc.server, unc.share, unc.rest.join('\\'), { identity });
+        if (!result.ok) {
+          throw rtError(`Exception calling "OpenRead" with "1" argument(s): "${result.error}"`,
+            { category: 'PermissionDenied', exception: 'MethodInvocationException', id: 'IOException' });
+        }
+        let disposed = false;
+        const content = result.content || '';
+        const dispose = () => {
+          if (!disposed) {
+            disposed = true;
+            WS.smbClient.closeFile(unc.server, result.fileId, { identity }).catch(() => {});
+          }
+          return null;
+        };
+        return psobj('System.IO.FileStream', {
+          Name: toStr(path), Length: content.length,
+          CanRead: true, CanWrite: false, CanSeek: true, Position: 0
+        }, { str: 'System.IO.FileStream', methods: {
+          ReadByte() {
+            if (disposed) throw rtError('Cannot access a closed file.', { category: 'InvalidOperation', exception: 'ObjectDisposedException', id: 'ObjectDisposed' });
+            const stream = this;
+            const pos = stream.Position || 0;
+            if (pos >= content.length) return -1;
+            stream.Position = pos + 1;
+            return content.charCodeAt(pos) & 0xff;
+          },
+          Dispose: dispose,
+          Close: dispose
+        } });
+      }
+      return STATICS['io.file'].open.call(this, path, 'Open', 'Read', 'Read');
+    }
   };
 
   // [System.Security.Principal.WindowsIdentity]::GetCurrent() reads the

@@ -13,6 +13,12 @@ export interface MachineNicConfig {
   readonly gateway: string | null;
   readonly dnsServers: readonly string[];
   readonly searchSuffixes: readonly string[];
+  /** InterfaceMetric: added to every route metric on this interface. */
+  readonly interfaceMetric?: number;
+  /** DHCP lease facts (present only while a lease is held). */
+  readonly dhcpServer?: string | null;
+  readonly leaseObtained?: string | null;
+  readonly leaseExpires?: string | null;
 }
 
 export interface ConfigureNicPatch {
@@ -25,6 +31,10 @@ export interface ConfigureNicPatch {
   readonly gateway?: string | null;
   readonly dnsServers?: readonly string[];
   readonly searchSuffixes?: readonly string[];
+  readonly interfaceMetric?: number;
+  readonly dhcpServer?: string | null;
+  readonly leaseObtained?: string | null;
+  readonly leaseExpires?: string | null;
 }
 
 export interface MachineRouteEntry {
@@ -43,6 +53,10 @@ export interface RouteResolution {
   readonly nextHopIp: string;
   readonly segmentId: string | null;
   readonly routeId?: string;
+  /** Destination prefix length of the winning route (32 = host/loopback). */
+  readonly prefixLength?: number;
+  /** Effective metric (route metric + interface metric) of the winner. */
+  readonly metric?: number;
 }
 
 export interface NetworkHookDecision {
@@ -159,7 +173,11 @@ export class MachineNetworkStack {
       prefixLength: patch.prefixLength !== undefined ? patch.prefixLength : existing.prefixLength,
       gateway: patch.gateway !== undefined ? patch.gateway : existing.gateway,
       dnsServers: patch.dnsServers !== undefined ? [...patch.dnsServers] : [...existing.dnsServers],
-      searchSuffixes: patch.searchSuffixes !== undefined ? [...patch.searchSuffixes] : [...existing.searchSuffixes]
+      searchSuffixes: patch.searchSuffixes !== undefined ? [...patch.searchSuffixes] : [...existing.searchSuffixes],
+      interfaceMetric: patch.interfaceMetric !== undefined ? patch.interfaceMetric : existing.interfaceMetric,
+      dhcpServer: patch.dhcpServer !== undefined ? patch.dhcpServer : existing.dhcpServer,
+      leaseObtained: patch.leaseObtained !== undefined ? patch.leaseObtained : existing.leaseObtained,
+      leaseExpires: patch.leaseExpires !== undefined ? patch.leaseExpires : existing.leaseExpires
     });
     this.nics.set(interfaceId, updated);
     this.events.emit('network:changed', {
@@ -293,7 +311,7 @@ export class MachineNetworkStack {
       if (ipInCidr(dstIp, nic.ip, nic.prefixLength)) {
         candidates.push({
           prefixLength: nic.prefixLength,
-          metric: 1,
+          metric: nic.interfaceMetric ?? 15,
           resolution: {
             kind: 'on-link',
             interfaceId: nic.id,
@@ -306,7 +324,7 @@ export class MachineNetworkStack {
       if (nic.gateway) {
         candidates.push({
           prefixLength: 0,
-          metric: 25,
+          metric: 10 + (nic.interfaceMetric ?? 15),
           resolution: {
             kind: 'gateway',
             interfaceId: nic.id,
@@ -324,7 +342,7 @@ export class MachineNetworkStack {
       if (!ipInCidr(dstIp, route.destination, route.prefixLength)) continue;
       candidates.push({
         prefixLength: route.prefixLength,
-        metric: route.metric,
+        metric: route.metric + (nic.interfaceMetric ?? 15),
         resolution: {
           kind: route.gateway ? 'gateway' : 'on-link',
           interfaceId: nic.id,
@@ -338,7 +356,8 @@ export class MachineNetworkStack {
 
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => b.prefixLength - a.prefixLength || a.metric - b.metric);
-    return candidates[0].resolution;
+    const winner = candidates[0];
+    return { ...winner.resolution, prefixLength: winner.prefixLength, metric: winner.metric };
   }
 
   // --- Pluggable Firewall / Packet Hooks ---
@@ -398,6 +417,26 @@ export class MachineNetworkStack {
     return [...this.arpCache.values()].map(e => ({ ...e }));
   }
 
+  removeArpEntry(ip: string): boolean {
+    return this.arpCache.delete(ip);
+  }
+
+  clearArpCache(interfaceId?: string): number {
+    if (!interfaceId) {
+      const removed = this.arpCache.size;
+      this.arpCache.clear();
+      return removed;
+    }
+    let removed = 0;
+    for (const [ip, entry] of this.arpCache.entries()) {
+      if (entry.interfaceId === interfaceId) {
+        this.arpCache.delete(ip);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   setDnsCacheEntry(entry: DnsCacheEntry): void {
     this.dnsCache.set(`${entry.type.toUpperCase()}:${entry.name.toLowerCase()}`, { ...entry });
   }
@@ -411,6 +450,19 @@ export class MachineNetworkStack {
       return undefined;
     }
     return { ...entry };
+  }
+
+  listDnsCache(now: number = Date.now()): DnsCacheEntry[] {
+    const live: DnsCacheEntry[] = [];
+    for (const [key, entry] of this.dnsCache.entries()) {
+      if (entry.expiresAt <= now) this.dnsCache.delete(key);
+      else live.push({ ...entry });
+    }
+    return live;
+  }
+
+  clearDnsCache(): void {
+    this.dnsCache.clear();
   }
 
   clearVolatileState(): void {

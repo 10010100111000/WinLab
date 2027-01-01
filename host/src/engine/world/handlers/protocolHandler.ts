@@ -389,6 +389,72 @@ export async function handleProtocolEngineRequest(
       return true;
     }
 
+    if (req.engine === 'protocol' && req.operation === 'smb.workgroup') {
+      if ((req.target?.machineId && req.target.machineId !== ctx.identity.machineId)
+        || req.target?.serviceInstanceId || req.target?.domainId) {
+        ctx.sendResponse({
+          ok: false,
+          error: { code: 'InvalidReference', message: 'Workgroup SMB selects the server through the resolved network address; only the calling Machine may appear as a request context.', retryable: false }
+        });
+        return true;
+      }
+      if (!ctx.workgroupSmbEngine) {
+        ctx.sendResponse({ ok: false, error: { code: 'NotSupported', message: 'Workgroup SMB engine is unavailable.', retryable: false } });
+        return true;
+      }
+      try {
+        const args = req.arguments as { serverName?: unknown; serverAddress?: unknown; command?: unknown };
+        if (typeof args.serverName !== 'string' || typeof args.serverAddress !== 'string'
+          || typeof args.command !== 'string') {
+          ctx.sendResponse({ ok: false, error: { code: 'SMB_INVALID_ARGUMENT', message: 'serverName, serverAddress and command are required.', retryable: false } });
+          return true;
+        }
+        const result = await ctx.workgroupSmbEngine.request(
+          ctx.identity.machineId,
+          req.arguments as unknown as Parameters<typeof ctx.workgroupSmbEngine.request>[1]
+        );
+        ctx.sendResponse({ ok: true, result });
+      } catch (cause) {
+        ctx.sendResponse({
+          ok: false,
+          error: {
+            code: 'SMB_SERVICE_UNAVAILABLE',
+            message: cause instanceof Error ? cause.message : 'The workgroup SMB request failed.',
+            retryable: true
+          }
+        });
+      }
+      return true;
+    }
+
+    if (req.engine === 'protocol' && req.operation === 'smb.workgroup.view') {
+      if (!ctx.workgroupSmbEngine) {
+        ctx.sendResponse({ ok: false, error: { code: 'NotSupported', message: 'Workgroup SMB engine is unavailable.', retryable: false } });
+        return true;
+      }
+      const scope = req.arguments.scope === 'server' ? 'server' : 'client';
+      const result = scope === 'server'
+        ? ctx.workgroupSmbEngine.serverView(ctx.identity.machineId)
+        : ctx.workgroupSmbEngine.clientView(ctx.identity.machineId);
+      ctx.sendResponse({ ok: true, result });
+      return true;
+    }
+
+    if (req.engine === 'protocol' && req.operation === 'http.fetch') {
+      const args = req.arguments as { serverAddress?: unknown; port?: unknown; method?: unknown; path?: unknown };
+      if (typeof args.serverAddress !== 'string' || typeof args.port !== 'number' || !ctx.httpFetch) {
+        ctx.sendResponse({ ok: false, error: { code: 'HTTP_INVALID_REQUEST', message: 'serverAddress and port are required.', retryable: false } });
+        return true;
+      }
+      const result = await ctx.httpFetch({
+        serverAddress: args.serverAddress, port: args.port,
+        method: typeof args.method === 'string' ? args.method : 'GET',
+        path: typeof args.path === 'string' ? args.path : '/'
+      });
+      ctx.sendResponse({ ok: true, result });
+      return true;
+    }
+
     if (req.engine === 'protocol' && req.operation === 'http.service.sync') {
       if ((req.target?.machineId && req.target.machineId !== ctx.identity.machineId)
         || req.target?.serviceInstanceId || req.target?.domainId) {

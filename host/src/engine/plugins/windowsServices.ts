@@ -18,7 +18,11 @@ const windows: RegisteredServicePlugin[] = [
     { name: 'Schedule', displayName: 'Task Scheduler', defaultStartupType: 'auto',
       logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
       serviceType: 'share',
-      description: 'Enables a user to configure and schedule automated tasks on this computer.' }
+      description: 'Enables a user to configure and schedule automated tasks on this computer.' },
+    { name: 'LanmanWorkstation', displayName: 'Workstation', defaultStartupType: 'auto',
+      logonAccount: 'Local System', binaryPath: 'C:\\Windows\\System32\\svchost.exe -k NetworkService -p',
+      serviceType: 'share', dependsOn: ['EventLog'],
+      description: 'Creates and maintains client network connections to remote servers using the SMB protocol. If this service is stopped, these connections will be unavailable.' }
 ];
 
 const optional: RegisteredServicePlugin[] = [
@@ -41,7 +45,33 @@ const optional: RegisteredServicePlugin[] = [
     { name: 'WinLabDocService', displayName: 'WinLab Document Service', defaultStartupType: 'manual',
       logonAccount: 'WS01\\DocService', binaryPath: 'C:\\WinLab-Impersonation\\WinLabDocService.exe',
       serviceType: 'own',
-      description: 'WinLab Lab 24 teaching document service (fixed report requests only).' }
+      description: 'WinLab Lab 24 teaching document service (fixed report requests only).' },
+    { name: 'WinLabHttp', displayName: 'WinLab HTTP Teaching Service', defaultStartupType: 'manual',
+      logonAccount: 'Local Service', binaryPath: 'C:\\WinLab\\Service\\WinLabHttp.exe',
+      serviceType: 'own',
+      description: 'WinLab Lab 25 teaching HTTP service. Its listen address and port come from the os.winlabHttp machine state set by the lab fixture / teaching controller.',
+      ports: (ctx) => {
+        const cfg = ctx.extensionState?.<{ port?: number; bindAddress?: string; statusCode?: number; body?: string }>('os.winlabHttp');
+        const port = cfg?.port ?? 8080;
+        const address = cfg?.bindAddress ?? '0.0.0.0';
+        return [{
+          protocol: 'tcp' as const,
+          port,
+          address,
+          handler: (packet) => {
+            const payload = (packet.payload ?? {}) as { probe?: boolean; method?: string; path?: string };
+            if (payload.probe) return { probe: true, service: 'WinLabHttp' };
+            const live = ctx.extensionState?.<{ statusCode?: number; body?: string }>('os.winlabHttp');
+            return {
+              statusCode: live?.statusCode ?? cfg?.statusCode ?? 200,
+              body: live?.body ?? cfg?.body ?? 'WinLab HTTP teaching service\n',
+              machineId: ctx.machineId,
+              method: payload.method ?? 'GET',
+              path: payload.path ?? '/'
+            };
+          }
+        }];
+      } }
 ];
 
 export function registerWindowsServices(registry: HostPluginRegistry) {

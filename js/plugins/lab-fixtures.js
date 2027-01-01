@@ -164,11 +164,157 @@
   }
 
 
+
+  /* Lab 25 (windows-network): per-machine teaching state. DNS zone
+   * seeding is async against the host DNS engine and idempotent, so
+   * it retries until the service instance exists; everything else is
+   * synchronous extension state. */
+  function seedNetwork() {
+    const name = WS.sys.name.toUpperCase();
+    const enableIcmp = () => {
+      for (const r of WS.fw.rules()) {
+        if (/ICMPv4/i.test(r.protocol || '') && /Echo Request/i.test(r.displayName || '') && r.direction === 'Inbound')
+          WS.fw.setEnabled(r.displayName, true);
+      }
+    };
+    const httpRule = () => {
+      if (!WS.fw.find('WinLab HTTP 8080').length)
+        WS.fw.newRule({ displayName: 'WinLab HTTP 8080', direction: 'Inbound', action: 'Allow',
+          protocol: 'TCP', localPort: 8080, profile: 'Any', enabled: true,
+          description: 'WinLab Lab 25 teaching HTTP service' });
+    };
+    const httpConfig = body => {
+      const ext = WS.store.machineDomain('winlabHttp');
+      if (!ext.port) { ext.port = 8080; ext.bindAddress = ext.bindAddress || '0.0.0.0'; }
+      if (!ext.body || !String(ext.body).includes(name)) ext.body = body;
+      WS.store.changed('winlabHttp');
+    };
+    if (name === 'SERVER01' || name === 'REMOTE01') {
+      httpConfig(`WinLab HTTP teaching service on ${name}\r\n`);
+      httpRule();
+      enableIcmp();
+    }
+    if (name === 'GW01' || name === 'DNS01') enableIcmp();
+    if (name === 'SERVER01' && WS.dhcp && !WS.dhcp.scope('192.168.70.0')) {
+      WS.dhcp.addScope({ name: 'LabDHCP teaching pool', start: '192.168.70.100',
+        end: '192.168.70.150', prefix: 24, leaseDays: 8, active: true });
+      // No router option: the teaching pool hands out address + DNS only.
+      WS.dhcp.setOption('192.168.70.0', 6, ['192.168.50.53']);
+      WS.dhcp.setOption('192.168.70.0', 15, 'lab.test');
+      if (!WS.fw.find('WinLab DHCP Server (UDP-In)').length)
+        WS.fw.newRule({ displayName: 'WinLab DHCP Server (UDP-In)', direction: 'Inbound',
+          action: 'Allow', protocol: 'UDP', localPort: 67, profile: 'Any', enabled: true,
+          description: 'DHCP Server role inbound' });
+    }
+    if (name === 'WS01') {
+      const a = WS.net.adapters().find(x => x.name === 'Ethernet');
+      if (a && !a.dnsSuffix) WS.net.setDnsClient(a.id, { suffix: 'lab.test' });
+    }
+    if (name === 'DNS01') { seedDnsZone(); dnsFirewall(); }
+  }
+
+
+  function dnsFirewall() {
+    for (const [displayName, protocol] of [['WinLab DNS (UDP-In)', 'UDP'], ['WinLab DNS (TCP-In)', 'TCP']]) {
+      if (!WS.fw.find(displayName).length)
+        WS.fw.newRule({ displayName, direction: 'Inbound', action: 'Allow',
+          protocol, localPort: 53, profile: 'Any', enabled: true,
+          description: 'DNS Server role inbound' });
+    }
+  }
+
+  function seedDnsZone(attempt = 0) {
+    const records = [
+      { name: 'server01', type: 'A', data: '192.168.50.10' },
+      { name: 'remote01', type: 'A', data: '192.168.60.10' },
+      { name: 'ws01', type: 'A', data: '192.168.50.20' },
+      { name: 'dns01', type: 'A', data: '192.168.50.53' }
+    ];
+    (async () => {
+      await WS.protocol.dns.syncService();
+      const services = await WS.protocol.dns.listServices();
+      const svc = (services || []).find(x => x.machineId === WS.kvm.machine().id) || (services || [])[0];
+      if (!svc) throw new Error('no dns service');
+      let zones = await WS.protocol.dns.listZones(svc.id);
+      let zone = (zones || []).find(z => z.name === 'lab.test');
+      if (!zone) zone = await WS.protocol.dns.createZone(svc.id, 'lab.test');
+      const existing = await WS.protocol.dns.listRecords(svc.id, zone.id);
+      for (const rec of records) {
+        const has = (existing || []).some(r => (r.ownerName || r.name) === rec.name && r.type === 'A');
+        if (!has) await WS.protocol.dns.addRecord(svc.id, zone.id,
+          { ownerName: rec.name, type: 'A', ttl: 3600, data: { address: rec.data } });
+      }
+    })().catch(() => { if (attempt < 20) setTimeout(() => seedDnsZone(attempt + 1), 500); });
+  }
+
+  /* Lab 26 (windows-smb): SERVER01 shares + NTFS, WS01 local lookalike. */
+  function seedSmb() {
+    const name = WS.sys.name.toUpperCase();
+    if (name === 'WS01') {
+      WS.fs.withIdentitySync(system(), () => {
+        WS.fs.mkdir('C:\\WinLab\\Public', null, { existOk: true });
+        if (!WS.fs.exists('C:\\WinLab\\Public\\local.txt'))
+          WS.fs.writeFile('C:\\WinLab\\Public\\local.txt',
+            'This is WS01 local C:\\WinLab\\Public, not the SERVER01 share.\r\n');
+      });
+      const a = WS.net.adapters().find(x => x.name === 'Ethernet');
+      if (a && !a.dnsSuffix) WS.net.setDnsClient(a.id, { suffix: 'lab.test' });
+      return;
+    }
+    if (name === 'DNS01') { seedDnsZone(); dnsFirewall(); return; }
+    if (name !== 'SERVER01') return;
+    const users = WS.sam.users();
+    const byName = n => users.find(u => u.name.toLowerCase() === n);
+    const alice = byName('alice'), bob = byName('bob'), admin = byName('labadmin');
+    if (!alice || !bob || !admin) throw new Error('Missing SAM principals for ' + WS.context.labId);
+    const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
+    const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
+    WS.fs.withIdentitySync(system(), () => {
+      for (const d of ['Public', 'Reports', 'Handouts'])
+        WS.fs.mkdir(`C:\\WinLab\\${d}`, null, { existOk: true });
+      if (!WS.fs.exists('C:\\WinLab\\Public\\welcome.txt'))
+        WS.fs.writeFile('C:\\WinLab\\Public\\welcome.txt',
+          'Welcome to the SERVER01 Public share.\r\n');
+      if (!WS.fs.exists('C:\\WinLab\\Reports\\report.txt'))
+        WS.fs.writeFile('C:\\WinLab\\Reports\\report.txt',
+          'WinLab Lab 26 report: Alice may read; Bob may not.\r\n');
+      if (!WS.fs.exists('C:\\WinLab\\Handouts\\lesson.txt'))
+        WS.fs.writeFile('C:\\WinLab\\Handouts\\lesson.txt',
+          'WinLab Lab 26 handout.\r\n');
+      const pub = [...mgmt, ace(alice.sid, 'R'), ace(bob.sid, 'R')];
+      const rep = [...mgmt, ace(alice.sid, 'R')];
+      const hand = [...mgmt, ace(alice.sid, 'R')];
+      for (const [path, aces] of [['C:\\WinLab\\Public', pub], ['C:\\WinLab\\Public\\welcome.txt', pub],
+        ['C:\\WinLab\\Reports', rep], ['C:\\WinLab\\Reports\\report.txt', rep],
+        ['C:\\WinLab\\Handouts', hand], ['C:\\WinLab\\Handouts\\lesson.txt', hand]])
+        WS.fs.setSecurity(path, null, { owner: admin.sid, protected: true, aces });
+    });
+    if (WS.smb && !WS.smb.get('Public'))
+      WS.smb.newShare({ name: 'Public', path: 'C:\\WinLab\\Public',
+        description: 'WinLab Lab 26 public share',
+        access: [{ account: 'SERVER01\\Alice', right: 'Read', type: 'Allow' },
+          { account: 'SERVER01\\Bob', right: 'Read', type: 'Allow' },
+          { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }] });
+    if (WS.smb && !WS.smb.get('Reports'))
+      WS.smb.newShare({ name: 'Reports', path: 'C:\\WinLab\\Reports',
+        description: 'WinLab Lab 26 reports (Alice only)',
+        access: [{ account: 'SERVER01\\Alice', right: 'Read', type: 'Allow' },
+          { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }] });
+    for (const r of WS.fw.rules()) {
+      if (/File and Printer Sharing \(SMB-In\)/i.test(r.displayName || ''))
+        WS.fw.setEnabled(r.displayName, true);
+    }
+    if (WS.evt && WS.evt.auditSubcategoryMode && WS.evt.auditSubcategoryMode('Logon') === 0)
+      WS.evt.setAuditSubcategory('Logon', 3);
+  }
+
   const seeds = new Map([
     ['windows-privileges', seedPrivileges],
     ['windows-logon-types', seedLogonTypes],
     ['windows-logon-session', seedLogonSession],
-    ['windows-impersonation', seedImpersonation]
+    ['windows-impersonation', seedImpersonation],
+    ['windows-network', seedNetwork],
+    ['windows-smb', seedSmb]
   ]);
 
   function initialize(context) {

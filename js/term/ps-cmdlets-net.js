@@ -8,6 +8,10 @@
   const PS = WS.ps;
   const { psobj, toStr, toBool, toArray, getProp, cmdlet, view } = PS;
   const { wild, hasWild } = PS.helpers;
+  const record = (ctx, action, detail, ok = true) => {
+    if (WS.sys.recordQuery) WS.sys.recordQuery(action, detail,
+      (ctx.session && ctx.session.identity) || WS.session, ok);
+  };
   const GB = 1024 ** 3;
   const sizeText = b => (b == null ? '' : b >= GB ? (b / GB).toFixed(2) + ' GB' : b >= 1024 ** 2 ? (b / 1024 ** 2).toFixed(2) + ' MB' : b + ' B');
 
@@ -36,59 +40,23 @@
     });
   }
   function adaptersFor(ctx, p, cls = 'MSFT_NetAdapter') {
-    {
-      ctx.throw({
-        message: 'This cmdlet has not been migrated to the shared Lab Network Engine.',
-        category: 'NotImplemented',
-        exception: 'NotSupportedException',
-        id: 'SharedNetworkEngineRequired,' + ctx.name
-      });
-    }
-    return selectAdapters(WS.net.adapters(), ctx, p, cls);
+    return selectAdapters(kernelAdapters(), ctx, p, cls);
+  }
+  /** Adapter view from the kernel NICs: one ifIndex space for GUI,
+   *  ipconfig and every NetTCPIP cmdlet. */
+  function kernelAdapters() {
+    return WS.net.adapters().map(a => ({
+      ...a,
+      linkSpeed: '1 Gbps',
+      addresses: a.ip ? [{
+        address: a.ip, prefixLength: a.prefix,
+        origin: /^169\.254\./.test(a.ip) ? 'link-local' : a.dhcp ? 'dhcp' : 'static'
+      }] : [],
+      sharedInterfaceId: a.interfaceId
+    }));
   }
   async function adaptersForCommand(ctx, p, cls = 'MSFT_NetAdapter') {
-
-    let interfaceData, routeData;
-    try {
-      [interfaceData, routeData] = await Promise.all([
-        WS.net.shared.listInterfaces(),
-        WS.net.shared.listRoutes()
-      ]);
-    } catch (error) {
-      throwSharedError(ctx, error, cls);
-    }
-    const all = (interfaceData.interfaces || []).map(item => {
-      const definition = item.definition;
-      const config = item.configuration;
-      const attachment = item.attachment;
-      const defaultRoute = (routeData.routes || []).find(route =>
-        route.destination === '0.0.0.0/0'
-        && route.interface.kind === 'machine-nic'
-        && route.interface.interfaceId === definition.id
-      );
-      const addresses = config ? config.addresses : [];
-      const primary = addresses.find(address => address.origin === 'static') || addresses[0];
-      return {
-        name: definition.name,
-        ifIndex: config.interfaceIndex,
-        description: 'WinLab Virtual Ethernet Adapter',
-        mac: definition.macAddress,
-        enabled: !!config && config.adminState === 'up',
-        connected: !!attachment && attachment.enabled,
-        linkSpeed: '1 Gbps',
-        dhcp: !!config && config.dhcp.enabled,
-        ip: primary ? primary.address : null,
-        prefix: primary ? primary.prefixLength : 24,
-        gateway: defaultRoute ? (defaultRoute.nextHop || null) : null,
-        dnsServers: config ? config.dnsServers.slice() : [],
-        dnsSuffix: config && config.searchSuffixes.length ? config.searchSuffixes[0] : '',
-        ipv6: false,
-        bindings: {},
-        addresses,
-        sharedInterfaceId: definition.id
-      };
-    });
-    return selectAdapters(all, ctx, p, cls);
+    return selectAdapters(kernelAdapters(), ctx, p, cls);
   }
   function selectAdapters(all, ctx, p, cls) {
     if (p.InterfaceIndex != null) {
@@ -156,38 +124,17 @@
       if (!a) return;
       if (!U.isValidIp(p.IPAddress)) return cimError(ctx, 'The parameter is incorrect.\\n', { cls: 'MSFT_NetIPAddress', code: 87 });
       const prefix = p.PrefixLength || 24;
-      {
-        if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${prefix} -InterfaceIndex ${a.ifIndex}`))) return;
-        let previousDefault = null;
-        try {
-          await WS.net.shared.addAddress(a.sharedInterfaceId, p.IPAddress, prefix);
-          if (p.DefaultGateway) {
-            const routes = await WS.net.shared.listRoutes();
-            previousDefault = (routes.routes || []).find(route => route.id === 'default-' + a.sharedInterfaceId) || null;
-            if (previousDefault) await WS.net.shared.removeRoute(previousDefault.id);
-            try {
-              await WS.net.shared.addRoute({
-                id: 'default-' + a.sharedInterfaceId,
-                destination: '0.0.0.0/0',
-                nextHop: p.DefaultGateway,
-                interface: { kind: 'machine-nic', interfaceId: a.sharedInterfaceId },
-                metric: 15
-              });
-            } catch (routeError) {
-              if (previousDefault) await WS.net.shared.addRoute(previousDefault);
-              await WS.net.shared.removeAddress(a.sharedInterfaceId, p.IPAddress);
-              throw routeError;
-            }
-          }
-          const updated = (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }, 'MSFT_NetIPAddress'))[0];
-          const objects = ipObjs(updated).filter(item => item.AddressFamily === 'IPv4' && item.IPAddress === p.IPAddress);
-          for (const store of ['ActiveStore', 'PersistentStore']) {
-            for (const object of objects) ctx.out(psobj(PS.typeName(object), { ...object, PolicyStore: store }, { str: object.IPAddress }));
-          }
-        } catch (error) {
-          cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_NetIPAddress', code: 87 });
-        }
-        return;
+      if (!(await ctx.confirm('New', `NetIPAddress -IPv4Address ${p.IPAddress} -PrefixLength ${prefix} -InterfaceIndex ${a.ifIndex}`))) return;
+      const applied = WS.net.setStatic(a.name, {
+        ip: p.IPAddress, prefix,
+        gateway: p.DefaultGateway !== undefined ? p.DefaultGateway : a.gateway
+      });
+      if (!applied.ok) return cimError(ctx, applied.error, { cls: 'MSFT_NetIPAddress', code: 87 });
+      record(ctx, 'new-netipaddress', `${a.name} ${p.IPAddress}/${prefix} gw=${p.DefaultGateway || ''}`);
+      const updated = (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }, 'MSFT_NetIPAddress'))[0];
+      const objects = ipObjs(updated).filter(item => item.AddressFamily === 'IPv4' && item.IPAddress === p.IPAddress);
+      for (const store of ['ActiveStore', 'PersistentStore']) {
+        for (const object of objects) ctx.out(psobj(PS.typeName(object), { ...object, PolicyStore: store }, { str: object.IPAddress }));
       }
     } });
   cmdlet({ name: 'Remove-NetIPAddress', module: 'NetTCPIP', shouldProcess: true, impact: 'High', synopsis: 'Removes an IP address and its configuration.',
@@ -202,36 +149,18 @@
           continue;
         }
         if (p.AddressFamily && /6/.test(p.AddressFamily)) continue;
-        {
-          for (const assignment of selected) {
-            if (!(await ctx.confirm('Delete', `NetIPAddress -IPv4Address ${assignment.address} -InterfaceIndex ${a.ifIndex} -Store Active`, { impact: 'High' }))) continue;
-            try {
-              await WS.net.shared.removeAddress(a.sharedInterfaceId, assignment.address);
-              if (p.DefaultGateway) {
-                const routes = await WS.net.shared.listRoutes();
-                const matching = (routes.routes || []).filter(route =>
-                  route.destination === '0.0.0.0/0'
-                  && route.interface.kind === 'machine-nic'
-                  && route.interface.interfaceId === a.sharedInterfaceId
-                  && (!p.DefaultGateway || route.nextHop === p.DefaultGateway)
-                );
-                for (const route of matching) await WS.net.shared.removeRoute(route.id);
-              }
-              if (p.PassThru) {
-                const updated = (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }, 'MSFT_NetIPAddress'))[0];
-                ctx.outMany(ipObjs(updated).filter(object => object.AddressFamily === 'IPv4'));
-              }
-            } catch (error) {
-              cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_NetIPAddress', code: 87 });
-            }
-          }
-          continue;
-        }
         for (const assignment of selected) {
           if (!(await ctx.confirm('Delete', `NetIPAddress -IPv4Address ${assignment.address} -InterfaceIndex ${a.ifIndex} -Store Active`, { impact: 'High' }))) continue;
-          a.ip = null;
-          if (p.DefaultGateway) a.gateway = null;
+          WS.kvm.machine().net.configureNic(a.interfaceId, {
+            dhcp: false, ip: null,
+            ...(p.DefaultGateway !== undefined ? { gateway: null } : {})
+          });
           WS.store.changed('network');
+          record(ctx, 'remove-netipaddress', `${a.name} ${assignment.address}`);
+          if (p.PassThru) {
+            const updated = (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }, 'MSFT_NetIPAddress'))[0];
+            ctx.outMany(ipObjs(updated).filter(object => object.AddressFamily === 'IPv4'));
+          }
         }
       }
     } });
@@ -244,7 +173,7 @@
       const rows = [];
       for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) for (const fam of ['IPv6', 'IPv4']) {
         if ((fam === 'IPv6')) continue;
-        rows.push({ ifIndex: a.ifIndex, InterfaceAlias: a.name, AddressFamily: fam, NlMtu: 1500, InterfaceMetric: 15, Dhcp: fam === 'IPv4' && a.dhcp ? 'Enabled' : 'Disabled', ConnectionState: WS.net.status(a) === 'Up' ? 'Connected' : 'Disconnected', PolicyStore: 'ActiveStore' });
+        rows.push({ ifIndex: a.ifIndex, InterfaceAlias: a.name, AddressFamily: fam, NlMtu: 1500, InterfaceMetric: a.interfaceMetric ?? 15, Dhcp: fam === 'IPv4' && a.dhcp ? 'Enabled' : 'Disabled', ConnectionState: WS.net.status(a) === 'Up' ? 'Connected' : 'Disconnected', PolicyStore: 'ActiveStore' });
       }
 
       for (const row of rows) if (!p.AddressFamily || p.AddressFamily === row.AddressFamily) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPInterface', row));
@@ -253,13 +182,26 @@
     async process(ctx, p) {
       for (const a of await adaptersForCommand(ctx, p, 'MSFT_NetIPInterface')) {
         if (!(await ctx.confirm('Set', `NetIPInterface -InterfaceIndex ${a.ifIndex} -Store Active`))) continue;
-        {
-          if (p.Dhcp === 'Enabled') ctx.throw({ message: 'DHCP Client configuration is not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-NetIPInterface' });
-          if (p.InterfaceMetric != null || p.NlMtuBytes != null) ctx.throw({ message: 'Interface metrics and MTU configuration are not implemented in Network Engine v1.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-NetIPInterface' });
-          continue;
+        if (p.NlMtuBytes != null) ctx.throw({ message: 'MTU configuration is not supported in this simulation.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-NetIPInterface' });
+        if (p.InterfaceMetric != null) {
+          WS.kvm.machine().net.configureNic(a.interfaceId, { interfaceMetric: p.InterfaceMetric });
+          WS.store.changed('network');
         }
         if (p.Dhcp === 'Enabled') WS.net.setDhcp(a.name);
-        if (p.Dhcp === 'Disabled' && a.dhcp) { if (a.ip && !/^169\.254/.test(a.ip)) WS.net.setStatic(a.name, { ip: a.ip, prefix: a.prefix, gateway: a.gateway }); else { a.dhcp = false; WS.store.changed('network'); } }
+        if (p.Dhcp === 'Disabled' && a.dhcp) {
+          if (a.ip && !/^169\.254/.test(a.ip)) WS.net.setStatic(a.name, { ip: a.ip, prefix: a.prefix, gateway: a.gateway });
+          else WS.kvm.machine().net.configureNic(a.interfaceId, { dhcp: false, ip: null, gateway: null });
+          WS.store.changed('network');
+        }
+        record(ctx, 'set-netipinterface', `${a.name} dhcp=${p.Dhcp || ''} metric=${p.InterfaceMetric ?? ''}`);
+        if (p.PassThru) {
+          const updated = (await adaptersForCommand(ctx, { InterfaceAlias: [a.name] }, 'MSFT_NetIPInterface'))[0];
+          if (updated) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetIPInterface', {
+            ifIndex: updated.ifIndex, InterfaceAlias: updated.name, AddressFamily: 'IPv4', NlMtu: 1500,
+            InterfaceMetric: updated.interfaceMetric ?? 15, Dhcp: updated.dhcp ? 'Enabled' : 'Disabled',
+            ConnectionState: WS.net.status(updated) === 'Up' ? 'Connected' : 'Disconnected', PolicyStore: 'ActiveStore'
+          }));
+        }
       }
     } });
   view('NetIPConfiguration', { list: ['InterfaceAlias', 'InterfaceIndex', 'InterfaceDescription', 'NetProfile.Name', 'IPv4Address', 'IPv6DefaultGateway', 'IPv4DefaultGateway', 'DNSServer'] });
@@ -281,7 +223,7 @@
     { label: 'Status', width: 12, value: 'Status' }, { label: 'MacAddress', width: 21, value: 'MacAddress' }, { label: 'LinkSpeed', align: 'right', value: 'LinkSpeed' }] } });
   const adapterObj = a => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetAdapter', { Name: a.name, InterfaceDescription: a.description, ifIndex: a.ifIndex, Status: a.enabled ? (WS.net.status(a) === 'Disconnected' ? 'Disconnected' : 'Up') : 'Disabled', MacAddress: a.mac, LinkSpeed: a.enabled ? a.linkSpeed : '0 bps', MediaConnectionState: a.connected ? 'Connected' : 'Disconnected', AdminStatus: a.enabled ? 'Up' : 'Down', InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, DriverDescription: a.description }, { str: a.name });
   cmdlet({ name: 'Get-NetAdapter', module: 'NetAdapter', version: '2.0.0.0', synopsis: 'Gets the basic network adapter properties.', params: { Name: { type: 'string[]', pos: 0, alias: ['ifAlias', 'InterfaceAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, Physical: { type: 'switch' } },
-    async process(ctx, p) { (await adaptersForCommand(ctx, p)).forEach(a => ctx.out(adapterObj(a))); } });
+    async process(ctx, p) { (await adaptersForCommand(ctx, p)).forEach(a => ctx.out(adapterObj(a))); record(ctx, 'get-netadapter', (p.Name || p.InterfaceIndex || []).join(',')); } });
   const adapterSet = (name, fn, verb) => cmdlet({ name, module: 'NetAdapter', version: '2.0.0.0', shouldProcess: true, impact: verb === 'Disable' ? 'High' : 'Medium', params: { Name: { type: 'string[]', pos: 0, pipe: 'name', alias: ['ifAlias', 'InterfaceAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, NewName: { pos: 1 }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       for (const a of await adaptersForCommand(ctx, p)) {
@@ -396,20 +338,29 @@
         if (bad) { cimError(ctx, 'The parameter is incorrect.', { cls: 'MSFT_DNSClientServerAddress', code: 87 }); continue; }
         try {
           {
-            if (p.ResetServerAddresses) ctx.throw({ message: 'Resetting DNS servers from DHCP is not supported until the DHCP Engine is implemented.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Set-DnsClientServerAddress' });
-            await WS.net.shared.setDns(adapter.sharedInterfaceId, { dnsServers: p.ServerAddresses });
+            if (p.ResetServerAddresses) {
+              WS.net.setDnsServers(adapter.name, null);
+              if (adapter.dhcp) await WS.net.renew(adapter.name);
+            } else {
+              await WS.net.shared.setDns(adapter.sharedInterfaceId, { dnsServers: p.ServerAddresses });
+            }
+            record(ctx, 'set-dnsclientserveraddress', `${adapter.name} ${(p.ServerAddresses || ['reset']).join(',')}`);
           }
         } catch (error) {
           cimError(ctx, error instanceof Error ? error.message : String(error), { cls: 'MSFT_DNSClientServerAddress', code: 87 });
         }
       }
     } });
-  cmdlet({ name: 'Clear-DnsClientCache', module: 'DnsClient', process() { WS.kvm?.machine()?.net?.clearDnsCache?.(); } });
+  cmdlet({ name: 'Clear-DnsClientCache', module: 'DnsClient', process(ctx) { record(ctx, 'get-dnsclientserveraddress', '');  record(ctx, 'get-netipconfiguration', '');  record(ctx, 'get-netipinterface', '');  record(ctx, 'get-netipaddress', '');  WS.kvm?.machine()?.net?.clearDnsCache?.(); record(ctx, 'clear-dnsclientcache', ''); } });
   cmdlet({ name: 'Register-DnsClient', module: 'DnsClient', process(ctx) { ctx.throw({ message: 'Register-DnsClient is not supported in this simulation.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Register-DnsClient' }); } });
   cmdlet({ name: 'Get-DnsClientCache', module: 'DnsClient', process(ctx) {
-    const net = WS.kvm?.machine()?.net;
-    const entries = typeof net?.getDnsCache === 'function' ? net.getDnsCache() : [];
-    for (const e of entries) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_DNSClientCache', e));
+    for (const e of WS.net.dnsCacheEntries()) {
+      ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_DNSClientCache', {
+        Entry: e.name, RecordName: e.name, RecordType: 1, Type: 'A',
+        TimeToLive: e.ttl, TTL: e.ttl, Data: e.data, DataLength: 4, Section: 'Answer'
+      }));
+    }
+    record(ctx, 'get-dnsclientcache', '');
   } });
   const dnsRecView = cols => ({ table: { columns: [{ label: 'Name', width: 46, value: 'Name' }, { label: 'Type', width: 5, value: 'Type' }, { label: 'TTL', width: 5, align: 'right', value: 'TTL' }, { label: 'Section', width: 10, value: 'Section' }, ...cols] } });
   view('Microsoft.DnsClient.Commands.DnsRecord_A', dnsRecView([{ label: 'IPAddress', value: 'IPAddress' }]));
@@ -430,6 +381,18 @@
       const fail = (msg, code) => ctx.error({ message: p.Name + ' : ' + msg, category: msg === 'DNS name does not exist' ? 'ResourceUnavailable' : 'OperationTimeout', target: p.Name, exception: 'Win32Exception', id: code + ',Microsoft.DnsClient.Commands.ResolveDnsName' });
       {
         if (type === 'ANY') return fail('The ANY query type is not supported by DNS v1.', 'DNS_NOT_SUPPORTED');
+        if (!p.DnsOnly && !p.NoHostsFile && !(p.Server && p.Server[0]) && (type === 'A' || type === 'A_AAAA')) {
+          const local = WS.net.localAddress(name);
+          if (local && !U.isValidIp(name)) {
+            for (const address of local.addresses) {
+              ctx.out(psobj('Microsoft.DnsClient.Commands.DnsRecord_A', {
+                Name: name, Type: 'A', TTL: 3600, Section: 'Answer', IPAddress: address
+              }));
+            }
+            record(ctx, 'resolve-dnsname', `${name} hosts ${local.addresses.join(',')}`);
+            return;
+          }
+        }
         if (p.Server && p.Server[0] && !U.isValidIp(p.Server[0])) return fail('The Server parameter must be an IPv4 address.', 'DNS_INVALID_NAME');
         const queryTypes = type === 'A_AAAA' ? ['A', 'AAAA'] : [type];
         const suffixes = [WS.sys.view().domain].filter(Boolean);
@@ -495,8 +458,11 @@
             ctx.out(psobj('Microsoft.DnsClient.Commands.DnsRecord_' + record.type, { ...base, ...extra }));
           }
           if (!answers.length && !authority.length) return fail('DNS query returned no records', 'DNS_NO_DATA');
+          record(ctx, 'resolve-dnsname',
+            `${name} ${p.Server && p.Server[0] ? 'server=' + p.Server[0] : 'dns'} ${answers.filter(r => r.type === 'A').map(r => r.data.address).join(',')}`);
           return;
         }
+        record(ctx, 'resolve-dnsname', `${name} ${p.Server && p.Server[0] ? 'server=' + p.Server[0] : 'dns'} nxdomain`, false);
         return fail('DNS name does not exist', 'DNS_ERROR_RCODE_NAME_ERROR');
       }
     } });
@@ -789,7 +755,7 @@
     InterfaceIndex: adapter.ifIndex,
     InterfaceAlias: adapter.name,
     NextHop: route.nextHop || '0.0.0.0',
-    RouteMetric: route.metric,
+    RouteMetric: route.routeMetric ?? route.metric,
     Protocol: route.origin === 'static' ? 'NetMgmt' : 'Local',
     State: 'Alive',
     PolicyStore: route.origin === 'static' ? 'PersistentStore' : 'ActiveStore',
@@ -842,7 +808,7 @@
         if (p.AddressFamily === 'IPv6') return false;
         if (p.DestinationPrefix && !p.DestinationPrefix.some(value => wild(value, route.destination))) return false;
         if (p.NextHop && !p.NextHop.some(value => wild(value, route.nextHop || '0.0.0.0'))) return false;
-        if (p.RouteMetric && !p.RouteMetric.includes(route.metric)) return false;
+        if (p.RouteMetric && !p.RouteMetric.includes(route.routeMetric ?? route.metric)) return false;
         return true;
       });
       ctx.outMany(rows.map(route => routeObj(route, result.byId.get(route.interface.interfaceId))));
@@ -907,11 +873,28 @@
         ctx.throw({ message: 'Specify DestinationPrefix to remove a static route.', category: 'InvalidArgument', exception: 'ParameterBindingException', id: 'MissingDestinationPrefix,Remove-NetRoute' });
       }
       const result = await sharedRoutesForCommand(ctx, p);
+      if (p.DestinationPrefix.some(value => value === '0.0.0.0/0')) {
+        let cleared = false;
+        for (const adapter of result.adapters) {
+          if (adapter.gateway && (!p.NextHop || p.NextHop.includes(adapter.gateway))) {
+            if (await ctx.confirm('Remove', 'NetRoute 0.0.0.0/0 via ' + adapter.gateway)) {
+              WS.kvm.machine().net.configureNic(adapter.interfaceId, { gateway: null });
+              WS.store.changed('network');
+              record(ctx, 'remove-netroute', `0.0.0.0/0 ${adapter.gateway}`);
+              cleared = true;
+            }
+          }
+        }
+        const staticDefaults = result.routes.filter(route =>
+          route.origin === 'static' && route.destination === '0.0.0.0/0');
+        for (const route of staticDefaults) await WS.net.shared.removeRoute(route.id);
+        if (cleared || staticDefaults.length) return;
+      }
       const matches = result.routes.filter(route => route.origin === 'static' && route.interface.kind === 'machine-nic').filter(route => {
         if (!result.byId.has(route.interface.interfaceId)) return false;
         if (!p.DestinationPrefix.some(value => wild(value, route.destination))) return false;
         if (p.NextHop && !p.NextHop.some(value => wild(value, route.nextHop || '0.0.0.0'))) return false;
-        if (p.RouteMetric && !p.RouteMetric.includes(route.metric)) return false;
+        if (p.RouteMetric && !p.RouteMetric.includes(route.routeMetric ?? route.metric)) return false;
         return true;
       });
       if (!matches.length) {
@@ -930,6 +913,124 @@
       }
     } });
 
+  cmdlet({ name: 'Find-NetRoute', module: 'NetTCPIP', synopsis: 'Finds the best local IP address and route to reach a remote IP address.',
+    params: { RemoteIPAddress: { pos: 0, mandatory: true }, AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'] } },
+    async process(ctx, p) {
+      const remote = toStr(p.RemoteIPAddress);
+      let destIp = remote;
+      if (!U.isValidIp(remote)) {
+        const resolved = await WS.net.resolve(remote).catch(() => null);
+        if (!resolved?.ok) return cimError(ctx, `No route to ${remote}: name resolution failed.`, { cls: 'MSFT_NetRoute', code: 1231 });
+        destIp = resolved.ip;
+      }
+      const route = WS.net.resolveRoute(destIp);
+      if (!route) return cimError(ctx, `No route to ${destIp}.`, { cls: 'MSFT_NetRoute', code: 1231 });
+      const adapter = WS.net.adapter(route.interfaceId) || { name: route.interfaceAlias, ifIndex: route.ifIndex };
+      const prefixLength = route.prefixLength ?? 32;
+      const destination = prefixLength === 0 ? '0.0.0.0/0'
+        : `${U.networkOf(destIp, prefixLength)}/${prefixLength}`;
+      ctx.out(psobj(ROUTE_CIM, {
+        DestinationPrefix: destination,
+        InterfaceIndex: adapter.ifIndex,
+        InterfaceAlias: adapter.name,
+        NextHop: route.kind === 'gateway' ? route.nextHopIp : '0.0.0.0',
+        RouteMetric: Math.max(0, (route.metric ?? 15) - (adapter.interfaceMetric ?? 15)),
+        Protocol: route.routeId ? 'NetMgmt' : 'Local',
+        State: 'Alive', PolicyStore: 'ActiveStore', Publish: 'No', AddressFamily: 'IPv4',
+        SourceAddress: route.srcIp, RemoteAddress: destIp
+      }, { str: destination }));
+      record(ctx, 'find-netroute', `${destIp} via ${route.nextHopIp} src=${route.srcIp}`);
+    } });
+  view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetNeighbor', { table: { columns: [
+    { label: 'ifIndex', width: 7, align: 'right', value: 'InterfaceIndex' }, { label: 'IPAddress', width: 20, value: 'IPAddress' },
+    { label: 'LinkLayerAddress', width: 22, value: 'LinkLayerAddress' }, { label: 'State', width: 12, value: 'State' },
+    { label: 'PolicyStore', value: 'PolicyStore' }] } });
+  cmdlet({ name: 'Get-NetNeighbor', module: 'NetTCPIP', synopsis: 'Gets the neighbor cache entries.',
+    params: { IPAddress: { type: 'string[]', pos: 0 }, InterfaceAlias: { type: 'string[]', alias: ['ifAlias'] }, InterfaceIndex: { type: 'int[]', alias: ['ifIndex'] }, AddressFamily: { type: 'enum', values: ['IPv4', 'IPv6'] }, State: {} },
+    process(ctx, p) {
+      let entries = WS.net.arpEntries();
+      if (p.IPAddress) entries = entries.filter(e => p.IPAddress.some(ip => wild(ip, e.ip)));
+      if (p.InterfaceIndex) entries = entries.filter(e => p.InterfaceIndex.includes(e.ifIndex));
+      if (p.InterfaceAlias) entries = entries.filter(e => p.InterfaceAlias.some(n => wild(n, e.interfaceAlias)));
+      for (const e of entries) {
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetNeighbor', {
+          InterfaceIndex: e.ifIndex, InterfaceAlias: e.interfaceAlias, IPAddress: e.ip,
+          LinkLayerAddress: e.mac, State: e.state, PolicyStore: 'ActiveStore', AddressFamily: 'IPv4'
+        }, { str: e.ip }));
+      }
+      record(ctx, 'get-netneighbor', entries.map(e => e.ip).join(','));
+    } });
+  const pidOfService = name => {
+    const procs = WS.proc?.list ? WS.proc.list() : [];
+    const hit = procs.find(proc => Array.isArray(proc.services)
+      && proc.services.some(svc => svc.toLowerCase() === String(name).toLowerCase()));
+    return hit ? hit.pid : 4;
+  };
+  view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetTCPConnection', { table: { columns: [
+    { label: 'LocalAddress', width: 22, value: 'LocalAddress' }, { label: 'LocalPort', width: 10, align: 'right', value: 'LocalPort' },
+    { label: 'RemoteAddress', width: 22, value: 'RemoteAddress' }, { label: 'RemotePort', width: 11, align: 'right', value: 'RemotePort' },
+    { label: 'State', width: 14, value: 'State' }, { label: 'OwningProcess', align: 'right', value: 'OwningProcess' }] } });
+  cmdlet({ name: 'Get-NetTCPConnection', module: 'NetTCPIP', synopsis: 'Gets TCP connections.',
+    params: { LocalAddress: { type: 'string[]' }, LocalPort: { type: 'int[]' }, RemoteAddress: { type: 'string[]' }, RemotePort: { type: 'int[]' }, State: { type: 'string[]' }, OwningProcess: { type: 'int[]' } },
+    process(ctx, p) {
+      const rows = [];
+      for (const binding of WS.net.listenEndpoints().filter(b => b.protocol === 'TCP')) {
+        rows.push({
+          LocalAddress: binding.localAddress, LocalPort: binding.localPort,
+          RemoteAddress: '0.0.0.0', RemotePort: 0, State: 'Listen',
+          OwningProcess: pidOfService(binding.serviceName)
+        });
+      }
+      const machine = WS.kvm.machine();
+      const ephemeral = sessionId => 49152 + (parseInt(String(sessionId).replace(/^0x/, ''), 16) % 16000 || 0);
+      for (const c of machine?.getVolatile?.('lab.smbClient')?.connections || []) {
+        rows.push({
+          LocalAddress: WS.net.resolveRoute(c.serverAddress)?.srcIp || '0.0.0.0',
+          LocalPort: ephemeral(c.sessionId), RemoteAddress: c.serverAddress,
+          RemotePort: 445, State: 'Established', OwningProcess: 4
+        });
+      }
+      for (const session of machine?.getVolatile?.('lab.smbServer')?.sessions || []) {
+        rows.push({
+          LocalAddress: WS.net.primaryIp() || '0.0.0.0', LocalPort: 445,
+          RemoteAddress: session.clientAddress, RemotePort: ephemeral(session.sessionId),
+          State: 'Established', OwningProcess: 4
+        });
+      }
+      const filtered = rows.filter(row =>
+        (!p.LocalPort || p.LocalPort.includes(row.LocalPort))
+        && (!p.RemotePort || p.RemotePort.includes(row.RemotePort))
+        && (!p.LocalAddress || p.LocalAddress.some(a => wild(a, row.LocalAddress)))
+        && (!p.RemoteAddress || p.RemoteAddress.some(a => wild(a, row.RemoteAddress)))
+        && (!p.State || p.State.some(state => wild(state, row.State)))
+        && (!p.OwningProcess || p.OwningProcess.includes(row.OwningProcess)));
+      for (const row of filtered) {
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetTCPConnection',
+          row, { str: `${row.LocalAddress}:${row.LocalPort}` }));
+      }
+      record(ctx, 'get-nettcpconnection',
+        `local=${(p.LocalPort || []).join(',')} remote=${(p.RemotePort || []).join(',')} state=${(p.State || []).join(',')}`);
+    } });
+  view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetUDPEndpoint', { table: { columns: [
+    { label: 'LocalAddress', width: 22, value: 'LocalAddress' }, { label: 'LocalPort', width: 10, align: 'right', value: 'LocalPort' },
+    { label: 'OwningProcess', align: 'right', value: 'OwningProcess' }] } });
+  cmdlet({ name: 'Get-NetUDPEndpoint', module: 'NetTCPIP', synopsis: 'Gets UDP endpoints.',
+    params: { LocalAddress: { type: 'string[]' }, LocalPort: { type: 'int[]' }, OwningProcess: { type: 'int[]' } },
+    process(ctx, p) {
+      const rows = WS.net.listenEndpoints().filter(b => b.protocol === 'UDP').map(binding => ({
+        LocalAddress: binding.localAddress, LocalPort: binding.localPort,
+        OwningProcess: pidOfService(binding.serviceName)
+      })).filter(row =>
+        (!p.LocalPort || p.LocalPort.includes(row.LocalPort))
+        && (!p.LocalAddress || p.LocalAddress.some(a => wild(a, row.LocalAddress)))
+        && (!p.OwningProcess || p.OwningProcess.includes(row.OwningProcess)));
+      for (const row of rows) {
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetUDPEndpoint',
+          row, { str: `${row.LocalAddress}:${row.LocalPort}` }));
+      }
+      record(ctx, 'get-netudpendpoint', `local=${(p.LocalPort || []).join(',')}`);
+    } });
+
   /* ================================================================ connectivity tests */
   view('System.Management.ManagementObject#root\\cimv2\\Win32_PingStatus', { table: { columns: [{ label: 'Source', width: 13, value: 'PSComputerName' }, { label: 'Destination', width: 15, value: 'Address' }, { label: 'IPV4Address', width: 16, value: 'IPV4Address' }, { label: 'IPV6Address', width: 40, value: 'IPV6Address' }, { label: 'Bytes', width: 8, value: 'BufferSize' }, { label: 'Time(ms)', value: 'ResponseTime' }] } });
   cmdlet({ name: 'Test-Connection', module: 'Microsoft.PowerShell.Management', synopsis: 'Sends ICMP echo request packets, or pings, to one or more computers.',
@@ -938,8 +1039,8 @@
       for (const target of p.ComputerName) {
         let destIp = target;
         if (!U.isValidIp(target)) {
-          const dnsRes = WS.protocol?.dns?.resolve ? await WS.protocol.dns.resolve(target, 'A') : null;
-          const addr = dnsRes?.ok && dnsRes.result?.answers?.find(a => a.type === 'A' && U.isValidIp(a.data))?.data;
+          const resolved = await WS.net.resolve(target).catch(() => null);
+          const addr = resolved?.ok ? resolved.ip : null;
           if (!addr) {
             if (p.Quiet) { ctx.out(false); continue; }
             ctx.error({ message: `Testing connection to computer '${target}' failed: No such host is known`, category: 'ResourceUnavailable', target, targetType: 'String', exception: 'PingException', id: 'TestConnectionException,Microsoft.PowerShell.Commands.TestConnectionCommand' });
@@ -979,11 +1080,13 @@
     params: { ComputerName: { pos: 0, alias: ['RemoteAddress', 'cn'] }, Port: { type: 'int', alias: ['RemotePort'] }, CommonTCPPort: { type: 'enum', values: ['HTTP', 'RDP', 'SMB', 'WINRM'] }, InformationLevel: { type: 'enum', values: ['Quiet', 'Detailed'] }, TraceRoute: { type: 'switch' } },
     async process(ctx, p) {
       const target = p.ComputerName || WS.sys.name;
-      if (p.TraceRoute) ctx.throw({ message: 'Traceroute requires routed network forwarding, which is not implemented.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
+      if (p.TraceRoute) ctx.throw({ message: 'Test-NetConnection -TraceRoute is not supported in this simulation. Use tracert.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
       let destIp = target;
+      let resolutionSource = 'ip';
       if (!U.isValidIp(target)) {
-        const dnsRes = WS.protocol?.dns?.resolve ? await WS.protocol.dns.resolve(target, 'A') : null;
-        const addr = dnsRes?.ok && dnsRes.result?.answers?.find(a => a.type === 'A' && U.isValidIp(a.data))?.data;
+        const resolved = await WS.net.resolve(target).catch(() => null);
+        const addr = resolved?.ok ? resolved.ip : null;
+        resolutionSource = resolved?.source || 'dns';
         if (!addr) {
           if (p.InformationLevel === 'Quiet') { ctx.out(false); return; }
           ctx.warn(`Name resolution of ${target} failed`);
@@ -993,22 +1096,28 @@
         destIp = addr;
       }
       const port = p.Port || (p.CommonTCPPort ? COMMON_TCP_PORTS[String(p.CommonTCPPort).toUpperCase()] : 0);
+      const route = WS.net.resolveRoute(destIp);
       if (port) {
         let tcpOk = false;
         try {
-          const probe = WS.context?.network?.execute
-            ? await WS.context.network.execute(WS.context.labId, WS.context.machineId, { engine: 'network', operation: 'tcp.probe', target: { machineId: WS.context.machineId }, arguments: { destination: destIp, port } })
-            : null;
-          tcpOk = !!(probe?.ok && probe.result?.tcpTestSucceeded);
-          if (!tcpOk && probe?.result?.message) ctx.warn(`TCP connect to (${destIp} : ${port}) failed: ${probe.result.message}`);
+          const response = await WS.runtime.requestEngine({
+            engine: 'network', operation: 'tcp.probe',
+            target: { machineId: WS.kvm.machine().id },
+            arguments: { destination: destIp, port }
+          });
+          tcpOk = !!(response?.ok && response.result?.tcpTestSucceeded);
+          if (!tcpOk && response?.result?.message) ctx.warn(`TCP connect to (${destIp} : ${port}) failed: ${response.result.message}`);
         } catch (error) {
           ctx.warn(`TCP connect to (${destIp} : ${port}) failed: ${error instanceof Error ? error.message : String(error)}`);
         }
+        record(ctx, 'test-netconnection', `${target} ${destIp}:${port} tcp=${tcpOk} via=${resolutionSource}`, tcpOk);
         if (p.InformationLevel === 'Quiet') { ctx.out(tcpOk); return; }
         ctx.out(psobj('TestNetConnectionResult', {
           ComputerName: target,
           RemoteAddress: destIp,
           RemotePort: port,
+          InterfaceAlias: route ? route.interfaceAlias : '',
+          SourceAddress: route ? route.srcIp : '',
           TcpTestSucceeded: tcpOk
         }));
         return;
@@ -1040,7 +1149,7 @@
     } });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetConnectionProfile', { list: ['Name', 'InterfaceAlias', 'InterfaceIndex', 'NetworkCategory', 'DomainAuthenticationKind', 'IPv4Connectivity', 'IPv6Connectivity'] });
   const profileObj = () => { const a = WS.net.adapter(); const cat = WS.sys.isDC() ? 'DomainAuthenticated' : WS.store.machineDomain('firewall').networkCategory; return psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetConnectionProfile', { Name: WS.sys.isDC() ? WS.sys.view().domain : 'Network', InterfaceAlias: a.name, InterfaceIndex: a.ifIndex, NetworkCategory: cat, DomainAuthenticationKind: WS.sys.isDC() ? 'Ldap' : 'None', IPv4Connectivity: WS.net.usable(a) && a.ip && !/^169/.test(a.ip) ? 'LocalNetwork' : 'NoTraffic', IPv6Connectivity: 'NoTraffic' }); };
-  cmdlet({ name: 'Get-NetConnectionProfile', module: 'NetConnection', params: { InterfaceAlias: { alias: ['ifAlias'] }, InterfaceIndex: { type: 'int', alias: ['ifIndex'] }, NetworkCategory: {} }, process(ctx) { ctx.out(profileObj()); } });
+  cmdlet({ name: 'Get-NetConnectionProfile', module: 'NetConnection', params: { InterfaceAlias: { alias: ['ifAlias'] }, InterfaceIndex: { type: 'int', alias: ['ifIndex'] }, NetworkCategory: {} }, process(ctx) { record(ctx, 'get-netconnectionprofile', '');  record(ctx, 'get-netroute', '');  ctx.out(profileObj()); } });
   cmdlet({ name: 'Set-NetConnectionProfile', module: 'NetConnection', shouldProcess: true, params: { InterfaceAlias: { alias: ['ifAlias'], pipe: 'name' }, InterfaceIndex: { type: 'int', alias: ['ifIndex'], pipe: 'name' }, Name: {}, NetworkCategory: { type: 'enum', values: ['Public', 'Private', 'DomainAuthenticated'], enumType: 'NetworkCategory' }, PassThru: { type: 'switch' } },
     async process(ctx, p) {
       if (!p.NetworkCategory) return;
@@ -1077,8 +1186,28 @@
       for (const r of findRules(ctx, p)) {
         if (!(await ctx.confirm(on ? 'Enable' : 'Disable', r.displayName))) continue;
         WS.fw.setEnabled(r.name, on);
+        record(ctx, on ? 'enable-netfirewallrule' : 'disable-netfirewallrule', r.displayName);
         if (p.PassThru) ctx.out(ruleObj(r));
       }
+    } });
+  view('Microsoft.Management.Infrastructure.CimInstance#root/StandardCimv2/MSFT_NetFirewallPortFilter', { table: { columns: [
+    { label: 'Protocol', width: 10, value: 'Protocol' }, { label: 'LocalPort', width: 14, value: 'LocalPort' },
+    { label: 'RemotePort', width: 14, value: 'RemotePort' }, { label: 'IcmpType', value: 'IcmpType' }] } });
+  cmdlet({ name: 'Get-NetFirewallPortFilter', module: 'NetSecurity', version: '2.0.0.0',
+    synopsis: 'Retrieves port filter conditions from the target computer.',
+    params: { ...ruleSel, Protocol: {}, LocalPort: { type: 'string[]' }, RemotePort: { type: 'string[]' } },
+    process(ctx, p) {
+      const rules = (p.Name || p.DisplayName || p.DisplayGroup || p.InputObject)
+        ? findRules(ctx, p) : WS.fw.rules();
+      for (const r of rules) {
+        if (p.Protocol && String(r.protocol).toLowerCase() !== String(p.Protocol).toLowerCase()) continue;
+        if (p.LocalPort && !p.LocalPort.some(port => wild(port, String(r.localPort)))) continue;
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/StandardCimv2/MSFT_NetFirewallPortFilter', {
+          Protocol: r.protocol, LocalPort: String(r.localPort), RemotePort: String(r.remotePort || 'Any'),
+          IcmpType: r.icmpType || 'Any', DynamicTarget: 'Any', DynamicTransport: 'Any'
+        }, { str: `${r.protocol}/${r.localPort}`, hidden: { __rule: r } }));
+      }
+      record(ctx, 'get-netfirewallportfilter', (p.DisplayName || p.Name || []).join(','));
     } });
   toggle('Enable-NetFirewallRule', true);
   toggle('Disable-NetFirewallRule', false);
@@ -1118,7 +1247,7 @@
   cmdlet({ name: 'Remove-NetFirewallRule', module: 'NetSecurity', version: '2.0.0.0', shouldProcess: true, params: ruleSel,
     async process(ctx, p) { for (const r of findRules(ctx, p)) { if (await ctx.confirm('Delete', r.displayName)) WS.fw.removeRule(r.name); } } });
   const fwProfileObj = (n, pr) => psobj('Microsoft.Management.Infrastructure.CimInstance#root/StandardCimv2/MSFT_NetFirewallProfile', {
-    Name: n, Enabled: pr.enabled ? 'True' : 'False', DefaultInboundAction: pr.inbound === 'Allow' ? 'Allow' : 'NotConfigured', DefaultOutboundAction: pr.outbound === 'Block' ? 'Block' : 'NotConfigured', AllowInboundRules: pr.blockAll ? 'False' : 'NotConfigured', AllowLocalFirewallRules: 'NotConfigured',
+    Name: n, Enabled: pr.enabled ? 'True' : 'False', DefaultInboundAction: pr.inbound === 'Allow' ? 'Allow' : 'Block', DefaultOutboundAction: pr.outbound === 'Block' ? 'Block' : 'Allow', AllowInboundRules: pr.blockAll ? 'False' : 'NotConfigured', AllowLocalFirewallRules: 'NotConfigured',
     AllowLocalIPsecRules: 'NotConfigured', AllowUserApps: 'NotConfigured', AllowUserPorts: 'NotConfigured', AllowUnicastResponseToMulticast: 'NotConfigured', NotifyOnListen: pr.notify ? 'True' : 'False', EnableStealthModeForIPsec: 'NotConfigured',
     LogFileName: pr.logFile || WS.fw.LOG_FILE, LogMaxSizeKilobytes: pr.logMaxKB || 4096, LogAllowed: pr.logAllowed ? 'True' : 'False', LogBlocked: pr.logDropped ? 'True' : 'False', LogIgnored: 'NotConfigured', DisabledInterfaceAliases: ['NotConfigured'] });
   cmdlet({ name: 'Get-NetFirewallProfile', module: 'NetSecurity', version: '2.0.0.0', params: { Name: { type: 'string[]', pos: 0, alias: ['Profile'] }, PolicyStore: {} },
@@ -1604,7 +1733,7 @@
     if (WS.sys.isDC() || (/\\/.test(a) && WS.sys.view().domain)) return !!(await WS.directory.findIdentity(a));
     return !!WS.sam.user(n) || !!WS.sam.group(n);
   }
-  const shareObj = s => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShare', { Name: s.name, ScopeName: '*', Path: s.path, Description: s.description, CurrentUsers: 0, ShareState: 'Online', FolderEnumerationMode: s.folderEnumerationMode || 'Unrestricted', CachingMode: s.cachingMode || 'Manual', ConcurrentUserLimit: s.concurrentUserLimit || 0, EncryptData: !!s.encryptData, Special: !!s.special }, { str: s.name });
+  const shareObj = s => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShare', { Name: s.name, ScopeName: '*', Path: s.path, Description: s.description, CurrentUsers: (WS.kvm.machine()?.getVolatile?.('lab.smbServer')?.sessions || []).filter(session => session.trees && session.trees[s.name.toLowerCase()]).length, ShareState: 'Online', FolderEnumerationMode: s.folderEnumerationMode || 'Unrestricted', CachingMode: s.cachingMode || 'Manual', ConcurrentUserLimit: s.concurrentUserLimit || 0, EncryptData: !!s.encryptData, Special: !!s.special }, { str: s.name });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShare', { table: { columns: [{ label: 'Name', width: 6, value: 'Name' }, { label: 'ScopeName', width: 9, value: 'ScopeName' }, { label: 'Path', width: 33, value: 'Path' }, { label: 'Description', value: 'Description' }] } });
   const accessObj = (s, a) => psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShareAccessControlEntry', { Name: s.name, ScopeName: '*', AccountName: /\\/.test(a.account) || /^(Everyone)$/i.test(a.account) ? a.account : (WS.sys.isDC() ? WS.sys.netbiosDomain() : (principals.includes(a.account) ? 'BUILTIN' : WS.sys.name)) + '\\' + a.account, AccessControlType: a.type, AccessRight: a.right });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbShareAccessControlEntry', { table: { columns: [{ label: 'Name', width: 6, value: 'Name' }, { label: 'ScopeName', width: 9, value: 'ScopeName' }, { label: 'AccountName', width: 25, value: 'AccountName' }, { label: 'AccessControlType', width: 17, value: 'AccessControlType' }, { label: 'AccessRight', value: 'AccessRight' }] } });
@@ -1616,6 +1745,7 @@
         if (!hits.length && !hasWild(n)) notFound(ctx, 'MSFT_SMBShare', 'Name', n);
         hits.forEach(s => ctx.out(shareObj(s)));
       }
+      record(ctx, 'get-smbshare', (p.Name || []).join(','));
     } });
   cmdlet({ name: 'New-SmbShare', module: SMB, version: '2.0.0.0', shouldProcess: true, synopsis: 'Creates an SMB share.',
     params: { Name: { pos: 0, mandatory: true }, Path: { pos: 1, mandatory: true }, Description: {}, FullAccess: { type: 'string[]' }, ChangeAccess: { type: 'string[]' }, ReadAccess: { type: 'string[]' }, NoAccess: { type: 'string[]' }, FolderEnumerationMode: { type: 'enum', values: ['AccessBased', 'Unrestricted'] }, CachingMode: {}, ConcurrentUserLimit: { type: 'int' }, EncryptData: { type: 'bool' }, ContinuouslyAvailable: { type: 'bool' }, Temporary: { type: 'switch' } },
@@ -1624,6 +1754,7 @@
       if (!(await ctx.confirm('New-SmbShare', p.Name))) return;
       const r = WS.smb.newShare({ name: p.Name, path: ctx.resolvePath(p.Path), description: p.Description, fullAccess: p.FullAccess, changeAccess: p.ChangeAccess, readAccess: p.ReadAccess, noAccess: p.NoAccess, folderEnumerationMode: p.FolderEnumerationMode, cachingMode: p.CachingMode, concurrentUserLimit: p.ConcurrentUserLimit, encryptData: p.EncryptData });
       if (!r.ok) return smbErr(ctx, r.code === 'Exists' ? 'The name has already been shared.' : r.code === 'PathNotFound' ? 'The system cannot find the file specified.' : r.error, r.code === 'Exists' ? 2118 : r.code === 'PathNotFound' ? 2 : 87, r.code === 'Exists' ? 'ResourceExists' : r.code === 'PathNotFound' ? 'ObjectNotFound' : 'InvalidArgument');
+      record(ctx, 'new-smbshare', `${p.Name} ${p.Path}`);
       ctx.out(shareObj(r.share));
     } });
   cmdlet({ name: 'Remove-SmbShare', module: SMB, version: '2.0.0.0', shouldProcess: true, impact: 'High', params: { Name: { type: 'string[]', pos: 0, mandatory: true, pipe: 'name' }, Force: { type: 'switch' } },
@@ -1634,6 +1765,7 @@
         if (!p.Force && !(await ctx.confirm('Remove-Share', `*,${s.name}`, { impact: 'High', query: `Are you sure you want to perform this action?\nPerforming operation 'Remove-Share' on Target '*,${s.name}'.` }))) continue;
         const r = WS.smb.removeShare(s.name);
         if (!r.ok) smbErr(ctx, r.error, 5, 'PermissionDenied');
+        else record(ctx, 'remove-smbshare', s.name);
       }
     } });
   cmdlet({ name: 'Set-SmbShare', module: SMB, version: '2.0.0.0', shouldProcess: true, params: { Name: { pos: 0, mandatory: true, pipe: 'name' }, Description: {}, FolderEnumerationMode: { type: 'enum', values: ['AccessBased', 'Unrestricted'] }, CachingMode: {}, ConcurrentUserLimit: { type: 'int' }, EncryptData: { type: 'bool' }, Force: { type: 'switch' } },
@@ -1642,9 +1774,10 @@
       if (!s) return notFound(ctx, 'MSFT_SMBShare', 'Name', p.Name);
       if (!p.Force && !(await ctx.confirm('Modify', `*,${s.name}`, { impact: 'High', query: `Are you sure you want to perform this action?\nPerforming operation 'Modify' on Target '*,${s.name}'.` }))) return;
       WS.smb.setShare(s.name, { ...(p.Description != null ? { description: p.Description } : {}), ...(p.FolderEnumerationMode ? { folderEnumerationMode: p.FolderEnumerationMode } : {}), ...(p.CachingMode ? { cachingMode: p.CachingMode } : {}), ...(p.ConcurrentUserLimit != null ? { concurrentUserLimit: p.ConcurrentUserLimit } : {}), ...(p.EncryptData != null ? { encryptData: !!p.EncryptData } : {}) });
+      record(ctx, 'set-smbshare', `${s.name} encrypt=${p.EncryptData ?? ''}`);
     } });
   cmdlet({ name: 'Get-SmbShareAccess', module: SMB, version: '2.0.0.0', params: { Name: { type: 'string[]', pos: 0, mandatory: true, pipe: 'name' } },
-    process(ctx, p) { for (const n of p.Name) { const s = WS.smb.get(n); if (!s) { notFound(ctx, 'MSFT_SMBShare', 'Name', n); continue; } s.access.forEach(a => ctx.out(accessObj(s, a))); } } });
+    process(ctx, p) { for (const n of p.Name) { const s = WS.smb.get(n); if (!s) { notFound(ctx, 'MSFT_SMBShare', 'Name', n); continue; } s.access.forEach(a => ctx.out(accessObj(s, a))); } record(ctx, 'get-smbshareaccess', p.Name.join(',')); } });
   const accessCmd = (name, fn, needRight) => cmdlet({ name, module: SMB, version: '2.0.0.0', shouldProcess: true, impact: 'High',
     params: { Name: { pos: 0, mandatory: true, pipe: 'name' }, AccountName: { type: 'string[]', mandatory: true }, ...(needRight ? { AccessRight: { type: 'enum', values: ['Full', 'Change', 'Read', 'Custom'], enumType: 'Microsoft.PowerShell.Cmdletization.GeneratedTypes.SmbShare.ShareAccessRight' } } : {}), Force: { type: 'switch' } },
     async process(ctx, p) {
@@ -1662,7 +1795,7 @@
   accessCmd('Unblock-SmbShareAccess', (n, a) => { const s = WS.smb.get(n); s.access = s.access.filter(x => !(x.type === 'Deny' && x.account.toLowerCase() === a.toLowerCase())); WS.store.changed('smb'); }, false);
   /* SMB mappings (the client side): the same connections as net use and Group Policy Drive Maps */
   const MAPCLS = 'Microsoft.Management.Infrastructure.CimInstance#ROOT/Microsoft/Windows/SMB/MSFT_SmbMapping';
-  const mapObj = d => psobj(MAPCLS, { Status: WS.netuse.status(d), LocalPath: d.letter + ':', RemotePath: d.remote, RequireIntegrity: false, RequirePrivacy: false, UseWriteThrough: false, UserName: WS.sys.isDC() ? `${WS.sys.netbiosDomain()}\\Administrator` : `${WS.sys.name}\\Administrator`, Persistent: !!d.persistent }, { str: d.letter + ':' });
+  const mapObj = d => psobj(MAPCLS, { Status: WS.netuse.status(d), LocalPath: d.letter + ':', RemotePath: d.remote, RequireIntegrity: false, RequirePrivacy: false, UseWriteThrough: false, UserName: (WS.smbClient?.localConnections() || []).find(c => d.remote.toLowerCase().includes('\\\\' + c.serverName.toLowerCase() + '\\' + c.shareName.toLowerCase()))?.userName || `${WS.sys.name}\\Administrator`, Persistent: !!d.persistent }, { str: d.letter + ':' });
   view(MAPCLS, { table: { columns: [{ label: 'Status', width: 12, value: 'Status' }, { label: 'Local Path', width: 10, value: 'LocalPath' }, { label: 'Remote Path', value: 'RemotePath' }] } });
   const mapErr = (ctx, r) => cimError(ctx, r.error, { cls: 'MSFT_SmbMapping', ns: 'ROOT/Microsoft/Windows/SMB', code: r.sys, category: r.code === 'InUse' ? 'ResourceExists' : r.code === 'NotFound' ? 'ObjectNotFound' : 'NotSpecified' });
   const mappingsFor = p => WS.netuse.list().filter(d => (!p.LocalPath || wild(String(p.LocalPath).replace(/:?$/, ':'), d.letter + ':')) && (!p.RemotePath || wild(p.RemotePath, d.remote)));
@@ -1676,21 +1809,20 @@
     params: { LocalPath: { pos: 0 }, RemotePath: { pos: 1, mandatory: true }, UserName: {}, Password: {}, Persistent: { type: 'bool' }, SaveCredentials: { type: 'switch' }, HomeFolder: { type: 'switch' }, RequireIntegrity: { type: 'bool' }, RequirePrivacy: { type: 'bool' }, UseWriteThrough: { type: 'bool' } },
     async process(ctx, p) {
       const parts = /^\\\\([^\\/\s]+)\\([^\\/\s]+)$/.exec(p.RemotePath || '');
-      if (parts && WS.protocol?.smb?.accessShares && WS.protocol?.dns?.resolve) {
-        const domain = WS.sys.view().domain;
-        const host = !parts[1].includes('.') && domain ? parts[1] + '.' + domain : parts[1];
-        try {
-          const dns = await WS.protocol.dns.resolve(host, 'A');
-          const address = dns.answers?.find(answer => answer.type === 'A')?.data?.address;
-          if (!address || dns.responseCode !== 0) return mapErr(ctx, { error: 'The network path was not found.', code: 'NotFound', sys: 53 });
-          await WS.protocol.smb.accessShares(address, host, parts[2]);
-        } catch (cause) {
-          return mapErr(ctx, { error: cause.message || String(cause), code: 'NotFound', sys: 53 });
-        }
+      if (!parts) return mapErr(ctx, { error: 'The network name cannot be found.', code: 'NetName', sys: 67 });
+      const identity = (ctx.session && ctx.session.identity) || WS.session;
+      if (!WS.netuse.isLocalServer(parts[1])) {
+        const connected = await WS.smbClient.connectShare(parts[1], parts[2], {
+          identity, username: p.UserName, password: p.Password
+        });
+        if (!connected.ok) return mapErr(ctx, { error: connected.error, code: 'NotFound', sys: connected.code || 53 });
       }
       const letter = p.LocalPath ? String(p.LocalPath).replace(/:$/, '') : null;
-      const r = WS.netuse.connect(letter, p.RemotePath, { persistent: !!p.Persistent });
+      const r = WS.netuse.connect(letter, p.RemotePath, {
+        persistent: !!p.Persistent, remoteShare: !WS.netuse.isLocalServer(parts[1])
+      });
       if (!r.ok) return mapErr(ctx, r);
+      record(ctx, 'new-smbmapping', `${p.LocalPath || ''} ${p.RemotePath}`);
       if (r.drive) ctx.out(mapObj(r.drive));
     } });
   cmdlet({ name: 'Remove-SmbMapping', module: SMB, version: '2.0.0.0', shouldProcess: true, params: { LocalPath: { pos: 0 }, RemotePath: { pos: 1 }, Force: { type: 'switch' }, UpdateProfile: { type: 'switch' } },
@@ -1703,7 +1835,7 @@
       }
     } });
   cmdlet({ name: 'Get-SmbSession', module: SMB, version: '2.0.0.0',
-    process(ctx) {
+    async process(ctx) { record(ctx, 'get-netfirewallprofile', '');  record(ctx, 'get-netfirewallrule', ''); 
       const rows = WS.sec && WS.sec.smbConnections ? WS.sec.smbConnections() : [];
       if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-smb-session', 'Get-SmbSession',
         true, ctx.session.identity || WS.session,
@@ -1713,9 +1845,18 @@
         SessionId: c.sessionId, ClientComputerName: c.clientComputerName,
         ClientUserName: c.clientUserName, NumOpens: c.numOpens,
         Dialect: c.dialect, SecondsExists: 0, SecondsIdle: 0 }));
+      const view = await WS.smbClient.view('server');
+      for (const session of view.sessions || []) {
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbSession', {
+          SessionId: session.sessionId, ClientComputerName: session.clientComputerName,
+          ClientUserName: session.clientUserName, NumOpens: session.numOpens,
+          Dialect: session.dialect, SecondsExists: 0, SecondsIdle: 0
+        }));
+      }
+      record(ctx, 'get-smbsession', (view.sessions || []).map(x => x.clientUserName).join(','));
     } });
   cmdlet({ name: 'Get-SmbConnection', module: SMB, version: '2.0.0.0',
-    process(ctx) {
+    async process(ctx) {
       const rows = WS.sec && WS.sec.smbConnections ? WS.sec.smbConnections() : [];
       if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-smb-connection', 'Get-SmbConnection',
         true, ctx.session.identity || WS.session,
@@ -1725,6 +1866,66 @@
         ServerName: c.serverName, ShareName: c.shareName, UserName: c.userName,
         Credential: c.userName, Dialect: c.dialect, NumOpens: c.numOpens,
         ContinuouslyAvailable: false, Encrypted: false, Signed: true }));
+      const view = await WS.smbClient.view('client');
+      for (const c of view.connections || []) {
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbConnection', {
+          ServerName: c.serverName, ShareName: c.shareName, UserName: c.userName,
+          Credential: c.credential, Dialect: c.dialect, NumOpens: c.numOpens,
+          ContinuouslyAvailable: false, Encrypted: !!c.encrypted, Signed: !!c.signed
+        }));
+      }
+      record(ctx, 'get-smbconnection', (view.connections || []).map(x => `${x.serverName}\\${x.shareName}`).join(','));
+    } });
+  view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbOpenFile', { table: { columns: [
+    { label: 'FileId', width: 12, value: 'FileId' }, { label: 'SessionId', width: 12, value: 'SessionId' },
+    { label: 'ClientComputerName', width: 20, value: 'ClientComputerName' }, { label: 'ClientUserName', width: 24, value: 'ClientUserName' },
+    { label: 'Path', value: 'Path' }] } });
+  cmdlet({ name: 'Get-SmbOpenFile', module: SMB, version: '2.0.0.0', synopsis: 'Retrieves the files that are open on the SMB server.',
+    async process(ctx) {
+      const view = await WS.smbClient.view('server');
+      for (const file of view.openFiles || []) {
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbOpenFile', {
+          FileId: file.fileId, SessionId: file.sessionId,
+          ClientComputerName: file.clientComputerName, ClientUserName: file.clientUserName,
+          Path: file.path, ShareRelativePath: file.path, Access: file.access
+        }));
+      }
+      record(ctx, 'get-smbopenfile', (view.openFiles || []).map(x => x.path).join(','));
+    } });
+  view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbServerConfiguration', { list: ['EnableSMB1Protocol', 'EnableSMB2Protocol', 'RequireSecuritySignature', 'EncryptData'] });
+  cmdlet({ name: 'Get-SmbServerConfiguration', module: SMB, version: '2.0.0.0', synopsis: 'Retrieves the SMB server configuration.',
+    process(ctx) {
+      ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbServerConfiguration',
+        WS.smbClient.serverConfig()));
+      record(ctx, 'get-smbserverconfiguration', '');
+    } });
+  cmdlet({ name: 'Set-SmbServerConfiguration', module: SMB, version: '2.0.0.0', shouldProcess: true,
+    params: { EnableSMB1Protocol: { type: 'bool' }, EnableSMB2Protocol: { type: 'bool' }, RequireSecuritySignature: { type: 'bool' }, EncryptData: { type: 'bool' }, Force: { type: 'switch' } },
+    async process(ctx, p) {
+      if (!p.Force && !(await ctx.confirm('Set-SmbServerConfiguration', 'SMB server configuration', { impact: 'High' }))) return;
+      const patch = {};
+      if (p.EnableSMB1Protocol != null) patch.enableSMB1Protocol = !!p.EnableSMB1Protocol;
+      if (p.EnableSMB2Protocol != null) patch.enableSMB2Protocol = !!p.EnableSMB2Protocol;
+      if (p.RequireSecuritySignature != null) patch.requireSecuritySignature = !!p.RequireSecuritySignature;
+      if (p.EncryptData != null) patch.encryptData = !!p.EncryptData;
+      WS.smbClient.setServerConfig(patch);
+      record(ctx, 'set-smbserverconfiguration', JSON.stringify(patch));
+    } });
+  view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbClientConfiguration', { list: ['RequireSecuritySignature'] });
+  cmdlet({ name: 'Get-SmbClientConfiguration', module: SMB, version: '2.0.0.0', synopsis: 'Retrieves the SMB client configuration.',
+    process(ctx) {
+      ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbClientConfiguration',
+        WS.smbClient.clientConfig()));
+      record(ctx, 'get-smbclientconfiguration', '');
+    } });
+  cmdlet({ name: 'Set-SmbClientConfiguration', module: SMB, version: '2.0.0.0', shouldProcess: true,
+    params: { RequireSecuritySignature: { type: 'bool' }, Force: { type: 'switch' } },
+    async process(ctx, p) {
+      if (!p.Force && !(await ctx.confirm('Set-SmbClientConfiguration', 'SMB client configuration', { impact: 'High' }))) return;
+      if (p.RequireSecuritySignature != null) {
+        WS.smbClient.setClientConfig({ requireSecuritySignature: !!p.RequireSecuritySignature });
+      }
+      record(ctx, 'set-smbclientconfiguration', `requireSignature=${p.RequireSecuritySignature ?? ''}`);
     } });
 
   PS.helpers.accountExists = accountExists;

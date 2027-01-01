@@ -6,7 +6,8 @@
 
   let persistenceOk = true;
   const pluginDomains = new Set(['fs', 'registry', 'events', 'dhcp', 'security', 'firewall', 'smb', 'netuse',
-    'certs', 'gp', 'iis', 'personal', 'processes', 'programs', 'storage', 'updates', 'scheduledTasks']);
+    'certs', 'gp', 'iis', 'personal', 'processes', 'programs', 'storage', 'updates', 'scheduledTasks',
+    'smbConfig', 'smbClientConfig', 'winlabHttp']);
   const machineDomains = new Set(['system', 'features', 'services', 'network', 'ad', 'dns', 'hyperv', 'hvInstall', 'local', ...pluginDomains]);
 
   const desktopKeys = new Set(['eventvwr', 'servermanager', 'taskmgr']);

@@ -2413,7 +2413,9 @@ loopback                 127
     if (!w.node || w.node.type !== 'dir') throw new FsError('NetName', NETERR.NetName.error, remote);
     return w.node;
   }
-  function mappedDrive(letter) { const st = WS.store.machineDomain('netuse'); return st ? st.drives.find(d => d.letter === letter) || null : null; }
+  const driveContext = () => (WS.smbClient ? WS.smbClient.clientContext() : null);
+  const driveVisible = d => !d.owner || !driveContext() || d.owner === driveContext();
+  function mappedDrive(letter) { const st = WS.store.machineDomain('netuse'); return st ? st.drives.find(d => d.letter === letter && driveVisible(d)) || null : null; }
   const letterTaken = l => !!WS.store.machineDomain('fs').drives[l] || (WS.storage && WS.storage.isCdrom(l)) || !!mappedDrive(l);
   /** connect(letter | '*' | null, remote, { persistent, label, hidden, source: 'user' | 'gpp', gpo, uid, from: first letter for '*' going up })
    *  '*' picks the highest free letter (net use *), or with o.from the first free one from that letter up (Drive Maps). */
@@ -2428,12 +2430,13 @@ loopback                 127
     }
     if (l != null && !/^[A-Z]$/.test(l)) return netFail('BadDevice');
     if (l && letterTaken(l)) return netFail('InUse');
-    const r = resolveUnc(remote);
+    const r = o.remoteShare ? { ok: true, share: { name: u.share } } : resolveUnc(remote);
     if (!r.ok) return r;
     const remoteText = `\\\\${u.server}\\${r.share.name}${u.rest.length ? '\\' + u.rest.join('\\') : ''}`;
     if (!l) return { ok: true, letter: null, remote: remoteText };   // a deviceless connection (net use \\server\share) checks the path only
     const d = { letter: l, remote: remoteText, label: o.label || '', persistent: o.persistent != null ? !!o.persistent : NU().remember, hidden: !!o.hidden,
-      source: o.source || 'user', gpo: o.gpo || null, uid: o.uid || null, psOnly: !!o.psOnly, created: WS.sys.instant().toISOString() };
+      source: o.source || 'user', gpo: o.gpo || null, uid: o.uid || null, psOnly: !!o.psOnly,
+      owner: o.owner || driveContext(), created: WS.sys.instant().toISOString() };
     NU().drives.push(d);
     NU().drives.sort((a, b) => a.letter.localeCompare(b.letter));
     WS.store.changed('netuse');
@@ -2455,7 +2458,14 @@ loopback                 127
     return { ok: true, drive: d };
   }
   /** 'OK' while the share answers, 'Unavailable' once it is gone (net use's Status column). */
-  const driveStatus = d => (resolveUnc(d.remote).ok ? 'OK' : 'Unavailable');
+  const driveStatus = d => {
+    const u = uncParts(d.remote);
+    if (u && !isLocalServer(u.server)) {
+      return (WS.smbClient?.localConnections() || []).some(c =>
+        c.shareName.toLowerCase() === u.share.toLowerCase()) ? 'OK' : 'Unavailable';
+    }
+    return resolveUnc(d.remote).ok ? 'OK' : 'Unavailable';
+  };
   /** Explorer's name for a mapped drive: "Sales (\\\\DC01) (S:)", or "<label> (S:)" when one was given. */
   function driveName(d) {
     const u = uncParts(d.remote);
@@ -2469,7 +2479,7 @@ loopback                 127
 
   WS.netuse = {
     /** Mapped drives; o.all includes New-PSDrive drives without -Persist (PowerShell sees them, net use and Explorer do not). */
-    list: (o = {}) => NU().drives.filter(d => o.all || !d.psOnly), get: l => mappedDrive(String(l || '').replace(/:$/, '').toUpperCase()), connect, disconnect, update: updateDrive,
+    list: (o = {}) => NU().drives.filter(d => (o.all || !d.psOnly) && (o.allContexts || driveVisible(d))), get: l => mappedDrive(String(l || '').replace(/:$/, '').toUpperCase()), connect, disconnect, update: updateDrive,
     status: driveStatus, displayName: driveName, onLogoff: dropSession, resolveUnc, uncParts, isLocalServer, errors: NETERR,
     get remember() { return NU().remember; }, setRemember(on) { NU().remember = !!on; WS.store.changed('netuse'); }
   };

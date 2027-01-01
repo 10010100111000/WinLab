@@ -17,6 +17,9 @@ export interface ServiceLifecycleContext {
   readonly machineId: string;
   readonly serviceName: string;
   readonly ports: PortBindingTable;
+  /** Read a machine extension domain (e.g. a teaching service's
+   *  configured bind address) without coupling plugins to the kernel. */
+  readonly extensionState?: <T>(key: string) => T | undefined;
 }
 
 export type ServiceRight = 'queryStatus' | 'queryConfig' | 'start' | 'stop' | 'changeConfig' | 'readSecurity';
@@ -117,9 +120,13 @@ export class ServiceManager {
   private readonly ports: PortBindingTable;
   private readonly events: MachineEventBus;
 
-  constructor(machineId: string, ports: PortBindingTable, events: MachineEventBus) {
+  private readonly extensionStateReader?: <T>(key: string) => T | undefined;
+
+  constructor(machineId: string, ports: PortBindingTable, events: MachineEventBus,
+    extensionStateReader?: <T>(key: string) => T | undefined) {
     this.machineId = machineId;
     this.ports = ports;
+    this.extensionStateReader = extensionStateReader;
     this.events = events;
   }
 
@@ -349,7 +356,8 @@ export class ServiceManager {
     const ctx: ServiceLifecycleContext = {
       machineId: this.machineId,
       serviceName: record.plugin.name,
-      ports: this.ports
+      ports: this.ports,
+      extensionState: this.extensionStateReader
     };
 
     try {
@@ -431,7 +439,8 @@ export class ServiceManager {
     const ctx: ServiceLifecycleContext = {
       machineId: this.machineId,
       serviceName: record.plugin.name,
-      ports: this.ports
+      ports: this.ports,
+      extensionState: this.extensionStateReader
     };
 
     try {

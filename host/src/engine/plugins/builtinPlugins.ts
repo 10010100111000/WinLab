@@ -23,8 +23,11 @@ import { LSA_LAB_CHECK, checkLsaLab } from '../validation/LsaLabCheck';
 import { LOGON_TYPES_LAB_CHECK, checkLogonTypesLab } from '../validation/LogonTypesLabCheck';
 import { LOGON_SESSION_LAB_CHECK, checkLogonSessionLab } from '../validation/LogonSessionLabCheck';
 import { IMPERSONATION_LAB_CHECK, checkImpersonationLab } from '../validation/ImpersonationLabCheck';
+import { NETWORK_LAB_CHECK, checkNetworkLab } from '../validation/NetworkLabCheck';
+import { SMB_LAB_CHECK, checkSmbLab } from '../validation/SmbLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
+import { ipInCidr, ipv4ToUint32, isValidIpv4 } from '../machine/MachineNetworkStack';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
 import type { ServiceStartupType } from '../machine/ServiceManager';
 import type {
@@ -56,10 +59,16 @@ interface OsFirewallProfile {
 interface OsFirewallRule {
   readonly name?: string;
   readonly display?: string;
+  readonly displayName?: string;
   readonly direction?: string;
   readonly protocol?: string;
   readonly localPort?: string | number;
   readonly remotePort?: string | number;
+  readonly localAddress?: string;
+  readonly remoteAddress?: string;
+  readonly program?: string;
+  readonly service?: string;
+  readonly icmpType?: string;
   readonly profile?: string;
   readonly action?: string;
   readonly enabled?: boolean;
@@ -83,12 +92,58 @@ function osPortMatches(spec: string | number | undefined, port: number): boolean
   });
 }
 
+function osScopeMatches(
+  machine: MachineKernel,
+  scope: string | undefined,
+  ip: string
+): boolean {
+  if (!scope || scope.toLowerCase() === 'any') return true;
+  const nics = machine.net.listNics().filter(n => n.enabled && n.ip);
+  return scope.split(',').some(raw => {
+    const entry = raw.trim();
+    const lower = entry.toLowerCase();
+    if (lower === 'any') return true;
+    if (lower === 'localsubnet') {
+      return nics.some(n => n.ip && ipInCidr(ip, n.ip, n.prefixLength));
+    }
+    if (lower === 'defaultgateway') return nics.some(n => n.gateway === ip);
+    if (lower === 'dns') return nics.some(n => n.dnsServers.includes(ip));
+    if (['intranet', 'dhcp', 'wins'].includes(lower)) {
+      return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
+    }
+    if (lower === 'internet') {
+      return !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(ip);
+    }
+    const subnet = entry.match(/^([\d.]+)\/(\d+)$/);
+    if (subnet && isValidIpv4(subnet[1])) return ipInCidr(ip, subnet[1], Number(subnet[2]));
+    const range = entry.match(/^([\d.]+)-([\d.]+)$/);
+    if (range && isValidIpv4(range[1]) && isValidIpv4(range[2])) {
+      const value = ipv4ToUint32(ip);
+      return value >= ipv4ToUint32(range[1]) && value <= ipv4ToUint32(range[2]);
+    }
+    return entry === ip;
+  });
+}
+
+/**
+ * Windows Defender Firewall decision for one packet, mirroring the
+ * guest model (WS.fw.allows): a matching Block rule wins, then
+ * "block all inbound", then a matching Allow rule, then the active
+ * profile's default action. Direction, profile, protocol, port,
+ * address scope and ICMP type all participate. A program rule with
+ * no port only matches that program's traffic, which the packet
+ * path cannot attribute, so it never opens a port by itself; a
+ * program rule that also names a port matches that port.
+ * Machines whose desktop has not seeded os.firewall yet keep the
+ * pre-desktop behaviour (no policy store, nothing blocked).
+ */
 function evaluateFirewall(
   machine: MachineKernel,
   direction: 'inbound' | 'outbound',
-  protocol: string,
-  port: number
+  packet: { protocol: string; srcIp: string; dstIp: string; srcPort: number; dstPort: number; payload?: unknown }
 ): { allowed: boolean; ruleId?: string; reason?: string } {
+  const { protocol } = packet;
+  const port = direction === 'inbound' ? packet.dstPort : packet.dstPort;
   const rules = machine.getExtensionState<FirewallRule[]>('firewall.rules') ?? [];
   for (const rule of rules) {
     if (!rule.enabled || rule.direction !== direction) continue;
@@ -106,43 +161,62 @@ function evaluateFirewall(
   }
 
   const osFw = machine.getExtensionState<OsFirewallState>('os.firewall');
-  if (osFw?.rules?.length) {
-    const activeCat = (osFw.networkCategory || 'Public').toLowerCase();
-    const activeProfileName = activeCat.startsWith('domain')
-      ? 'Domain'
-      : activeCat.startsWith('private')
-        ? 'Private'
-        : 'Public';
-    const profile = osFw.profiles?.[activeProfileName];
-    if (profile?.enabled !== false) {
-      const targetDir = direction === 'inbound' ? 'inbound' : 'outbound';
-      let matchedAllow: OsFirewallRule | undefined;
-      for (const rule of osFw.rules) {
-        if (!rule.enabled) continue;
-        if ((rule.direction || '').toLowerCase() !== targetDir) continue;
-        const ruleProf = (rule.profile || 'Any').toLowerCase();
-        if (ruleProf !== 'any' && ruleProf !== 'all' && !ruleProf.split(/[,\s]+/).includes(activeProfileName.toLowerCase())) {
-          continue;
-        }
-        const ruleProto = (rule.protocol || 'Any').toLowerCase();
-        if (ruleProto !== 'any' && ruleProto !== protocol.toLowerCase()) continue;
-        const rulePort = direction === 'inbound' ? rule.localPort : rule.remotePort;
-        if (!osPortMatches(rulePort, port)) continue;
-        const action = (rule.action || '').toLowerCase();
-        if (action === 'block') {
-          const ruleId = rule.name || rule.display || 'unnamed-rule';
-          return {
-            allowed: false,
-            ruleId,
-            reason: `Blocked by Windows Firewall ${direction} rule "${rule.display || ruleId}" (${protocol}/${port}).`
-          };
-        }
-        if (action === 'allow' && !matchedAllow) matchedAllow = rule;
-      }
-      if (matchedAllow) return { allowed: true, ruleId: matchedAllow.name || matchedAllow.display };
-    }
-  }
+  if (!osFw?.rules) return { allowed: true };
+  const activeCat = (osFw.networkCategory || 'Public').toLowerCase();
+  const activeProfileName = activeCat.startsWith('domain')
+    ? 'Domain'
+    : activeCat.startsWith('private')
+      ? 'Private'
+      : 'Public';
+  const profile = osFw.profiles?.[activeProfileName];
+  if (profile?.enabled === false) return { allowed: true };
 
+  const icmpType = (packet.payload as { icmpType?: number } | undefined)?.icmpType;
+  let matchedAllow: OsFirewallRule | undefined;
+  for (const rule of osFw.rules) {
+    if (!rule.enabled) continue;
+    if ((rule.direction || '').toLowerCase() !== direction) continue;
+    const ruleProf = (rule.profile || 'Any').toLowerCase();
+    if (ruleProf !== 'any' && ruleProf !== 'all'
+      && !ruleProf.split(/[,\s]+/).includes(activeProfileName.toLowerCase())) continue;
+    const ruleProto = (rule.protocol || 'Any').toLowerCase();
+    const protoOk = ruleProto === 'any'
+      || ruleProto === protocol.toLowerCase()
+      || (protocol === 'icmp' && ruleProto === 'icmpv4');
+    if (!protoOk) continue;
+    if (rule.icmpType != null && icmpType != null
+      && String(rule.icmpType).split(':')[0] !== String(icmpType)) continue;
+    const rulePort = direction === 'inbound' ? rule.localPort : rule.remotePort;
+    if (!osPortMatches(rulePort, port)) continue;
+    const program = (rule.program || 'Any').trim();
+    if (program && program.toLowerCase() !== 'any'
+      && (rulePort === undefined || String(rulePort).toLowerCase() === 'any')) continue;
+    const remoteIp = direction === 'inbound' ? packet.srcIp : packet.dstIp;
+    const localIp = direction === 'inbound' ? packet.dstIp : packet.srcIp;
+    if (!osScopeMatches(machine, rule.remoteAddress, remoteIp)) continue;
+    if (!osScopeMatches(machine, rule.localAddress, localIp)) continue;
+    const action = (rule.action || '').toLowerCase();
+    if (action === 'block') {
+      const ruleId = rule.name || rule.displayName || rule.display || 'unnamed-rule';
+      return {
+        allowed: false,
+        ruleId,
+        reason: `Blocked by Windows Firewall ${direction} rule "${rule.displayName || rule.display || ruleId}" (${protocol}/${port}).`
+      };
+    }
+    if (action === 'allow' && !matchedAllow) matchedAllow = rule;
+  }
+  if (direction === 'inbound' && profile?.blockAll) {
+    return { allowed: false, reason: 'Blocked by Windows Firewall: block all inbound connections.' };
+  }
+  if (matchedAllow) return { allowed: true, ruleId: matchedAllow.name || matchedAllow.displayName };
+  const defaultAction = direction === 'inbound' ? profile?.inbound : profile?.outbound;
+  if ((defaultAction || '').toLowerCase() === 'block') {
+    return {
+      allowed: false,
+      reason: `Blocked by Windows Firewall ${activeProfileName} profile default ${direction} action (${protocol}/${port}).`
+    };
+  }
   return { allowed: true };
 }
 
@@ -151,10 +225,10 @@ function createWindowsFirewallHook(machine: MachineKernel): NetworkHookPlugin {
     id: 'windows-firewall',
     priority: 50,
     onInbound(packet) {
-      return evaluateFirewall(machine, 'inbound', packet.protocol, packet.dstPort);
+      return evaluateFirewall(machine, 'inbound', packet);
     },
     onOutbound(packet) {
-      return evaluateFirewall(machine, 'outbound', packet.protocol, packet.dstPort);
+      return evaluateFirewall(machine, 'outbound', packet);
     }
   };
 }
@@ -395,7 +469,7 @@ function handleConfigureNic(step: UnifiedProvisionStep, ctx: UnifiedProvisionCon
     throw new Error(`No NIC available on machine "${machine.id}" for network.configureNic.`);
   }
   machine.net.configureNic(targetNicId, {
-    ip: typeof params.ip === 'string' ? params.ip : undefined,
+    ip: typeof params.ip === 'string' || params.ip === null ? params.ip : undefined,
     prefixLength: typeof params.prefixLength === 'number' ? params.prefixLength : undefined,
     gateway: typeof params.gateway === 'string' || params.gateway === null ? params.gateway : undefined,
     dhcp: typeof params.dhcp === 'boolean' ? params.dhcp : undefined,
@@ -504,6 +578,8 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(LOGON_TYPES_LAB_CHECK)) registry.registerCheckHandler(LOGON_TYPES_LAB_CHECK, checkLogonTypesLab, 'local-sam');
   if (!registry.getCheckHandler(LOGON_SESSION_LAB_CHECK)) registry.registerCheckHandler(LOGON_SESSION_LAB_CHECK, checkLogonSessionLab, 'local-sam');
   if (!registry.getCheckHandler(IMPERSONATION_LAB_CHECK)) registry.registerCheckHandler(IMPERSONATION_LAB_CHECK, checkImpersonationLab, 'local-sam');
+  if (!registry.getCheckHandler(NETWORK_LAB_CHECK)) registry.registerCheckHandler(NETWORK_LAB_CHECK, checkNetworkLab, 'local-sam');
+  if (!registry.getCheckHandler(SMB_LAB_CHECK)) registry.registerCheckHandler(SMB_LAB_CHECK, checkSmbLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

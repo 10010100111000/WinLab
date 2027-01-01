@@ -162,6 +162,10 @@ export class DhcpServiceEngine {
     if (!server.hasRole('dhcp') && !server.hasRole('DHCP')) {
       return { messageType: 'DHCPNAK', xid: msg.xid, clientMac: msg.clientMac, clientHostname: msg.clientHostname, error: 'DHCP role is not installed.' };
     }
+    const service = server.services.get('DHCPServer');
+    if (service && service.status !== 'running') {
+      return { messageType: 'DHCPNAK', xid: msg.xid, clientMac: msg.clientMac, clientHostname: msg.clientHostname, error: 'DHCP Server service is not running.' };
+    }
     const mac = normalizeMac(msg.clientMac);
 
     if (msg.messageType === 'DHCPRELEASE') {
@@ -283,23 +287,17 @@ export class DhcpServiceEngine {
     client: MachineKernel,
     server: MachineKernel,
     serverIp: string,
-    payload: DhcpPacket
+    payload: DhcpPacket,
+    clientNicIp: string | null
   ) {
-    const clientNic = client.net.listNics().find(n => n.enabled);
-    if (clientNic?.ip) {
-      return this.world.network.send(
-        client.id,
-        serverIp,
-        'udp',
-        DHCP_SERVER_PORT,
-        payload,
-        { srcPort: DHCP_CLIENT_PORT, serviceName: 'DHCPServer' }
-      );
-    }
+    // DISCOVER/REQUEST are broadcast on the client NIC's segment; the
+    // server answers because it has a NIC on that segment, not because
+    // the client routed a unicast packet to it. Firewall hooks on both
+    // ends still apply (UDP 68 -> 67).
     const packet = {
       protocol: 'udp' as const,
       srcMachineId: client.id,
-      srcIp: '0.0.0.0',
+      srcIp: clientNicIp ?? '0.0.0.0',
       srcPort: DHCP_CLIENT_PORT,
       dstMachineId: server.id,
       dstIp: serverIp,
@@ -351,7 +349,7 @@ export class DhcpServiceEngine {
         clientMac: nic.macAddress,
         clientHostname: client.identity.computerName
       };
-      const offerDispatch = await this.sendDhcpPacket(client, server, serverNic.ip, discover);
+      const offerDispatch = await this.sendDhcpPacket(client, server, serverNic.ip, discover, nic.ip);
       if (!offerDispatch.accepted) {
         if (offerDispatch.code === 'FIREWALL_BLOCKED') lastFirewallError = offerDispatch.error ?? 'Blocked by firewall.';
         continue;
@@ -367,7 +365,7 @@ export class DhcpServiceEngine {
         requestedIp: offer.offeredIp,
         serverIp: serverNic.ip
       };
-      const ackDispatch = await this.sendDhcpPacket(client, server, serverNic.ip, request);
+      const ackDispatch = await this.sendDhcpPacket(client, server, serverNic.ip, request, nic.ip);
       if (!ackDispatch.accepted) continue;
       const ack = ackDispatch.response as DhcpPacket | undefined;
       if (!ack || ack.messageType !== 'DHCPACK' || !ack.offeredIp) continue;
@@ -378,13 +376,17 @@ export class DhcpServiceEngine {
       const domainName = ack.domainName ?? null;
       const leaseSeconds = ack.leaseSeconds ?? 8 * 86400;
 
+      const obtainedAt = new Date();
       client.net.configureNic(nic.id, {
         dhcp: true,
         ip: ack.offeredIp,
         prefixLength,
         gateway,
         dnsServers,
-        searchSuffixes: domainName ? [domainName] : []
+        searchSuffixes: domainName ? [domainName] : [],
+        dhcpServer: serverNic.ip,
+        leaseObtained: obtainedAt.toISOString(),
+        leaseExpires: new Date(obtainedAt.getTime() + leaseSeconds * 1000).toISOString()
       });
 
       const serverState = this.getServerState(server);
@@ -405,6 +407,24 @@ export class DhcpServiceEngine {
       };
     }
 
+    // No lease: Windows falls back to Automatic Private IP Addressing
+    // (169.254.0.0/16) on a DHCP interface instead of keeping a stale
+    // lease. The address is derived from the MAC so it is stable.
+    if (nic.dhcp) {
+      const hex = nic.macAddress.replace(/[^0-9a-f]/gi, '');
+      const third = 1 + (parseInt(hex.slice(-4), 16) % 254);
+      const fourth = 1 + (parseInt(hex.slice(-2), 16) % 254);
+      client.net.configureNic(nic.id, {
+        dhcp: true,
+        ip: `169.254.${third}.${fourth}`,
+        prefixLength: 16,
+        gateway: null,
+        dnsServers: [],
+        dhcpServer: null,
+        leaseObtained: null,
+        leaseExpires: null
+      });
+    }
     if (lastFirewallError) {
       return { ok: false, code: 'FIREWALL_BLOCKED', message: lastFirewallError };
     }
@@ -429,22 +449,18 @@ export class DhcpServiceEngine {
     for (const server of servers) {
       const serverNic = server.net.listNics().find(n => n.enabled && n.segmentId === nic.segmentId && n.ip);
       if (!serverNic?.ip) continue;
-      await this.world.network.send(
-        client.id,
-        serverNic.ip,
-        'udp',
-        DHCP_SERVER_PORT,
-        {
-          messageType: 'DHCPRELEASE',
-          xid: this.xidCounter++,
-          clientMac: nic.macAddress,
-          clientHostname: client.identity.computerName,
-          requestedIp: nic.ip ?? undefined
-        } satisfies DhcpPacket,
-        { srcPort: DHCP_CLIENT_PORT, serviceName: 'DHCPServer' }
-      );
+      await this.sendDhcpPacket(client, server, serverNic.ip, {
+        messageType: 'DHCPRELEASE',
+        xid: this.xidCounter++,
+        clientMac: nic.macAddress,
+        clientHostname: client.identity.computerName,
+        requestedIp: nic.ip ?? undefined
+      }, nic.ip);
     }
-    client.net.configureNic(nic.id, { dhcp: true, ip: null, gateway: null, dnsServers: [] });
+    client.net.configureNic(nic.id, {
+      dhcp: true, ip: null, gateway: null, dnsServers: [],
+      dhcpServer: null, leaseObtained: null, leaseExpires: null
+    });
     return true;
   }
 }

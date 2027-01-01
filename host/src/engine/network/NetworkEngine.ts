@@ -952,6 +952,7 @@ export class NetworkEngine {
         };
       }
       const { destination, port } = parsed.data.arguments;
+      const route = this.virtualNetwork.resolveRouteFor(callerMachineId, destination);
       const packet = await this.virtualNetwork.send(callerMachineId, destination, 'tcp', port, { probe: true });
       const accepted = packet.accepted;
       return {
@@ -960,6 +961,9 @@ export class NetworkEngine {
           destinationAddress: destination,
           destinationPort: port,
           tcpTestSucceeded: accepted,
+          sourceAddress: route?.srcIp,
+          interfaceId: route?.interfaceId ?? undefined,
+          nextHopIp: route?.nextHopIp,
           code: accepted ? undefined : (packet.code ?? 'HOST_UNREACHABLE'),
           message: accepted ? undefined : (packet.error ?? 'TCP probe rejected.')
         },
@@ -969,12 +973,16 @@ export class NetworkEngine {
 
     if (parsed.data.operation === 'icmp.echo' && this.virtualNetwork) {
       const { destination, count = 4 } = parsed.data.arguments;
-      const replies: Array<{ sequence: number; timeMs: number; ttl: number; address: string }> = [];
+      const replies: Array<{ sequence: number; timeMs: number; ttl: number; address: string; sourceAddress?: string; interfaceId?: string; nextHopIp?: string }> = [];
       let lastError: { code: string; message: string } | undefined;
       for (let sequence = 1; sequence <= count; sequence++) {
         const packet = this.virtualNetwork.sendIcmpEcho(callerMachineId, destination);
         if (packet.accepted) {
-          replies.push({ sequence, timeMs: 1, ttl: 128, address: destination });
+          const response = packet.response as { sourceAddress?: string; interfaceId?: string; nextHopIp?: string } | undefined;
+          replies.push({ sequence, timeMs: 1, ttl: 128, address: destination,
+            ...(response?.sourceAddress ? { sourceAddress: response.sourceAddress } : {}),
+            ...(response?.interfaceId ? { interfaceId: response.interfaceId } : {}),
+            ...(response?.nextHopIp ? { nextHopIp: response.nextHopIp } : {}) } as typeof replies[number]);
         } else {
           lastError = { code: packet.code ?? 'HOST_UNREACHABLE', message: packet.error ?? 'ICMP Echo failed.' };
         }
@@ -991,6 +999,8 @@ export class NetworkEngine {
         result: {
           sourceMachineId: callerMachineId,
           destinationAddress: destination,
+          sourceAddress: replies[0]?.sourceAddress,
+          interfaceId: replies[0]?.interfaceId,
           sent: count,
           received: replies.length,
           lossPercent: Math.round(((count - replies.length) / count) * 100),

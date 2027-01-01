@@ -102,13 +102,20 @@
         out.push(dots('DHCP Enabled') + (config.dhcp.enabled ? 'Yes' : 'No'));
         out.push(dots('Autoconfiguration Enabled') + 'Yes');
       }
+      const kernelAdapter = WS.net.adapter(definition.id) || WS.net.adapters().find(a => a.name === definition.name);
       for (const assignment of addresses) {
-        if (assignment.origin !== 'static' && assignment.origin !== 'dhcp') continue;
-        out.push(dots('IPv4 Address') + assignment.address + (all ? '(Preferred)' : ''));
+        if (assignment.origin === 'link-local') {
+          out.push(dots('Autoconfiguration IPv4 Address') + assignment.address + (all ? '(Preferred)' : ''));
+        } else if (assignment.origin === 'static' || assignment.origin === 'dhcp') {
+          out.push(dots('IPv4 Address') + assignment.address + (all ? '(Preferred)' : ''));
+        } else continue;
         out.push(dots('Subnet Mask') + U.prefixToMask(assignment.prefixLength));
       }
-      out.push(dots('Default Gateway') + (defaultRoute ? defaultRoute.nextHop || '' : ''));
+      out.push(dots('Default Gateway') + (defaultRoute ? defaultRoute.nextHop || '' : (kernelAdapter?.gateway || '')));
       if (all) {
+        if (kernelAdapter?.dhcpServer) out.push(dots('DHCP Server') + kernelAdapter.dhcpServer);
+        if (kernelAdapter?.leaseObtained) out.push(dots('Lease Obtained') + new Date(kernelAdapter.leaseObtained).toLocaleString('en-US'));
+        if (kernelAdapter?.leaseExpires) out.push(dots('Lease Expires') + new Date(kernelAdapter.leaseExpires).toLocaleString('en-US'));
         if (config.dnsServers.length) {
           out.push(dots('DNS Servers') + config.dnsServers[0]);
           for (const server of config.dnsServers.slice(1)) out.push(' '.repeat(39) + server);
@@ -307,11 +314,13 @@
     if (!flag || flag === '/all' || flag === '-all') {
       const lines = (await hostedIpconfigText(flag != null));
       lines.forEach(line => io.writeLine(line));
+      recordQuery(io, 'ipconfig', flag ? '/all' : '');
       return 0;
     }
     if (flag === '/?' || flag === '-?') { io.writeLine('\nUSAGE:\n    ipconfig [/allcompartments] [/? | /all |\n                                 /renew [adapter] | /release [adapter] |\n                                 /renew6 [adapter] | /release6 [adapter] |\n                                 /flushdns | /displaydns | /registerdns |\n                                 /showclassid adapter |\n                                 /setclassid adapter [classid] |\n                                 /showclassid6 adapter |\n                                 /setclassid6 adapter [classid] ]\n'); return 0; }
     if (flag === '/flushdns') {
       WS.kvm?.machine()?.net?.clearDnsCache?.();
+      recordQuery(io, 'ipconfig', '/flushdns');
       io.writeLine('\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.');
       return 0;
     }
@@ -320,14 +329,14 @@
       return 1;
     }
     if (flag === '/displaydns') {
-      const net = WS.kvm?.machine()?.net;
-      const entries = typeof net?.getDnsCache === 'function' ? net.getDnsCache() : [];
+      const entries = WS.net.dnsCacheEntries();
+      recordQuery(io, 'ipconfig', '/displaydns');
       io.writeLine('\nWindows IP Configuration\n');
       if (!entries.length) {
         io.writeLine('    Could not display the DNS Resolver Cache (cache is empty).');
       } else {
         for (const e of entries) {
-          io.writeLine(`    ${e.name || e.Entry || ''}\n    ----------------------------------------\n    Record Name . . . . . : ${e.name || e.Entry || ''}\n    Record Type . . . . . : ${e.type || e.Type || 1}\n    Time To Live  . . . . : ${e.ttl ?? e.TimeToLive ?? 0}\n    A (Host) Record . . . : ${e.data || e.Data || ''}\n`);
+          io.writeLine(`    ${e.name}\n    ----------------------------------------\n    Record Name . . . . . : ${e.name}\n    Record Type . . . . . : 1\n    Time To Live  . . . . : ${e.ttl}\n    Data Length . . . . . : 4\n    Section . . . . . . . : Answer\n    A (Host) Record . . . : ${e.data}\n`);
         }
       }
       return 0;
@@ -335,6 +344,7 @@
     if (flag === '/release' || flag === '/renew') {
       const adapterName = argv.find(x => !/^[/-]/.test(x));
       const res = await (flag === '/renew' ? WS.net.renew(adapterName) : WS.net.release(adapterName));
+      recordQuery(io, 'ipconfig', `${flag} ${adapterName || ''}`.trim(), !!(res && res.ok));
       if (!res || !res.ok) {
         io.writeLine('\nWindows IP Configuration\n\n' + (res?.error || `DHCP ${flag.slice(1)} failed.`));
         return 1;
@@ -368,13 +378,13 @@
     {
       let destIp = target;
       if (!U.isValidIp(target)) {
-        const dnsRes = WS.protocol?.dns?.resolve ? await WS.protocol.dns.resolve(target, 'A') : null;
-        const addr = dnsRes?.ok && dnsRes.result?.answers?.find(a => a.type === 'A' && U.isValidIp(a.data))?.data;
-        if (!addr) {
+        const resolved = await WS.net.resolve(target).catch(() => null);
+        if (!resolved?.ok || !resolved.ip) {
+          recordQuery(io, 'ping', `${target} resolve-failed`, false);
           io.writeLine(`Ping request could not find host ${target}. Please check the name and try again.`);
           return 1;
         }
-        destIp = addr;
+        destIp = resolved.ip;
       }
       io.writeLine('');
       io.writeLine(`Pinging ${target}${destIp !== target ? ` [${destIp}]` : ''} with ${size} bytes of data:`);
@@ -415,6 +425,7 @@
         io.writeLine(`    Minimum = ${Math.min(...times)}ms, Maximum = ${Math.max(...times)}ms, Average = ${Math.round(times.reduce((a, b) => a + b, 0) / times.length)}ms`);
       }
       if (stopped) io.writeLine('Control-C');
+      recordQuery(io, 'ping', `${target} ${destIp} recv=${recv}`, recv > 0);
       return times.length ? 0 : 1;
     }
   });
@@ -526,7 +537,9 @@
   }
 
   defineNative('nslookup', async (argv, io) => {
-    return hostedNslookup(argv, io);
+    const code = await hostedNslookup(argv, io);
+    recordQuery(io, 'nslookup', argv.join(' '), code === 0);
+    return code;
   });
 
   /* ================================================================ dnscmd (DNS Server command-line tool) */
@@ -697,10 +710,67 @@
   }
 
   defineNative('tracert', async (argv, io) => {
-    {
-      io.writeLine('Traceroute is not supported: Network Engine v1 does not implement TTL expiry, ICMP Time Exceeded or routed forwarding.');
+    let target = null, noResolve = false, maxHops = 30;
+    for (let i = 0; i < argv.length; i++) {
+      const a = lc(argv[i]);
+      if (a === '-d') noResolve = true;
+      else if (a === '-h') maxHops = +argv[++i] || 30;
+      else if (a === '/?' || a === '-?') { io.writeLine('\nUsage: tracert [-d] [-h maximum_hops] [-j host-list] [-w timeout] target_name\n'); return 0; }
+      else if (/^-/.test(a)) { io.writeLine(`Bad option ${argv[i]}.`); return 1; }
+      else target = argv[i];
+    }
+    if (!target) { io.writeLine('IP address must be specified.'); return 1; }
+    let destIp = target;
+    if (!U.isValidIp(target)) {
+      const resolved = await WS.net.resolve(target).catch(() => null);
+      if (!resolved?.ok || !resolved.ip) {
+        io.writeLine(`Unable to resolve target system name ${target}.`);
+        recordQuery(io, 'tracert', `${target} resolve-failed`, false);
+        return 1;
+      }
+      destIp = resolved.ip;
+    }
+    io.writeLine('');
+    io.writeLine(`Tracing route to ${target}${destIp !== target ? ` [${destIp}]` : ''}`);
+    io.writeLine(`over a maximum of ${maxHops} hops:`);
+    io.writeLine('');
+    const route = WS.net.resolveRoute(destIp);
+    if (!route) {
+      io.writeLine('  1     *        *        *     Request timed out.');
+      io.writeLine('');
+      io.writeLine('Trace complete.');
+      recordQuery(io, 'tracert', `${target} ${destIp} no-route`, false);
       return 1;
     }
+    // Hop list follows the forwarding decision: the gateway (when the
+    // destination is routed) then the destination itself. Each hop is
+    // probed with a real ICMP echo; a silent hop shows * but does not
+    // by itself prove the path is broken.
+    const hops = [];
+    if (route.kind === 'gateway') hops.push(route.nextHopIp);
+    if (route.kind !== 'loopback' && route.kind !== 'local') hops.push(destIp);
+    else hops.push(destIp);
+    let reached = false;
+    for (let i = 0; i < Math.min(hops.length, maxHops); i++) {
+      const hop = hops[i];
+      let reply = null;
+      try {
+        const result = await WS.net.shared.ping(hop, 1);
+        reply = result.replies && result.replies[0];
+      } catch (e) { reply = null; }
+      const n = String(i + 1).padStart(3);
+      if (reply) {
+        io.writeLine(` ${n}    <1 ms    <1 ms    <1 ms  ${hop}`);
+        if (hop === destIp) reached = true;
+      } else {
+        io.writeLine(` ${n}     *        *        *     Request timed out.`);
+      }
+      await io.wait(50);
+    }
+    io.writeLine('');
+    io.writeLine('Trace complete.');
+    recordQuery(io, 'tracert', `${target} ${destIp} hops=${hops.join(',')}`, reached);
+    return reached ? 0 : 1;
   });
 
   defineNative('arp', async (argv, io) => {
@@ -769,6 +839,7 @@
           }
         }
         io.writeLine('');
+        recordQuery(io, 'arp', argv.join(' '));
         return 0;
       } catch (error) {
         io.writeLine(error instanceof Error ? error.message : String(error));
@@ -795,7 +866,9 @@
   });
 
   defineNative('route', async (argv, io) => {
-    return hostedRouteCommand(argv, io);
+    const code = await hostedRouteCommand(argv, io);
+    recordQuery(io, 'route', argv.join(' '), code === 0);
+    return code;
   });
 
   /* ================================================================ Kerberos ticket cache */
@@ -2036,28 +2109,52 @@
     return netOk(io);
   }
   /** net use: mapped network drives (WS.netuse; Group Policy Drive Maps and New-SmbMapping make the same connections). */
-  async function connectRemoteShare(unc, io, connect, dev, persistent) {
+  async function connectRemoteShare(unc, io, connect, dev, persistent, o = {}) {
     const parts = /^\\\\([^\\/\s]+)(?:\\([^\\/\s]+))?$/.exec(unc || '');
     if (!parts || Boolean(parts[2]) !== connect) return netErr(io, 'Invalid network path.', 67);
-    const domain = WS.sys.view().domain;
-    const host = !parts[1].includes('.') && domain ? parts[1] + '.' + domain : parts[1];
-    try {
-      const dns = await WS.protocol.dns.resolve(host, 'A');
-      const address = dns.answers.find(answer => answer.type === 'A')?.data.address;
-      if (!address || dns.responseCode !== 0) return netErr(io, 'Host lookup failed.', 53);
-      const result = await WS.protocol.smb.accessShares(address, host, parts[2]);
-      if (!connect) {
-        for (const share of result.shares) io.writeLine(share.name + '\t' + share.type);
-        return netOk(io);
+    const identity = (io.session && io.session.identity) || WS.session;
+    if (!connect) {
+      // net view \\SERVER: authenticate, then enumerate visible shares.
+      let result = await WS.smbClient.listShares(parts[1], { identity, username: o.username, password: o.password });
+      if (!result.ok && result.needCredential) {
+        const cred = await promptSmbCredential(io, parts[1], o.username);
+        if (!cred) return 1;
+        result = await WS.smbClient.listShares(parts[1], { identity, ...cred });
       }
-      if (dev) {
-        const letter = dev === '*' ? null : dev.replace(/:$/, '');
-        const mapped = WS.netuse.connect(letter, unc, { persistent: !!persistent });
-        if (!mapped.ok) return netErr(io, mapped.error, mapped.sys || 53);
-        if (mapped.drive) io.writeLine(`Drive ${mapped.drive.letter}: is now connected to ${unc}.`);
+      if (!result.ok) return netErr(io, result.error, result.code || 53);
+      io.writeLine(`Shared resources at \\\\${parts[1]}\n\nShare name   Type  Used as  Comment\n\n-------------------------------------------------------------------------------`);
+      for (const share of result.shares || []) {
+        io.writeLine(`${share.name.padEnd(13)}Disk           ${share.description || ''}`.replace(/\s+$/, ''));
       }
+      recordQuery(io, 'net-view', unc);
       return netOk(io);
-    } catch (cause) { return netErr(io, cause.message, 53); }
+    }
+    let result = await WS.smbClient.connectShare(parts[1], parts[2],
+      { identity, username: o.username, password: o.password });
+    if (!result.ok && result.needCredential) {
+      const cred = await promptSmbCredential(io, parts[1], o.username);
+      if (!cred) return 1;
+      result = await WS.smbClient.connectShare(parts[1], parts[2], { identity, ...cred });
+    }
+    if (!result.ok) {
+      recordQuery(io, 'net-use', `${unc} ${o.username || ''}`.trim(), false);
+      return netErr(io, result.error, result.code || 53);
+    }
+    if (dev) {
+      const letter = dev === '*' ? '*' : dev.replace(/:$/, '');
+      const mapped = WS.netuse.connect(letter, unc, { persistent: !!persistent, remoteShare: true });
+      if (!mapped.ok) return netErr(io, mapped.error, mapped.sys || 53);
+      if (mapped.drive) io.writeLine(`Drive ${mapped.drive.letter}: is now connected to ${unc}.`);
+    }
+    recordQuery(io, 'net-use', `${unc} ${result.connection?.userName || o.username || ''}`.trim());
+    return netOk(io);
+  }
+  async function promptSmbCredential(io, server, username) {
+    const user = username || await io.readLine({ prompt: `Enter the user name for '${server}': ` });
+    if (user == null || !String(user).trim()) return null;
+    const password = await io.readLine({ prompt: `Enter the password for ${user}: `, password: true });
+    if (password == null) return null;
+    return { username: String(user).trim(), password };
   }
 
   async function netUse(argv, io) {
@@ -2107,7 +2204,14 @@
         }
         return netOk(io);
       }
-      return connectRemoteShare(remote, io, true, dev, pers ? /yes$/i.test(pers) : NU.remember);
+      const userFlag = flag(/^\/user:/i);
+      let password = args.find(a => a !== remote && a !== dev && !a.startsWith('/'));
+      if (password === '*') {
+        password = await io.readLine({ prompt: 'Type the password for ' + remote + ': ', password: true });
+        if (password == null) return 1;
+      }
+      return connectRemoteShare(remote, io, true, dev, pers ? /yes$/i.test(pers) : NU.remember,
+        { username: userFlag ? userFlag.slice(6) : undefined, password });
     }
     if (del) {
       if (dev === '*') {
@@ -2131,8 +2235,16 @@
         if (closed.ok || d) { io.writeLine(`${target} was deleted successfully.\n`); return 0; }
         return netErr(io, 'The network connection could not be found.', 2250);
       }
-      if (!target || !d) return netErr(io, 'The network connection could not be found.', 2250);
-      NU.disconnect(d.letter);
+      if (!target || (!d && !remote)) return netErr(io, 'The network connection could not be found.', 2250);
+      if (d) NU.disconnect(d.letter);
+      if (remote) {
+        const parts = NU.uncParts(remote);
+        if (parts && !NU.isLocalServer(parts.server)) {
+          await WS.smbClient.disconnect(parts.server, parts.share,
+            { identity: (io.session && io.session.identity) || WS.session });
+        }
+      }
+      recordQuery(io, 'net-use-delete', target);
       io.writeLine(`${target} was deleted successfully.\n`);
       return 0;
     }
@@ -2154,10 +2266,19 @@
       case 'group': return netGroup(rest, io, false, domainFlag);
       case 'start': return netStartStop(rest, io, true);
       case 'stop': return netStartStop(rest, io, false);
-      case 'share': return netShare(rest, io);
+      case 'share': { const code = netShare(rest, io); recordQuery(io, 'net-share', rest.join(' '), code === 0); return code; }
       case 'accounts': return netAccounts(rest, io, domainFlag);
       case 'use': return netUse(rest, io);
-      case 'session': return netErr(io, 'SMB session enumeration is not supported.', 50);
+      case 'session': {
+        const view = await WS.smbClient.view('server');
+        if (!view.sessions?.length) { io.writeLine('There are no entries in the list.\n'); return 0; }
+        io.writeLine('Computer               User name            Client Type     Opens Idle time\n\n-------------------------------------------------------------------------------');
+        for (const session of view.sessions) {
+          io.writeLine(`\\\\${session.clientComputerName}`.padEnd(23) + session.clientUserName.padEnd(21) + 'Windows'.padEnd(16) + session.numOpens);
+        }
+        recordQuery(io, 'net-session', '');
+        return netOk(io);
+      }
       case 'view': return connectRemoteShare(rest[0], io, false);
       case 'helpmsg': io.writeLine(`\n${{ 2221: 'The user name could not be found.', 2224: 'The account already exists.', 2245: 'The password does not meet the password policy requirements.', 2182: 'The requested service has already been started.', 3521: '*** service is not started.' }[argv[1]] || 'The message number is not valid.'}\n`); return 0;
       default:
@@ -2281,17 +2402,34 @@
     io.writeLine(showPid
       ? '  Proto  Local Address          Foreign Address        State           PID'
       : '  Proto  Local Address          Foreign Address        State');
-    const hostAddr = numeric ? '0.0.0.0' : (WS.sys?.name || '0.0.0.0');
-    const foreignAddr = numeric ? '0.0.0.0:0' : `${hostAddr}:0`;
+    const foreignAddr = '0.0.0.0:0';
     for (const item of sorted) {
       const proto = String(item.protocol).toUpperCase();
-      const local = `${hostAddr}:${item.port}`;
+      const local = `${item.address || '0.0.0.0'}:${item.port}`;
       const state = proto === 'TCP' ? 'LISTENING' : '';
       const pid = showPid ? String(pidForService(item.serviceName || '')) : '';
       io.writeLine(
         `  ${proto.padEnd(6)} ${local.padEnd(22)} ${foreignAddr.padEnd(22)} ${state.padEnd(15)}${showPid ? ' ' + pid : ''}`.replace(/\s+$/, '')
       );
     }
+    // Established SMB sessions/connections are real volatile state.
+    const machine = WS.kvm?.machine();
+    const ephemeral = sessionId => 49152 + (parseInt(String(sessionId).replace(/^0x/, ''), 16) % 16000 || 0);
+    const clientState = machine?.getVolatile?.('lab.smbClient');
+    for (const c of clientState?.connections || []) {
+      const localIp = WS.net.resolveRoute(c.serverAddress)?.srcIp || '0.0.0.0';
+      const local = `${localIp}:${ephemeral(c.sessionId)}`;
+      const foreign = `${c.serverAddress}:445`;
+      io.writeLine(`  TCP    ${local.padEnd(22)} ${foreign.padEnd(22)} ${'ESTABLISHED'.padEnd(15)}${showPid ? ' 4' : ''}`.replace(/\s+$/, ''));
+    }
+    const serverState = machine?.getVolatile?.('lab.smbServer');
+    for (const session of serverState?.sessions || []) {
+      const localIp = WS.net.primaryIp() || '0.0.0.0';
+      const local = `${localIp}:445`;
+      const foreign = `${session.clientAddress}:${ephemeral(session.sessionId)}`;
+      io.writeLine(`  TCP    ${local.padEnd(22)} ${foreign.padEnd(22)} ${'ESTABLISHED'.padEnd(15)}${showPid ? ' 4' : ''}`.replace(/\s+$/, ''));
+    }
+    recordQuery(io, 'netstat', argv.join(' '));
     return 0;
   });
 

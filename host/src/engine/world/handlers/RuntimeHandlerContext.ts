@@ -16,6 +16,7 @@ import type { HttpServiceEngine } from "../../protocol/HttpServiceEngine";
 import type { RpcEngine } from "../../protocol/RpcEngine";
 import type { SmbServiceEngine } from "../../protocol/SmbServiceEngine";
 import type { DhcpServiceEngine } from "../../protocol/DhcpServiceEngine";
+import type { WorkgroupSmbEngine } from "../../protocol/WorkgroupSmbEngine";
 import type { LsassAuthPackage, LsassLogonSession, LsassSessionEngine } from "../../security/LsassSessionEngine";
 import type { MachineKernel } from "../../machine/MachineKernel";
 import type { MachineStateEngine } from "../../machine/MachineStateEngine";
@@ -70,6 +71,11 @@ export interface RuntimeHandlerContext {
   readonly rpcEngine: RpcEngine;
   readonly smbServiceEngine: SmbServiceEngine;
   readonly dhcpServiceEngine?: DhcpServiceEngine;
+  readonly workgroupSmbEngine?: WorkgroupSmbEngine;
+  /** Generic TCP HTTP fetch to a kernel port binding (teaching HTTP
+   *  service on a non-80 port); routing/firewall/listener all apply. */
+  httpFetch?(args: { serverAddress: string; port: number; method?: string; path?: string }):
+    Promise<{ ok: boolean; statusCode?: number; body?: string; code?: string; error?: string }>;
   sendResponse(payload: unknown): void;
   getAuthSessionId(): string | null;
   setAuthSessionId(id: string | null): void;

@@ -123,7 +123,8 @@ export class MachineKernel {
     this.events = new MachineEventBus();
     this.ports = new PortBindingTable(this.id, this.events);
     this.net = new MachineNetworkStack(this.id, this.events);
-    this.services = new ServiceManager(this.id, this.ports, this.events);
+    this.services = new ServiceManager(this.id, this.ports, this.events,
+      <T>(key: string) => this.getExtensionState<T>(key));
   }
 
   get bootId(): number { return this.bootCount; }
