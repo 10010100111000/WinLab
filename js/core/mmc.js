@@ -423,6 +423,19 @@
     const schedule = () => { clearTimeout(pending); pending = setTimeout(() => { if (win.el.isConnected) refresh(); }, 30); };
     for (const t of o.topics || []) win.listen(t, schedule);
     if (o.onClose) win.onClose(o.onClose);
+    // Language switch: repaint the whole console from source strings.
+    // The i18n text walk only reaches connected DOM, so a console on a
+    // detached desktop (machine switch) kept its menu bar, actions pane
+    // and overview in the old language while bound nav text switched.
+    if (WS.i18n && WS.i18n.onChange) {
+      const offLang = WS.i18n.onChange(() => {
+        tree.refresh();
+        if (custom && custom.refresh) custom.refresh();
+        if (list) list.refresh();
+        paintChrome();
+      });
+      win.onClose(() => { offLang(); if (bar.destroy) bar.destroy(); });
+    }
 
     const roots = typeof o.nodes === 'function' ? o.nodes() : o.nodes;
     const firstId = o.select || (roots[0] && roots[0].id);

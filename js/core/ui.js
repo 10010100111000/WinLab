@@ -390,13 +390,13 @@
       titles[i].dataset.key = lbl.key || '';
     });
     renderTitles();
-    if (WS.i18n && WS.i18n.onChange) {
-      let wasConnected = false;
-      const off = WS.i18n.onChange(() => {
-        if (el.isConnected) { wasConnected = true; renderTitles(); }
-        else if (wasConnected) off();
-      });
-    }
+    // Render even while detached: a machine switch removes the whole
+    // desktop from the document, and a language switch in that state
+    // must not leave the bar in the old language (nor unsubscribe).
+    // Owners call bar.destroy() when the window closes.
+    let offLang = null;
+    if (WS.i18n && WS.i18n.onChange) offLang = WS.i18n.onChange(renderTitles);
+    bar.destroy = () => { if (offLang) offLang(); bars.delete(bar); };
     function open(i, keyboard) {
       titles.forEach((t, j) => t.classList.toggle('open', j === i));
       bar.openIndex = i;

@@ -31,8 +31,9 @@ test('residual localization: taskmgr + eventvwr follow language switch both ways
   const ev = page.locator('.win:visible').filter({ has: page.locator('.ev-ovtop, .mmc-tree') }).last();
   await expect(tm.locator('.tm-nav')).toContainText('Processes');
 
-  // Switch to Chinese with both windows already open.
-  await page.evaluate(() => (window as any).WS.i18n.setLang('zh'));
+  // Switch to Chinese with both windows already open, via the tray
+  // language button (the deployed flow), without relaunching either.
+  await page.locator('.tray-lang:visible').first().click();
   await expect(tm.locator('.tm-nav')).toContainText('进程');
   await expect(tm.locator('.tm-nav')).toContainText('应用历史记录');
   await expect(tm.locator('.tm-nav')).toContainText('启动应用');
@@ -66,21 +67,38 @@ test('residual localization: taskmgr + eventvwr follow language switch both ways
   await expect(tm).not.toContainText('Utilization');
   await expect(tm).not.toContainText('Base speed');
 
-  // Event Viewer overview + actions pane in Chinese.
-  await page.evaluate(() => (window as any).WS.apps.launch('eventvwr'));
-  await expect(ev).toContainText('上次刷新时间');
-  await expect(ev).not.toContainText('Last refreshed');
-  await expect(ev).toContainText('打开保存的日志');
-  await expect(ev).toContainText('创建自定义视图');
-  await expect(ev).toContainText('导入自定义视图');
-  await expect(ev).toContainText('连接到另一台计算机');
-  await expect(ev).not.toContainText('Open Saved Log');
-  await expect(ev).not.toContainText('Create Custom View');
-  await expect(ev).not.toContainText('Connect to Another Computer');
+  // Event Viewer overview + actions pane + menu bar in Chinese, scoped
+  // to each surface so Chinese elsewhere cannot mask English residue.
+  await expect(ev.locator('.ev-ovtime')).toContainText('上次刷新时间');
+  await expect(ev.locator('.ev-ovtime')).not.toContainText('Last refreshed');
+  const act = ev.locator('.mmc-actions');
+  await expect(act).toContainText('打开保存的日志');
+  await expect(act).toContainText('创建自定义视图');
+  await expect(act).toContainText('导入自定义视图');
+  await expect(act).toContainText('连接到另一台计算机');
+  await expect(act).not.toContainText('Open Saved Log');
+  await expect(act).not.toContainText('Create Custom View');
+  await expect(act).not.toContainText('Import Custom View');
+  await expect(act).not.toContainText('Connect to Another Computer');
   await expect(ev.locator('.menubar')).toContainText('文件');
+  await expect(ev.locator('.menubar')).toContainText('操作');
+  await expect(ev.locator('.menubar')).toContainText('查看');
+  await expect(ev.locator('.menubar')).toContainText('帮助');
+  await expect(ev.locator('.menubar')).not.toContainText('File');
+  await expect(ev.locator('.menubar')).not.toContainText('Action');
+  await expect(ev.locator('.menubar')).not.toContainText('View');
+  await expect(ev.locator('.menubar')).not.toContainText('Help');
 
-  // Switch back to English: no Chinese pollution anywhere in either.
-  await page.evaluate(() => (window as any).WS.i18n.setLang('en'));
+  // Switch back to English via the tray: no Chinese pollution.
+  await page.locator('.tray-lang:visible').first().click();
+  await expect(act).toContainText('Open Saved Log');
+  await expect(act).toContainText('Create Custom View');
+  await expect(act).toContainText('Import Custom View');
+  await expect(act).toContainText('Connect to Another Computer');
+  await expect(act).not.toContainText('打开保存的日志');
+  await expect(act).not.toContainText('创建自定义视图');
+  await expect(ev.locator('.ev-ovtime')).toContainText('Last refreshed');
+  await expect(ev.locator('.ev-ovtime')).not.toContainText('上次刷新时间');
   await expect(ev.locator('.menubar')).toContainText('File');
   await expect(ev.locator('.menubar')).toContainText('Action');
   await expect(ev.locator('.menubar')).toContainText('View');
@@ -91,4 +109,28 @@ test('residual localization: taskmgr + eventvwr follow language switch both ways
   await expect(ev.locator('.menubar')).not.toContainText('帮助');
   await expect(tm.locator('.tm-nav')).toContainText('Processes');
   await expect(tm.locator('.tm-nav')).not.toContainText('进程');
+});
+
+test('eventvwr follows language switch while its desktop is detached', async ({ page }) => {
+  await openLab(page);
+  await page.evaluate(() => (window as any).WS.i18n.setLang('en'));
+  await page.evaluate(() => (window as any).WS.apps.launch('eventvwr'));
+  const ev = page.locator('.win').filter({ has: page.locator('.ev-ovtop') }).last();
+  await expect(ev.locator('.menubar')).toContainText('File');
+  // Machine switch detaches the whole desktop from the document; a
+  // language switch in that state must still reach the open console.
+  await page.evaluate(() => {
+    const el = (window as any).WS.wm.windows.find((w: any) => w.app === 'eventvwr').el as HTMLElement;
+    (window as any).__evWin = el;
+    (window as any).__evParent = el.parentElement;
+    el.remove();
+    (window as any).WS.i18n.setLang('zh');
+    (window as any).__evParent.appendChild(el);
+  });
+  await expect(ev.locator('.menubar')).toContainText('文件');
+  await expect(ev.locator('.menubar')).not.toContainText('File');
+  await expect(ev.locator('.mmc-actions')).toContainText('打开保存的日志');
+  await expect(ev.locator('.mmc-actions')).not.toContainText('Open Saved Log');
+  await expect(ev.locator('.ev-ovtime')).toContainText('上次刷新时间');
+  await expect(ev.locator('.ev-ovtime')).not.toContainText('Last refreshed');
 });
