@@ -432,26 +432,42 @@
     };
     const nodeMenu = () => [{ label: 'New &Share...', action: () => newShare() }, SEP, { label: 'All Tas&ks', items: () => [{ label: 'New &Share...', action: () => newShare() }] }];
     const serverState = () => WS.kvm.machine()?.getVolatile?.('lab.smbServer') || { sessions: [], openFiles: [] };
+    const sessionRows = () => {
+      const rows = serverState().sessions.map(r => ({ ...r }));
+      const seen = new Set(rows.map(r => String(r.sessionId)));
+      for (const r of (WS.sec.smbConnections ? WS.sec.smbConnections() : [])) {
+        if (!seen.has(String(r.sessionId))) rows.push({ ...r, clientUserName: r.clientUserName || r.userName, createdAt: r.createdAt || Date.now() });
+      }
+      return rows;
+    };
+    const fileRows = () => {
+      const rows = serverState().openFiles.map(r => ({ ...r }));
+      const seen = new Set(rows.map(r => String(r.fileId)));
+      for (const r of (WS.fs.listOpenHandles ? WS.fs.listOpenHandles() : []).filter(x => x.smb)) {
+        if (!seen.has(String(r.id))) rows.push({ ...r, fileId: r.id, clientUserName: r.smb.userName });
+      }
+      return rows;
+    };
     const sessions = {
-      columns: [{ key: 'user', label: 'User', width: 140, value: r => r.clientUserName },
+      columns: [{ key: 'user', label: 'User', width: 140, value: r => r.clientUserName || r.userName },
         { key: 'computer', label: 'Computer', width: 120, value: r => r.clientComputerName },
         { key: 'type', label: 'Type', width: 70, value: () => 'Windows' },
         { key: 'files', label: '# Open Files', width: 90, type: 'num', align: 'right',
-          value: r => serverState().openFiles.filter(f => f.sessionId === r.sessionId).length },
-        { key: 'connected', label: 'Connected Time', width: 150, value: r => new Date(r.createdAt).toLocaleString() },
+          value: r => r.numOpens ?? fileRows().filter(f => f.sessionId === r.sessionId).length },
+        { key: 'connected', label: 'Connected Time', width: 150, value: r => r.connected || (r.createdAt ? new Date(r.createdAt).toLocaleString() : '') },
         { key: 'idle', label: 'Idle Time', width: 90, value: () => '00:00:00' },
         { key: 'guest', label: 'Guest', width: 60, value: () => 'No' }],
-      rows: () => serverState().sessions, getId: r => r.sessionId, icon: () => ICON.sessions,
+      rows: sessionRows, getId: r => r.sessionId, icon: () => ICON.sessions, sortKey: 'user',
       multi: false, emptyText: 'There are no items to show in this view.',
       menu: (rows, mmc) => [{ label: 'Re&fresh', action: () => mmc.refresh() }]
     };
     const files = {
       columns: [{ key: 'file', label: 'Open File', width: 260, value: r => r.path },
-        { key: 'by', label: 'Accessed By', width: 140, value: r => r.clientUserName },
+        { key: 'by', label: 'Accessed By', width: 140, value: r => r.clientUserName || (r.smb && r.smb.userName) },
         { key: 'type', label: 'Type', width: 70, value: () => 'Windows' },
         { key: 'locks', label: '# Locks', width: 70, type: 'num', align: 'right', value: () => 0 },
         { key: 'mode', label: 'Open Mode', width: 110, value: r => (r.access === 'write' ? 'Write' : 'Read') }],
-      rows: () => serverState().openFiles, getId: r => r.fileId, icon: () => ICON.files,
+      rows: fileRows, getId: r => r.fileId, icon: () => ICON.files,
       multi: false, emptyText: 'There are no items to show in this view.',
       menu: (rows, mmc) => [{ label: 'Re&fresh', action: () => mmc.refresh() }]
     };

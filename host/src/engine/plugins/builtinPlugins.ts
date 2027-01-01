@@ -25,6 +25,8 @@ import { LOGON_SESSION_LAB_CHECK, checkLogonSessionLab } from '../validation/Log
 import { IMPERSONATION_LAB_CHECK, checkImpersonationLab } from '../validation/ImpersonationLabCheck';
 import { NETWORK_LAB_CHECK, checkNetworkLab } from '../validation/NetworkLabCheck';
 import { SMB_LAB_CHECK, checkSmbLab } from '../validation/SmbLabCheck';
+import { SHARE_NTFS_LAB_CHECK, checkShareNtfsLab } from '../validation/ShareNtfsLabCheck';
+import { RPC_LAB_CHECK, checkRpcLab } from '../validation/RpcLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import { ipInCidr, ipv4ToUint32, isValidIpv4 } from '../machine/MachineNetworkStack';
@@ -580,6 +582,8 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(IMPERSONATION_LAB_CHECK)) registry.registerCheckHandler(IMPERSONATION_LAB_CHECK, checkImpersonationLab, 'local-sam');
   if (!registry.getCheckHandler(NETWORK_LAB_CHECK)) registry.registerCheckHandler(NETWORK_LAB_CHECK, checkNetworkLab, 'local-sam');
   if (!registry.getCheckHandler(SMB_LAB_CHECK)) registry.registerCheckHandler(SMB_LAB_CHECK, checkSmbLab, 'local-sam');
+  if (!registry.getCheckHandler(SHARE_NTFS_LAB_CHECK)) registry.registerCheckHandler(SHARE_NTFS_LAB_CHECK, checkShareNtfsLab, 'local-sam');
+  if (!registry.getCheckHandler(RPC_LAB_CHECK)) registry.registerCheckHandler(RPC_LAB_CHECK, checkRpcLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

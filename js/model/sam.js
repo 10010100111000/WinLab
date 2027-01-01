@@ -182,6 +182,8 @@
         WS.evt.audit(add ? 4732 : 4733, 'Security Group Management',
           add ? 'A member was added to a security-enabled local group.' : 'A member was removed from a security-enabled local group.',
           [['Member', [['Account Name', displayName || member]]], ['Group', [['Group Name', name], ['Group Domain', WS.sys.name]]]]);
+        if (WS.smbLab) WS.smbLab.record(add ? 'group-member-add' : 'group-member-remove',
+          name + ':' + (displayName || member), true, WS.session);
       });
   }
 

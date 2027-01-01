@@ -1031,7 +1031,7 @@
   /** Share-object checkpoint of the host SRM: share ACL entries are
    *  resolved to SIDs and evaluated against the caller's issued
    *  token (deny-only groups match deny entries, never allow). */
-  function shareAllows(share, identity) {
+  function shareAllows(share, identity, mask = 0x1) {
     const resolveSid = account => {
       const raw = String(account || '').replace(/^\*/, '');
       if (/^S-\d+(-\d+)+$/i.test(raw)) return raw.toUpperCase();
@@ -1056,8 +1056,29 @@
       if (!sid || !mask) continue;
       dacl.push({ sid, type: /deny/i.test(entry.type) ? 'deny' : 'allow', mask });
     }
-    return srmAccessCheck(identity, { ownerSid: null, dacl }, 0x1,
+    return srmAccessCheck(identity, { ownerSid: null, dacl }, mask,
       { ownerImplicitMask: 0, skipMandatoryCheck: true }).granted;
+  }
+  /** Effective share right for an identity token: the share DACL is a
+   *  separate security descriptor from the NTFS DACL. Read=0x1,
+   *  Change adds write/delete (0x2), Full adds change-permissions
+   *  (0x4). Special shares (C$/ADMIN$) carry no stored DACL: remote
+   *  access requires Administrators in the server-side token;
+   *  IPC$ accepts any authenticated identity and has no file path. */
+  function shareAccessLevel(share, identity) {
+    if (!share || !identity) return null;
+    if (share.special) {
+      if (/^IPC\$$/i.test(share.name)) return 'Read';
+      const token = accessToken(identity);
+      const sids = (token && token.tokenSids) || [];
+      const denyOnly = new Set(((token && token.denyOnlySids) || []).map(x => x.toLowerCase()));
+      return sids.some(x => x.toLowerCase() === 's-1-5-32-544' && !denyOnly.has(x.toLowerCase()))
+        ? 'Full' : null;
+    }
+    if (shareAllows(share, identity, 0x7)) return 'Full';
+    if (shareAllows(share, identity, 0x3)) return 'Change';
+    if (shareAllows(share, identity, 0x1)) return 'Read';
+    return null;
   }
   async function connectSmbShare(opts = {}) {
     const caller = opts.caller || WS.session;
@@ -1069,10 +1090,26 @@
       && c.callerAuthenticationId
       && caller.authenticationId
       && c.callerAuthenticationId.lowPart === caller.authenticationId.lowPart);
+    // One client logon context holds one credential set per server:
+    // a second user to the same server is error 1219, not a new logon.
+    const conflict = smbConnections.find(c => c.state === 'Connected'
+      && c.userName.toLowerCase() !== (WS.sys.name + '\\' + username).toLowerCase()
+      && c.callerAuthenticationId && caller.authenticationId
+      && c.callerAuthenticationId.lowPart === caller.authenticationId.lowPart);
+    if (conflict && !existing) {
+      recordLogonType('smb-connect', shareName, false, caller,
+        { code: 'CredentialConflict', targetName: username, logonType: 3, logonTypeName: 'Network' });
+      if (WS.smbLab && WS.smbLab.onSmbConnect)
+        WS.smbLab.onSmbConnect({ ok: false, code: 'CredentialConflict', share: shareName, username, caller });
+      return { ok: false, code: 'CredentialConflict', sys: 1219,
+        error: 'Multiple connections to a server or shared resource by the same user, using more than one user name, are not allowed. Disconnect all previous connections to the server or shared resource and try again.' };
+    }
     if (existing) {
       recordLogonType('smb-connect', shareName, true, caller,
         { targetName: username, logonType: 3, logonTypeName: 'Network',
           smbSessionId: existing.sessionId, contextId: existing.contextId, reused: true });
+      if (WS.smbLab && WS.smbLab.onSmbConnect)
+        WS.smbLab.onSmbConnect({ ok: true, reused: true, share: shareName, username, caller, connection: existing });
       return { ok: true, connection: existing, reused: true,
         identity: smbServerIdentities.get(existing.id) || null };
     }
@@ -1087,23 +1124,33 @@
     if (!logon.ok) {
       recordLogonType('smb-connect', shareName, false, caller,
         { code: logon.code, targetName: username, logonType: 3, logonTypeName: 'Network' });
+      if (WS.smbLab && WS.smbLab.onSmbConnect)
+        WS.smbLab.onSmbConnect({ ok: false, code: logon.code, share: shareName, username, caller });
       return logon;
     }
-    if (!shareAllows(share, logon.identity)) {
+    if (!shareAccessLevel(share, logon.identity)) {
       endLogonContext(logon.context);
       recordLogonType('smb-connect', shareName, false, logon.identity,
         { code: 'AccessDenied', targetName: username, logonType: 3, logonTypeName: 'Network' });
+      if (WS.smbLab && WS.smbLab.onSmbConnect)
+        WS.smbLab.onSmbConnect({ ok: false, code: 'AccessDenied', share: share.name, username, caller });
       return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
     }
+    // Tree connect itself does not open a file; Lab 22's report read
+    // is kept as its evidence probe when that fixture file exists.
     let report = null;
-    try {
-      report = await WS.fs.withIdentity(logon.identity,
-        () => WS.fs.readFile(share.path.replace(/\\$/, '') + '\\report.txt'));
-    } catch (e) {
-      endLogonContext(logon.context);
-      recordLogonType('smb-connect', shareName, false, logon.identity,
-        { code: 'AccessDenied', targetName: username, logonType: 3, logonTypeName: 'Network' });
-      return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
+    const probe = share.path && WS.fs.exists
+      && WS.fs.exists(share.path.replace(/\\$/, '') + '\\report.txt')
+      ? share.path.replace(/\\$/, '') + '\\report.txt' : null;
+    if (probe) {
+      try {
+        report = await WS.fs.withIdentity(logon.identity, () => WS.fs.readFile(probe));
+      } catch (e) {
+        endLogonContext(logon.context);
+        recordLogonType('smb-connect', shareName, false, logon.identity,
+          { code: 'AccessDenied', targetName: username, logonType: 3, logonTypeName: 'Network' });
+        return { ok: false, code: 'AccessDenied', error: 'Access is denied.' };
+      }
     }
     const connection = { id: 'smb-' + (++smbSeq), state: 'Connected',
       serverName: WS.sys.name, shareName: share.name,
@@ -1114,7 +1161,9 @@
       targetLogonId: logon.context.targetLogonId,
       authenticationId: logon.identity.authenticationId,
       callerAuthenticationId: caller.authenticationId || null,
-      reportRead: typeof report === 'string' && report.length > 0,
+      reportRead: probe ? (typeof report === 'string' && report.length > 0)
+        : !!shareAccessLevel(share, logon.identity),
+      shareRight: shareAccessLevel(share, logon.identity),
       connected: new Date().toISOString() };
     smbConnections.push(connection);
     smbServerIdentities.set(connection.id, logon.identity);
@@ -1123,6 +1172,8 @@
       { targetName: logon.identity.principalName, logonType: 3, logonTypeName: 'Network',
         smbSessionId: connection.sessionId, contextId: logon.context.id,
         reportRead: connection.reportRead });
+    if (WS.smbLab && WS.smbLab.onSmbConnect)
+      WS.smbLab.onSmbConnect({ ok: true, share: share.name, username, caller, connection });
     return { ok: true, connection, identity: logon.identity, context: logon.context };
   }
   function closeSmbShare(opts = {}) {
@@ -1136,7 +1187,17 @@
     }
     recordLogonType('smb-close', opts.share || 'Reports', closed > 0, opts.caller || WS.session,
       { closed });
+    if (WS.smbLab && WS.smbLab.onSmbClose)
+      WS.smbLab.onSmbClose({ share: opts.share || 'Reports', closed, caller: opts.caller || WS.session });
     return { ok: closed > 0, closed };
+  }
+  /** Server-side identity of the connected SMB session for a share
+   *  (the Network-logon token captured at connect time; later group
+   *  changes do not rewrite it), or null when not connected. */
+  function smbSessionIdentity(shareName) {
+    const c = smbConnections.find(x => x.state === 'Connected'
+      && x.shareName.toLowerCase() === String(shareName || '').toLowerCase());
+    return c ? { connection: c, identity: smbServerIdentities.get(c.id) || null } : null;
   }
   async function accessSmbFromIdentity(identity, unc) {
     const parts = WS.netuse && WS.netuse.uncParts ? WS.netuse.uncParts(unc) : null;
@@ -1941,7 +2002,7 @@
         DEFAULT_LOGON_RIGHT_ASSIGNMENTS: WS.context.accessTokens.defaultUserRights(), IMP_REPORT, IMP_EXE });
     },
     recordLogonType, logonTypesState, publishLogonTypesLab, logonTypeLogon,
-    connectSmbShare, closeSmbShare, accessSmbFromIdentity, connectRdp, disconnectRdp, logoffRdp,
+    connectSmbShare, closeSmbShare, accessSmbFromIdentity, smbSessionIdentity, shareAllows, shareAccessLevel, connectRdp, disconnectRdp, logoffRdp,
     recordLogonSession, logonSessionState, publishLogonSessionLab,
     recordImpersonation, impersonationState, publishImpersonationLab,
     runImpersonationRequest, runImpersonationLevels, runImpersonationPrivileges,

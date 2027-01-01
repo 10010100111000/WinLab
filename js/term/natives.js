@@ -2183,7 +2183,7 @@
       // (Network logon, type 3) before any drive mapping is created.
       const parts = NU.uncParts(remote);
       if (parts && NU.isLocalServer(parts.server)
-        && WS.context && WS.context.labId === 'windows-logon-types' && WS.sec.connectSmbShare) {
+        && WS.context && ['windows-logon-types', 'windows-share-ntfs'].includes(WS.context.labId) && WS.sec.connectSmbShare) {
         const caller = (io.session && io.session.identity) || WS.session;
         const userFlag = flag(/^\/user:/i);
         const username = userFlag ? userFlag.slice(6)
@@ -2194,8 +2194,9 @@
         if (password == null) return 1;
         const r = await WS.sec.connectSmbShare({ caller, share: parts.share, username, password });
         if (!r.ok) return netErr(io, r.code === 'AccessDenied'
-          ? 'Access is denied.' : 'The user name or password is incorrect.',
-          r.code === 'AccessDenied' ? 5 : 1326);
+          ? 'Access is denied.' : r.code === 'CredentialConflict' ? r.error
+          : 'The user name or password is incorrect.',
+          r.code === 'AccessDenied' ? 5 : r.code === 'CredentialConflict' ? 1219 : 1326);
         if (dev) {
           const letter = dev === '*' ? '*' : dev.replace(/:$/, '');
           const mapped = NU.connect(letter, remote, { persistent: pers ? /yes$/i.test(pers) : NU.remember });
@@ -2227,7 +2228,7 @@
       }
       const target = dev || remote;
       const d = dev ? NU.get(dev) : NU.list().find(x => x.remote.toLowerCase() === String(remote).toLowerCase());
-      if (remote && WS.context && WS.context.labId === 'windows-logon-types' && WS.sec.closeSmbShare) {
+      if (remote && WS.context && ['windows-logon-types', 'windows-share-ntfs'].includes(WS.context.labId) && WS.sec.closeSmbShare) {
         const parts = NU.uncParts(remote);
         const closed = parts ? WS.sec.closeSmbShare({ share: parts.share,
           caller: (io.session && io.session.identity) || WS.session }) : { ok: false };
@@ -2447,9 +2448,50 @@
   }
   defineNative('sc', async (argv, io) => {
     const a = argv.slice();
-    if (a[0] && /^\\\\/.test(a[0])) a.shift();
+    let remoteServer = null;
+    if (a[0] && /^\\\\/.test(a[0])) remoteServer = a.shift().replace(/^\\\\/, '');
     const cmd = lc(a[0] || '');
     const name = a[1];
+    if (remoteServer && (cmd === 'query' || cmd === 'queryex' || cmd === 'qc')) {
+      // Remote SCM access is an RPC call to the svcctl interface on
+      // the target: mapper -> endpoint -> bind -> authn -> authz.
+      const identity = (io.session && io.session.identity) || WS.session;
+      const r = WS.rpcLab ? WS.rpcLab.call({ target: remoteServer,
+        uuid: '367abb81-9844-35f1-ad32-98f038001003', version: '2.0',
+        protocol: 'ncacn_np',
+        operation: name && !/^(type|state|bufsize|ri|group)=$/i.test(name)
+          ? 'QueryServiceStatus' : 'EnumServicesStatus',
+        identity, args: { service: name } })
+        : { ok: false, code: 1722, message: 'The RPC server is unavailable.' };
+      if (WS.rpcLab) WS.rpcLab.record('sc-remote-' + cmd,
+        '\\\\' + remoteServer + ' ' + (name || ''), r.ok, identity,
+        { callId: r.trace && r.trace.id, code: r.ok ? 0 : r.code, stage: r.stage || null });
+      if (!r.ok) {
+        io.writeLine(`[SC] ${cmd === 'qc' ? 'OpenSCManager' : 'EnumQueryServicesStatus:OpenService'} FAILED ${r.code}:\n\n${r.message}\n`);
+        return r.code;
+      }
+      if (r.result.services) {
+        for (const svc of r.result.services.filter(x => x.status === 'Running'))
+          scState(io, WS.svc.get(svc.name), true);
+        return 0;
+      }
+      const svc = WS.svc.get(r.result.name);
+      recordQuery(io, 'sc-' + cmd, svc.name);
+      if (cmd === 'qc') {
+        io.writeLine('[SC] QueryServiceConfig SUCCESS\n');
+        io.writeLine(`SERVICE_NAME: ${svc.name}\n        TYPE               : ${scTypeLine(svc)}\n        START_TYPE         : ${SC_START[svc.startType]}\n        ERROR_CONTROL      : 1   NORMAL\n        BINARY_PATH_NAME   : ${svc.path || ''}\n        LOAD_ORDER_GROUP   :\n        TAG                : 0\n        DISPLAY_NAME       : ${svc.display}`);
+        io.writeLine(`        DEPENDENCIES       : ${svc.dependsOn.join('\n                           : ')}`);
+        io.writeLine(`        SERVICE_START_NAME : ${svc.logon === 'Local System' ? 'LocalSystem' : 'NT AUTHORITY\\' + svc.logon.replace(/ /g, '')}`);
+        return 0;
+      }
+      scState(io, svc, false);
+      if (cmd === 'queryex') io.writeLine(`        PID                : ${r.result.pid}\n        FLAGS              :`);
+      return 0;
+    }
+    if (remoteServer) {
+      io.writeLine(`[SC] OpenSCManager FAILED 1722:\n\nThe RPC server is unavailable.\n`);
+      return 1722;
+    }
     const notFound = op => { io.writeLine(`[SC] ${op} FAILED 1060:\n\nThe specified service does not exist as an installed service.\n`); return 1060; };
     if (cmd === 'query' || cmd === 'queryex') {
       if (!name || /^(type|state|bufsize|ri|group)=$/i.test(name)) {
@@ -2460,8 +2502,14 @@
         return 0;
       }
       const s = WS.svc.get(name);
-      if (!s) return notFound('EnumQueryServicesStatus:OpenService');
+      if (!s) {
+        if (WS.rpcLab) WS.rpcLab.record('sc-local-' + cmd, name, false,
+          (io.session && io.session.identity) || WS.session, { code: 1060 });
+        return notFound('EnumQueryServicesStatus:OpenService');
+      }
       recordQuery(io, 'sc-' + cmd, s.name);
+      if (WS.rpcLab) WS.rpcLab.record('sc-local-' + cmd, s.name, true,
+        (io.session && io.session.identity) || WS.session, { code: 0 });
       scState(io, s, false);
       if (cmd === 'queryex') io.writeLine(`        PID                : ${s.status === 'Running' ? WS.proc.pidOfService(s.name) : 0}\n        FLAGS              :`);
       return 0;
@@ -2722,6 +2770,14 @@
   }
   async function netshRun(args, io) {
     const ctx = lc(args[0] || '');
+    if ((ctx === 'int' || ctx === 'interface')
+      && lc(args[1] || '') === 'ipv4' && lc(args[2] || '') === 'show'
+      && lc(args[3] || '') === 'dynamicport') {
+      io.writeLine(`\nProtocol ${lc(args[4] || 'tcp')} Dynamic Port Range\n---------------------------------\nStart Port      : 49152\nNumber of Ports : 16384\n`);
+      if (WS.rpcLab) WS.rpcLab.record('netsh-dynamicport', args.join(' '), true,
+        (io.session && io.session.identity) || WS.session);
+      return 0;
+    }
     if ((((ctx === 'interface' || ctx === 'int')))) {
       io.writeLine('netsh interface is not supported in Hosted mode yet. Use the migrated NetTCPIP cmdlets for shared Lab network configuration.');
       return 1;
@@ -3593,7 +3649,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['lsa-inspector', 'lsainspector', 'LSA Inspector'], ['logon-inspector', 'logoninspector', 'Logon Inspector'], ['session-inspector', 'sessioninspector', 'Session Inspector'], ['impersonation-inspector', 'impersonationinspector', 'Impersonation Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['lsa-inspector', 'lsainspector', 'LSA Inspector'], ['logon-inspector', 'logoninspector', 'Logon Inspector'], ['session-inspector', 'sessioninspector', 'Session Inspector'], ['impersonation-inspector', 'impersonationinspector', 'Impersonation Inspector'], ['share-inspector', 'shareinspector', 'SMB Permission Observer'], ['rpc-inspector', 'rpcinspector', 'RPC Observer'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],
