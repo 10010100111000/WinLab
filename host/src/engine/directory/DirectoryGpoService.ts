@@ -3,7 +3,7 @@ import type {
   LabRecord
 } from "../../types";
 import type { DirectoryEngineRequest } from "./schemas";
-import { DirectoryAccessMask, evaluateDirectoryAccess } from "./access-check";
+import { DirectoryAccessMask } from "./access-check";
 import { decodeRegistryPolicyBase64, mergeRegistryPolicyEntries } from "./RegistryPolicyFile";
 import { decodeSecurityTemplateBase64, mergeSecurityTemplateEntries } from "./SecurityTemplateFile";
 import { integerValue, stringValue } from "./DirectoryObjects";
@@ -1436,25 +1436,25 @@ export async function executeGpoRead(
                 return failure('DIRECTORY_SCHEMA_VIOLATION',
                   'A linked GPO has no Security Descriptor; security filtering cannot be evaluated safely.');
               }
-              const readAccess = evaluateDirectoryAccess({
-                descriptor,
-                object: gpo,
+              // Security filtering goes through the unified directory
+              // access entry, so inherited ACEs on the GPO container
+              // chain apply exactly as for any other directory check.
+              // The target token is built from membership on this
+              // replica; it carries no deny-only groups.
+              const targetContext = {
                 principalSid: target.object.objectSid!,
                 tokenSids: targetToken,
-                requestedAccessMask: DirectoryAccessMask.GenericRead
-              });
+                denyOnlySids: [] as string[]
+              };
+              const readAccess = checkDirectoryObjectAccess(
+                target.replica, gpo, targetContext, DirectoryAccessMask.GenericRead);
               if (!readAccess.granted) {
                 ignored.push({ gpoObjectId: gpo.id, scopeObjectId: scope.id, reason: 'security-filter-no-read' });
                 continue;
               }
-              const applyAccess = evaluateDirectoryAccess({
-                descriptor,
-                object: gpo,
-                principalSid: target.object.objectSid!,
-                tokenSids: targetToken,
-                requestedAccessMask: DirectoryAccessMask.ControlAccess,
-                objectTypeGuid: 'edacfd8f-ffb3-11d1-b41d-00a0c968f939'
-              });
+              const applyAccess = checkDirectoryObjectAccess(
+                target.replica, gpo, targetContext, DirectoryAccessMask.ControlAccess,
+                'edacfd8f-ffb3-11d1-b41d-00a0c968f939');
               if (!applyAccess.granted) {
                 ignored.push({ gpoObjectId: gpo.id, scopeObjectId: scope.id, reason: 'security-filter-no-apply' });
                 continue;

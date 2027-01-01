@@ -3,9 +3,10 @@ import { GroupAttributes, PrivilegeAttributes, isEnabledGroup,
 
 /**
  * Host Security Reference Monitor (M6): the single access-check entry
- * for the checkpoints the labs touch (file, registry key, service and
- * process objects). Callers translate their object descriptor into
- * ACE masks and a requested mask; the SRM owns the semantics:
+ * for the checkpoints the labs touch (file, registry key, service,
+ * process and directory objects). Callers translate their object
+ * descriptor into ACE masks and a requested mask; the SRM owns the
+ * semantics:
  *
  * - DACL walk in canonical Windows order (explicit deny, explicit
  *   allow, inherited deny, inherited allow; stable within a class),
@@ -14,6 +15,15 @@ import { GroupAttributes, PrivilegeAttributes, isEnabledGroup,
  *   check grants as soon as the remainder reaches zero, so a later
  *   ACE is never read. `order: 'stored'` walks the list as written
  *   (the Lab 16 observer demos teach exactly that distinction).
+ * - `evaluation: 'accumulate'` is the AD DS directory walk: stored
+ *   order over the whole DACL, owner implicit bits granted before
+ *   the walk (a later deny cannot take them back), a deny records
+ *   only bits not already granted and a later allow cannot grant
+ *   bits already denied, so a partial deny still lets the remaining
+ *   bits be granted by later ACEs. Object-type GUID ACEs apply only
+ *   when their GUID is on the caller-supplied property path
+ *   (`objectTypeGuids`); an ACE without a GUID applies to the whole
+ *   object.
  * - A deny-only group (SE_GROUP_USE_FOR_DENY_ONLY) matches deny ACEs
  *   and never allow ACEs. A disabled group (present without
  *   SE_GROUP_ENABLED, not deny-only) matches neither.
@@ -32,9 +42,11 @@ import { GroupAttributes, PrivilegeAttributes, isEnabledGroup,
  *   accumulate, deny bits block only bits not yet granted.
  *
  * This is not a complete SRM kernel simulation: no SACL generation
- * (auditing stays with the object engines), no restricted-token
- * second pass, no object-type GUID ACEs (directory access keeps its
- * own evaluator for property-set semantics).
+ * (auditing stays with the object engines) and no restricted-token
+ * second pass. Directory objects reach the SRM through the thin
+ * adapter in `directory/access-check.ts`, which owns the directory
+ * descriptor shape (NULL DACL fail-closed, PRINCIPAL SELF and
+ * OWNER RIGHTS trustee translation) and delegates the walk itself.
  */
 
 export const READ_CONTROL = 0x00020000;
@@ -47,11 +59,17 @@ export const MEDIUM_INTEGRITY_RID = 8192;
 
 export const MandatoryPolicy = { NoWriteUp: 0x1, NoReadUp: 0x2, NoExecuteUp: 0x4 } as const;
 
-/** Generic-access mappings per object type (MapGenericMask). */
+/** Generic-access mappings per object type (MapGenericMask). The
+ *  directory mapping is the AD DS one: GenericRead expands to
+ *  READ_CONTROL|LIST_CHILDREN|READ_PROPERTY|LIST_OBJECT, GenericWrite
+ *  to READ_CONTROL|SELF|WRITE_PROPERTY, GenericExecute to
+ *  READ_CONTROL|LIST_CHILDREN and GenericAll to every directory
+ *  right (0xf01ff). */
 export const GENERIC_MAPPINGS = {
   file: { read: 0x120089, write: 0x120116, execute: 0x1200a0, all: 0x1f01ff },
   registry: { read: 0x20019, write: 0x20006, execute: 0x20019, all: 0xf003f },
-  service: { read: 0x2008d, write: 0x20002, execute: 0x20170, all: 0xf01ff }
+  service: { read: 0x2008d, write: 0x20002, execute: 0x20170, all: 0xf01ff },
+  directory: { read: 0x20094, write: 0x20028, execute: 0x20004, all: 0xf01ff }
 } as const;
 export type GenericObjectType = keyof typeof GENERIC_MAPPINGS;
 
@@ -78,6 +96,10 @@ export interface SrmAce {
   mask: number;
   inheritOnly?: boolean;
   inherited?: boolean;
+  /** Object-type (property / property-set / class / extended-right)
+   *  GUID this ACE is scoped to. Absent means the whole object. The
+   *  ACE applies only when the GUID is in `options.objectTypeGuids`. */
+  objectTypeGuid?: string;
 }
 
 export interface SrmDescriptor {
@@ -98,6 +120,18 @@ export interface SrmPrivilegeOverride {
 
 export interface SrmOptions {
   order?: 'canonical' | 'stored';
+  /** 'remaining' (default) is the kernel walk: a matching deny that
+   *  intersects the unsatisfied remainder denies at once and the
+   *  walk stops as soon as the remainder is granted. 'accumulate'
+   *  is the AD DS directory walk described at the top of this file:
+   *  the whole DACL is walked in stored order, granted and denied
+   *  bits accumulate, and the trace `matched` flag means the ACE
+   *  newly granted or newly denied at least one requested bit. */
+  evaluation?: 'remaining' | 'accumulate';
+  /** GUIDs on the requested property path (class, property set,
+   *  attribute, extended right). GUID-scoped ACEs apply only when
+   *  their `objectTypeGuid` is in this set. */
+  objectTypeGuids?: readonly string[];
   genericObjectType?: GenericObjectType;
   /** Bits the owner holds implicitly. Default READ_CONTROL|WRITE_DAC. */
   ownerImplicitMask?: number;
@@ -198,6 +232,19 @@ export function subjectFromSids(input: {
   };
 }
 
+/** SIDs whose token/PAC group attributes carry
+ *  SE_GROUP_USE_FOR_DENY_ONLY. Adapters that carry SID lists plus a
+ *  deny-only list (directory sessions, DRSUAPI bind state) derive
+ *  that list from the real group attributes through here, so the
+ *  attribute bit is interpreted in exactly one place. */
+export function denyOnlySidsFromGroups(
+  groups: readonly { sid: string; attributes: number }[] | undefined
+): string[] {
+  return [...new Set((groups ?? [])
+    .filter(group => group.attributes & GroupAttributes.SE_GROUP_USE_FOR_DENY_ONLY)
+    .map(group => group.sid.toUpperCase()))].sort();
+}
+
 function canonicalOrder(aces: readonly SrmAce[]): Array<{ ace: SrmAce; index: number }> {
   const rank = (ace: SrmAce) => (ace.inherited ? 2 : 0) + (ace.type === 'deny' ? 0 : 1);
   return aces.map((ace, index) => ({ ace, index }))
@@ -210,8 +257,12 @@ export function srmAccessCheck(
   requestedMask: number,
   options: SrmOptions = {}
 ): SrmDecision {
-  const maximumAllowed = (requestedMask & MAXIMUM_ALLOWED) !== 0;
-  const requested = mapGenericMask(requestedMask & ~MAXIMUM_ALLOWED,
+  // Accumulate mode checks a specific mask: MAXIMUM_ALLOWED is an
+  // ordinary bit there, not a request for the whole granted set.
+  const maximumAllowed = options.evaluation !== 'accumulate'
+    && (requestedMask & MAXIMUM_ALLOWED) !== 0;
+  const requested = mapGenericMask(
+    maximumAllowed ? requestedMask & ~MAXIMUM_ALLOWED : requestedMask,
     options.genericObjectType ?? 'file');
   const trace: SrmTraceEntry[] = [];
   const finish = (partial: Partial<SrmDecision> & { granted: boolean }): SrmDecision => {
@@ -284,8 +335,13 @@ export function srmAccessCheck(
   const ordered = options.order === 'stored'
     ? descriptor.dacl.map((ace, index) => ({ ace, index }))
     : canonicalOrder(descriptor.dacl);
+  const objectTypeGuids = new Set((options.objectTypeGuids ?? [])
+    .map(guid => guid.trim().replace(/^\{|\}$/g, '').toLowerCase()));
   const aceMatches = (ace: SrmAce): boolean => {
     if (ace.inheritOnly) return false;
+    if (ace.objectTypeGuid
+      && !objectTypeGuids.has(ace.objectTypeGuid.trim().replace(/^\{|\}$/g, '').toLowerCase()))
+      return false;
     const sid = fold(ace.sid);
     return ace.type === 'deny'
       ? enabled.has(sid) || denyOnly.has(sid)
@@ -321,6 +377,82 @@ export function srmAccessCheck(
       remainingMask: (requested & ~grantedMask) >>> 0,
       mandatoryDenied: mandatoryBlocked !== 0,
       reason: ok ? 'granted' : mandatoryBlocked ? 'mandatory-integrity' : 'denied' });
+  }
+
+  if (options.evaluation === 'accumulate') {
+    // AD DS directory walk. Mandatory-blocked bits start out denied
+    // (MIC still precedes owner rights); the directory adapter skips
+    // MIC, so for directory objects this set starts empty. Owner
+    // implicit bits are granted before the walk and no deny ACE can
+    // take them back. The whole DACL is walked in the given order:
+    // a deny records only bits not already granted, an allow grants
+    // only bits not already denied.
+    let denied = mandatoryBlocked;
+    let granted = 0;
+    const ownerImplicit = options.ownerImplicitMask ?? (READ_CONTROL | WRITE_DAC);
+    if (descriptor.ownerSid && fold(descriptor.ownerSid) === fold(subject.userSid))
+      granted |= requested & ownerImplicit;
+    if (options.ownerGroupReadControl && descriptor.ownerSid
+      && all.has(fold(descriptor.ownerSid)))
+      granted |= requested & READ_CONTROL;
+    if (options.ownerGroupImplicitMask && descriptor.ownerSid
+      && enabled.has(fold(descriptor.ownerSid)))
+      granted |= requested & options.ownerGroupImplicitMask;
+    granted = (granted & ~denied) >>> 0;
+
+    let decidedAt = -1;
+    let deniedByAceIndex: number | undefined;
+    for (const { ace, index } of ordered) {
+      const remainingBefore = (requested & ~granted) >>> 0;
+      let matched = false;
+      let outcome: SrmTraceEntry['outcome'] = 'skip';
+      if (aceMatches(ace)) {
+        const relevant = requested & ace.mask;
+        if (ace.type === 'deny') {
+          const newlyDenied = relevant & ~granted & ~denied;
+          if (newlyDenied) {
+            denied = (denied | newlyDenied) >>> 0;
+            matched = true;
+            outcome = 'deny';
+            if (deniedByAceIndex === undefined) deniedByAceIndex = index;
+          } else outcome = 'no-intersect';
+        } else {
+          const newlyGranted = relevant & ~denied & ~granted;
+          if (newlyGranted) {
+            granted = (granted | newlyGranted) >>> 0;
+            matched = true;
+            outcome = (requested & ~granted) === 0 ? 'grant' : 'partial';
+            if (outcome === 'grant' && decidedAt === -1) decidedAt = index;
+          } else outcome = 'no-intersect';
+        }
+      }
+      trace.push({ index, type: ace.type, sid: ace.sid, mask: ace.mask, matched,
+        remainingBefore, remainingAfter: (requested & ~granted) >>> 0,
+        granted: granted >>> 0, outcome });
+    }
+
+    let remaining = (requested & ~granted) >>> 0;
+    if (remaining && deniedByAceIndex === undefined && !mandatoryBlocked) {
+      const adminImplicit = options.administratorsImplicitMask ?? 0;
+      if (adminImplicit && enabled.has(ADMINISTRATORS_SID)
+        && (remaining & ~adminImplicit) === 0) {
+        granted = requested;
+        remaining = 0;
+      }
+    }
+    if (decidedAt === -1 && deniedByAceIndex !== undefined) decidedAt = deniedByAceIndex;
+    const grantedMask = (requested & granted) >>> 0;
+    if (remaining) {
+      const viaPrivilege = privilegeFallback(grantedMask);
+      if (viaPrivilege) return { ...viaPrivilege, decidedAt, deniedByAceIndex, trace };
+      return finish({ granted: false, grantedMask, remainingMask: remaining,
+        decidedAt, deniedByAceIndex,
+        mandatoryDenied: mandatoryBlocked !== 0,
+        reason: mandatoryBlocked && (remaining & mandatoryBlocked) !== 0
+          && deniedByAceIndex === undefined ? 'mandatory-integrity' : 'denied' });
+    }
+    return finish({ granted: true, grantedMask: requested, remainingMask: 0,
+      decidedAt, deniedByAceIndex });
   }
 
   if (mandatoryBlocked) {

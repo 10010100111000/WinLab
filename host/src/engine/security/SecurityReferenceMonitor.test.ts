@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { GroupAttributes as Group, PrivilegeAttributes as Privilege,
   TokenAccess as Access, TokenManager } from './TokenManager';
 import { makeLogonToken } from './LogonTokenFactory';
-import { READ_CONTROL, WRITE_DAC, srmAccessCheck, subjectFromSids,
+import { GENERIC_MAPPINGS, MAXIMUM_ALLOWED, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+  denyOnlySidsFromGroups, mapGenericMask, srmAccessCheck, subjectFromSids,
   type SrmDescriptor } from './SecurityReferenceMonitor';
 import { desktopTokenAccess } from './DesktopTokenAccess';
 import { LsassSessionEngine } from './LsassSessionEngine';
@@ -216,5 +217,118 @@ describe('SRM checkpoints: registry and service objects', () => {
     const low = { ...elevated, integrityRid: 4096 };
     expect(manager.accessCheck('Demo', 'start', low)).toBe(false);
     expect(manager.accessCheck('Demo', 'queryStatus', low)).toBe(true);
+  });
+});
+
+describe('SRM accumulate evaluation (directory objects)', () => {
+  const accumulate = { order: 'stored', evaluation: 'accumulate',
+    genericObjectType: 'directory', skipMandatoryCheck: true } as const;
+  const subject = subjectFromSids({ userSid: alice, enabledSids: [alice, readers] });
+
+  it('maps directory generic rights with the AD DS mapping', () => {
+    expect(GENERIC_MAPPINGS.directory)
+      .toEqual({ read: 0x20094, write: 0x20028, execute: 0x20004, all: 0xf01ff });
+    expect(mapGenericMask(0x80000000, 'directory')).toBe(0x20094);
+    expect(mapGenericMask(0x40000000, 'directory')).toBe(0x20028);
+    expect(mapGenericMask(0x20000000, 'directory')).toBe(0x20004);
+    expect(mapGenericMask(0x10000000, 'directory')).toBe(0xf01ff);
+    // Specific bits pass through alongside the generic expansion.
+    expect(mapGenericMask(0x80000010, 'directory')).toBe(0x20094);
+  });
+
+  it('walks the whole DACL in stored order: an earlier allow beats a later deny', () => {
+    const decision = srmAccessCheck(subject,
+      descriptor([allow(readers, WRITE), deny(alice, WRITE), allow(alice, READ)]),
+      READ | WRITE, accumulate);
+    expect(decision.granted).toBe(true);
+    expect(decision.grantedMask).toBe(READ | WRITE);
+    expect(decision.remainingMask).toBe(0);
+    expect(decision.deniedByAceIndex).toBeUndefined();
+    // The whole table is walked and traced, even after the grant.
+    expect(decision.trace).toHaveLength(3);
+    // Trace matched means the ACE newly granted or newly denied a
+    // requested bit: the deny of an already-granted bit is not.
+    expect(decision.trace.map(entry => entry.matched)).toEqual([true, false, true]);
+    expect(decision.trace[1].outcome).toBe('no-intersect');
+  });
+
+  it('a partial deny records its bits and later ACEs still grant the rest', () => {
+    const decision = srmAccessCheck(subject,
+      descriptor([deny(readers, WRITE), allow(alice, READ | WRITE)]),
+      READ | WRITE, accumulate);
+    expect(decision.granted).toBe(false);
+    expect(decision.grantedMask).toBe(READ);
+    expect(decision.remainingMask).toBe(WRITE);
+    expect(decision.deniedByAceIndex).toBe(0);
+    expect(decision.trace.map(entry => entry.matched)).toEqual([true, true]);
+    expect(decision.trace[1].outcome).toBe('partial');
+  });
+
+  it('owner implicit bits are granted before the walk and a deny cannot take them back', () => {
+    const owned = descriptor([deny(alice, WRITE_OWNER)], { ownerSid: alice });
+    const decision = srmAccessCheck(subject, owned, WRITE_OWNER,
+      { ...accumulate, ownerImplicitMask: WRITE_OWNER, ownerGroupImplicitMask: WRITE_OWNER });
+    expect(decision.granted).toBe(true);
+    expect(decision.trace[0].matched).toBe(false);
+    // An enabled owner group carries the same implicit mask; a
+    // deny-only owner group carries nothing.
+    const groupOwned = descriptor([], { ownerSid: readers });
+    expect(srmAccessCheck(subject, groupOwned, WRITE_DAC,
+      { ...accumulate, ownerImplicitMask: WRITE_DAC, ownerGroupImplicitMask: WRITE_DAC })
+      .granted).toBe(true);
+    const denyOnlySubject = subjectFromSids({ userSid: alice, enabledSids: [alice],
+      denyOnlySids: [readers] });
+    expect(srmAccessCheck(denyOnlySubject, groupOwned, WRITE_DAC,
+      { ...accumulate, ownerImplicitMask: WRITE_DAC, ownerGroupImplicitMask: WRITE_DAC })
+      .granted).toBe(false);
+  });
+
+  it('deny-only groups match deny ACEs and never allow ACEs', () => {
+    const denyOnlySubject = subjectFromSids({ userSid: alice, enabledSids: [alice],
+      denyOnlySids: [admins] });
+    expect(srmAccessCheck(denyOnlySubject,
+      descriptor([allow(admins, WRITE)]), WRITE, accumulate).granted).toBe(false);
+    const denied = srmAccessCheck(denyOnlySubject,
+      descriptor([deny(admins, WRITE), allow(alice, WRITE)]), WRITE, accumulate);
+    expect(denied.granted).toBe(false);
+    expect(denied.deniedByAceIndex).toBe(0);
+  });
+
+  it('applies GUID-scoped ACEs only when the GUID is on the property path', () => {
+    const descriptionGuid = 'bf967950-0de6-11d0-a285-00aa003049e2';
+    const scoped = descriptor([
+      allow(readers, WRITE, { objectTypeGuid: '{' + descriptionGuid.toUpperCase() + '}' })
+    ]);
+    expect(srmAccessCheck(subject, scoped, WRITE,
+      { ...accumulate, objectTypeGuids: [descriptionGuid] }).granted).toBe(true);
+    expect(srmAccessCheck(subject, scoped, WRITE,
+      { ...accumulate, objectTypeGuids: ['bf967953-0de6-11d0-a285-00aa003049e2'] })
+      .granted).toBe(false);
+    expect(srmAccessCheck(subject, scoped, WRITE, accumulate).granted).toBe(false);
+    // An unscoped ACE applies to the whole object regardless of path.
+    expect(srmAccessCheck(subject, descriptor([allow(readers, WRITE)]), WRITE,
+      { ...accumulate, objectTypeGuids: [descriptionGuid] }).granted).toBe(true);
+    // The GUID filter also applies to the default remaining walk.
+    expect(srmAccessCheck(subject, scoped, WRITE,
+      { objectTypeGuids: [descriptionGuid] }).granted).toBe(true);
+    expect(srmAccessCheck(subject, scoped, WRITE).granted).toBe(false);
+  });
+
+  it('treats MAXIMUM_ALLOWED as an ordinary bit in accumulate mode', () => {
+    const decision = srmAccessCheck(subject,
+      descriptor([allow(alice, READ)]), MAXIMUM_ALLOWED, accumulate);
+    expect(decision.granted).toBe(false);
+    expect(decision.remainingMask).toBe(MAXIMUM_ALLOWED);
+    expect(decision.grantedMask).toBe(0);
+  });
+
+  it('derives deny-only SIDs from real group attributes in one place', () => {
+    expect(denyOnlySidsFromGroups([
+      { sid: admins, attributes: Group.SE_GROUP_USE_FOR_DENY_ONLY },
+      { sid: readers, attributes: Group.SE_GROUP_ENABLED | Group.SE_GROUP_MANDATORY },
+      { sid: admins.toLowerCase(), attributes: Group.SE_GROUP_USE_FOR_DENY_ONLY }
+    ])).toEqual([admins]);
+    expect(denyOnlySidsFromGroups(undefined)).toEqual([]);
+    expect(denyOnlySidsFromGroups([])).toEqual([]);
   });
 });

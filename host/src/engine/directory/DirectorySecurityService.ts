@@ -1,6 +1,6 @@
 import type { LabRecord } from "../../types";
 import type { DirectoryEngineRequest } from "./schemas";
-import { DirectoryAccessMask, DirectoryPasswordRight, evaluateDirectoryAccess, mapGenericRights } from "./access-check";
+import { DirectoryAccessMask, DirectoryPasswordRight, mapGenericRights } from "./access-check";
 import { DIRECTORY_ATTRIBUTE_CATALOG } from "./schema-catalog";
 import { isDirectoryAuthContextCurrent } from "./session-validation";
 import { failure, type DirectoryEngineResult } from "./DirectoryResult";
@@ -119,26 +119,24 @@ export async function executeSecurityOperation(
           ? located.replica.securityDescriptors[located.object.securityDescriptorId]
           : undefined;
         if (!descriptor) return failure('DIRECTORY_NOT_FOUND', 'The target object has no Security Descriptor.');
-        const inherited = computeInheritedAces(located.replica, located.object, 'dacl');
-        if (!inherited.ok) return failure('DIRECTORY_NOT_SUPPORTED', inherited.message);
         const attributeDefinition = accessArguments.objectTypeGuid
           ? Object.values(DIRECTORY_ATTRIBUTE_CATALOG).find(attribute =>
               attribute.schemaIdGuid.toLowerCase() === accessArguments.objectTypeGuid?.toLowerCase())
           : undefined;
         const propertyOnly = (accessArguments.requestedAccessMask
           & ~(DirectoryAccessMask.ReadProperty | DirectoryAccessMask.WriteProperty)) === 0;
-        const result = evaluateDirectoryAccess({
-          descriptor, object: located.object,
-          principalSid: authContext.principalSid,
-          tokenSids: authContext.tokenSids,
-          denyOnlySids: authContext.denyOnlySids,
-          requestedAccessMask: accessArguments.requestedAccessMask,
-          objectTypeGuid: accessArguments.objectTypeGuid,
-          ...(propertyOnly && attributeDefinition
-            ? { objectTypePath: getDirectoryAttributeObjectTypePath(located.object, attributeDefinition.ldapDisplayName) }
-            : {}),
-          inheritedAces: inherited.aces
-        });
+        const checked = checkDirectoryObjectAccess(
+          located.replica, located.object, authContext,
+          accessArguments.requestedAccessMask,
+          accessArguments.objectTypeGuid,
+          propertyOnly && attributeDefinition
+            ? getDirectoryAttributeObjectTypePath(located.object, attributeDefinition.ldapDisplayName)
+            : undefined);
+        if (!checked.result) {
+          return failure('DIRECTORY_NOT_SUPPORTED',
+            'Inherited ACEs for the target Directory Object could not be calculated.');
+        }
+        const result = checked.result;
         return { ok: true, result: { ...result, objectId: located.object.id, principalSid: authContext.principalSid }, directoryRevision: lab.runtimeState.directoryRevision };
       } catch (cause) {
         return failure('DIRECTORY_PERSISTENCE_FAILED', cause instanceof Error ? cause.message : 'AccessCheck could not be completed.');

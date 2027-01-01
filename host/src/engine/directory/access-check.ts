@@ -1,4 +1,6 @@
 import type { AccessControlEntry, DirectoryObjectRecord, SecurityDescriptor } from '../../types';
+import { mapGenericMask, srmAccessCheck, subjectFromSids,
+  type SrmAce } from '../security/SecurityReferenceMonitor';
 
 export const DirectoryAccessMask = {
   CreateChild: 0x00000001,
@@ -27,7 +29,6 @@ export const DirectoryPasswordRight = {
   Reset: '00299570-246d-11d0-a768-00aa006e0529'
 } as const;
 
-const GENERIC_BITS = 0xf0000000;
 const OWNER_RIGHTS_SID = 'S-1-3-4';
 const PRINCIPAL_SELF_SID = 'S-1-5-10';
 
@@ -54,90 +55,64 @@ export interface AccessCheckResult {
   reason: 'granted' | 'denied' | 'owner-rights' | 'null-dacl-unsupported';
 }
 
+/** Directory generic-access mapping, owned by the SRM
+ *  (GENERIC_MAPPINGS.directory). */
 export function mapGenericRights(mask: number): number {
-  const generic = mask >>> 0;
-  let mapped = generic & ~GENERIC_BITS;
-  if (generic & DirectoryAccessMask.GenericRead) {
-    mapped |= DirectoryAccessMask.ReadControl | DirectoryAccessMask.ListChildren
-      | DirectoryAccessMask.ReadProperty | DirectoryAccessMask.ListObject;
-  }
-  if (generic & DirectoryAccessMask.GenericWrite) {
-    mapped |= DirectoryAccessMask.ReadControl | DirectoryAccessMask.Self | DirectoryAccessMask.WriteProperty;
-  }
-  if (generic & DirectoryAccessMask.GenericExecute) {
-    mapped |= DirectoryAccessMask.ReadControl | DirectoryAccessMask.ListChildren;
-  }
-  if (generic & DirectoryAccessMask.GenericAll) {
-    mapped |= 0x000f01ff;
-  }
-  return mapped >>> 0;
+  return mapGenericMask(mask, 'directory');
 }
 
 function normalizeSid(value: string): string {
   return value.trim().toUpperCase();
 }
 
-function normalizeGuid(value: string): string {
-  return value.trim().replace(/^\{|\}$/g, '').toLowerCase();
-}
-
-function aceMatches(
-  ace: AccessControlEntry,
-  token: Set<string>,
-  denyOnly: Set<string>,
-  object: DirectoryObjectRecord,
-  isOwner: boolean,
-  objectTypeGuids: Set<string>
-): boolean {
-  const trusteeSid = normalizeSid(ace.trusteeSid);
-  const denyAce = ace.aceType === 'deny';
-  const trusteeMatches = trusteeSid === OWNER_RIGHTS_SID
-    ? isOwner
-    : trusteeSid === PRINCIPAL_SELF_SID
-      ? !!object.objectSid && (token.has(normalizeSid(object.objectSid))
-        || (denyAce && denyOnly.has(normalizeSid(object.objectSid))))
-      : token.has(trusteeSid) || (denyAce && denyOnly.has(trusteeSid));
-  if (!trusteeMatches) return false;
-  if (!ace.objectTypeGuid) return true;
-  return objectTypeGuids.has(normalizeGuid(ace.objectTypeGuid));
-}
-
 /**
- * Implements the ordered grant/deny accumulation used by the AD DS AccessCheck
- * rules. A deny only records bits not already granted; a later allow cannot
- * grant bits already denied. Property checks supply the class/property-set/
- * attribute GUID path so object-specific ACEs apply at the correct tree node.
+ * Directory-object access check, evaluated by the host SRM
+ * (`evaluation: 'accumulate'`, stored order). This adapter owns only
+ * the directory descriptor shape:
+ *
+ * - A descriptor without DACL_PRESENT fails closed. WinLab v1 cannot
+ *   represent a valid NULL DACL separately from an invalid
+ *   descriptor, so it never reaches the SRM's NULL-DACL grant.
+ * - Audit ACEs are not DACL entries and are dropped (their indexes
+ *   are mapped back for `matchedAceIndexes`); inherit-only ACEs are
+ *   passed through and skipped by the SRM walk.
+ * - ACE generic bits are pre-mapped with the directory mapping and
+ *   object-type GUIDs are carried into the SRM, which applies a
+ *   GUID-scoped ACE only when the GUID is on the requested
+ *   class/property-set/attribute path.
+ * - PRINCIPAL SELF resolves to the object's own SID. OWNER RIGHTS
+ *   resolves to the principal when the principal owns the object
+ *   (through the user SID or an enabled token group) and matches
+ *   nobody otherwise; its presence replaces the implicit owner
+ *   READ_CONTROL/WRITE_DAC grants, leaving WRITE_OWNER implicit.
+ * - Mandatory integrity does not apply to directory objects.
  */
 export function evaluateDirectoryAccess(input: AccessCheckInput): AccessCheckResult {
   const requested = mapGenericRights(input.requestedAccessMask);
-  const matchedAceIndexes: number[] = [];
 
-  // WinLab v1 requires a present DACL and cannot represent a valid NULL
-  // DACL separately from an invalid descriptor. Keep that boundary fail-closed.
   if (!input.descriptor.controlFlags.includes('DACL_PRESENT')) {
     return {
       granted: false,
       requestedAccessMask: requested,
       remainingAccessMask: requested,
       grantedAccessMask: 0,
-      matchedAceIndexes,
+      matchedAceIndexes: [],
       reason: 'null-dacl-unsupported'
     };
   }
 
-  const token = new Set(input.tokenSids.map(normalizeSid));
+  const principalSid = normalizeSid(input.principalSid);
   const denyOnly = new Set((input.denyOnlySids || []).map(normalizeSid));
-  // A SID cannot simultaneously be enabled and deny-only in one token group list.
-  for (const sid of denyOnly) token.delete(sid);
-  token.add(normalizeSid(input.principalSid));
+  // The principal itself is always an enabled token SID; a SID cannot
+  // simultaneously be enabled and deny-only in one token group list.
+  denyOnly.delete(principalSid);
+  const enabled = new Set(input.tokenSids.map(normalizeSid));
+  for (const sid of denyOnly) enabled.delete(sid);
+  enabled.add(principalSid);
   const ownerSid = input.descriptor.ownerSid ? normalizeSid(input.descriptor.ownerSid) : undefined;
-  const isOwner = !!ownerSid && token.has(ownerSid);
-  const objectTypeGuids = new Set(
-    [...(input.objectTypePath || []), ...(input.objectTypeGuid ? [input.objectTypeGuid] : [])]
-      .map(normalizeGuid)
-  );
-  const aces = [...input.descriptor.dacl, ...(input.inheritedAces || [])];
+  const isOwner = !!ownerSid && enabled.has(ownerSid);
 
+  const aces = [...input.descriptor.dacl, ...(input.inheritedAces || [])];
   // OWNER RIGHTS replaces the implicit READ_CONTROL and WRITE_DAC grants.
   // WRITE_OWNER remains an implicit owner right under the AD DS access check.
   const ownerRightsAcePresent = aces.some(ace =>
@@ -145,56 +120,75 @@ export function evaluateDirectoryAccess(input: AccessCheckInput): AccessCheckRes
     && normalizeSid(ace.trusteeSid) === OWNER_RIGHTS_SID
     && !ace.propagationFlags.includes('inherit-only')
   );
-  let ownerImplicitMask = 0;
-  if (isOwner) {
-    ownerImplicitMask = DirectoryAccessMask.WriteOwner;
-    if (!ownerRightsAcePresent) {
-      ownerImplicitMask |= DirectoryAccessMask.ReadControl | DirectoryAccessMask.WriteDacl;
-    }
-  }
+  const ownerImplicitMask = ownerRightsAcePresent
+    ? DirectoryAccessMask.WriteOwner
+    : DirectoryAccessMask.ReadControl | DirectoryAccessMask.WriteDacl
+      | DirectoryAccessMask.WriteOwner;
 
-  let granted = requested & ownerImplicitMask;
-  let denied = 0;
-  let deniedByAceIndex: number | undefined;
-
+  const srmAces: SrmAce[] = [];
+  const originalIndexes: number[] = [];
   for (let index = 0; index < aces.length; index += 1) {
     const ace = aces[index];
-    if (ace.aceType === 'audit' || ace.propagationFlags.includes('inherit-only')) continue;
-    if (!aceMatches(ace, token, denyOnly, input.object, isOwner, objectTypeGuids)) continue;
-
-    const aceMask = mapGenericRights(ace.accessMask);
-    const relevant = requested & aceMask;
-    if (!relevant) continue;
-
-    if (ace.aceType === 'deny') {
-      const newlyDenied = relevant & ~granted & ~denied;
-      if (newlyDenied) {
-        denied |= newlyDenied;
-        matchedAceIndexes.push(index);
-        if (deniedByAceIndex === undefined) deniedByAceIndex = index;
-      }
-      continue;
+    if (ace.aceType === 'audit') continue;
+    const trusteeSid = normalizeSid(ace.trusteeSid);
+    let sid: string;
+    if (trusteeSid === OWNER_RIGHTS_SID) {
+      // Matches the owner only; for anyone else the ACE never applies.
+      if (!isOwner) continue;
+      sid = principalSid;
+    } else if (trusteeSid === PRINCIPAL_SELF_SID) {
+      if (!input.object.objectSid) continue;
+      sid = normalizeSid(input.object.objectSid);
+    } else {
+      sid = trusteeSid;
     }
-
-    const newlyGranted = relevant & ~denied & ~granted;
-    if (newlyGranted) {
-      granted |= newlyGranted;
-      matchedAceIndexes.push(index);
-    }
+    srmAces.push({
+      sid,
+      type: ace.aceType,
+      mask: mapGenericMask(ace.accessMask, 'directory'),
+      inheritOnly: ace.propagationFlags.includes('inherit-only'),
+      inherited: ace.inherited,
+      ...(ace.objectTypeGuid ? { objectTypeGuid: ace.objectTypeGuid } : {})
+    });
+    originalIndexes.push(index);
   }
 
-  const grantedAccessMask = (requested & granted) >>> 0;
-  const remainingAccessMask = (requested & ~granted) >>> 0;
-  const isGranted = remainingAccessMask === 0;
-  const ownerGrantedEntireRequest = isOwner && requested !== 0 && (requested & ownerImplicitMask) === requested;
+  const subject = subjectFromSids({
+    userSid: principalSid,
+    enabledSids: [...enabled].filter(sid => sid !== principalSid),
+    denyOnlySids: [...denyOnly]
+  });
+  const decision = srmAccessCheck(subject, {
+    ownerSid: ownerSid ?? null,
+    dacl: srmAces
+  }, input.requestedAccessMask, {
+    order: 'stored',
+    evaluation: 'accumulate',
+    genericObjectType: 'directory',
+    objectTypeGuids: [...(input.objectTypePath || []),
+      ...(input.objectTypeGuid ? [input.objectTypeGuid] : [])],
+    // The owner may be the user SID or an enabled token group; both
+    // SRM owner paths carry the same directory implicit mask. A
+    // deny-only owner group is not enabled, so it grants nothing.
+    ownerImplicitMask,
+    ownerGroupImplicitMask: ownerImplicitMask,
+    skipMandatoryCheck: true
+  });
 
+  const matchedAceIndexes = decision.trace
+    .filter(entry => entry.matched)
+    .map(entry => originalIndexes[entry.index]);
+  const ownerGrantedEntireRequest = isOwner && requested !== 0
+    && (requested & ownerImplicitMask) === requested;
   return {
-    granted: isGranted,
+    granted: decision.granted,
     requestedAccessMask: requested,
-    remainingAccessMask,
-    grantedAccessMask,
+    remainingAccessMask: decision.remainingMask,
+    grantedAccessMask: decision.grantedMask,
     matchedAceIndexes,
-    ...(deniedByAceIndex !== undefined ? { deniedByAceIndex } : {}),
-    reason: isGranted ? (ownerGrantedEntireRequest ? 'owner-rights' : 'granted') : 'denied'
+    ...(decision.deniedByAceIndex !== undefined
+      ? { deniedByAceIndex: originalIndexes[decision.deniedByAceIndex] } : {}),
+    reason: decision.granted
+      ? (ownerGrantedEntireRequest ? 'owner-rights' : 'granted') : 'denied'
   };
 }

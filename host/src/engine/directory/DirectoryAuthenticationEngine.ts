@@ -7,6 +7,7 @@ import { KerberosKeyVault, type KerberosKeyReference, type KerberosKeyScope } fr
 import { accountControlVersion, isDirectoryAuthContextCurrent, localKerberosController } from './session-validation';
 import { DEFAULT_ACCOUNT_LOCKOUT_POLICY, evaluateAccountLockout, recordBadPassword, type AccountLockoutPolicy, type AccountLockoutState } from './AccountLockoutPolicy';
 import { decodeSecurityTemplateBase64 } from './SecurityTemplateFile';
+import { denyOnlySidsFromGroups } from '../security/SecurityReferenceMonitor';
 
 export interface DirectoryAuthContext {
   labId: string;
@@ -19,8 +20,13 @@ export interface DirectoryAuthContext {
   principalObjectId: string;
   principalSid: string;
   tokenSids: string[];
-  /** Optional host-derived token groups carrying SE_GROUP_USE_FOR_DENY_ONLY. */
-  denyOnlySids?: string[];
+  /** Token groups carrying SE_GROUP_USE_FOR_DENY_ONLY in the DC-side
+   *  token for this session: derived from the PAC authorization-group
+   *  attributes on a Kerberos bind, empty on a password bind where
+   *  the DC builds the token from current membership. The caller
+   *  machine's interactive UAC filtering does not propagate into
+   *  this network-logon token, so it is never copied from there. */
+  denyOnlySids: string[];
   authenticationType: 'password' | 'kerberos';
   // Host-private, never serialized to the Runtime.
   credentialRefId: string;
@@ -146,6 +152,9 @@ export interface JoinCredentialProof {
   principalObjectId: string;
   principalSid: string;
   tokenSids: string[];
+  /** Password proof: the DC-side token is built from membership, so
+   *  no group is deny-only. */
+  denyOnlySids: string[];
   credentialRefId: string;
   controlVersion: number;
 }
@@ -175,7 +184,8 @@ export function resolveJoinPrincipal(lab: LabRecord, domainId: string, dcId: str
   if (uac === null || (uac & ACCOUNT_DISABLED) !== 0 || !user.objectSid || user.credentialRef?.purpose !== 'directory-user-password') return null;
   return { reference: user.credentialRef, proof: {
     principalObjectId: user.id, principalSid: user.objectSid,
-    tokenSids: buildTokenSids(lab, user, domain.domainSid, replica.id), credentialRefId: user.credentialRef.id,
+    tokenSids: buildTokenSids(lab, user, domain.domainSid, replica.id), denyOnlySids: [],
+    credentialRefId: user.credentialRef.id,
     controlVersion: accountControlVersion(replica, user)
   } };
 }
@@ -670,6 +680,9 @@ export class DirectoryAuthenticationEngine {
       domainControllerMachineId: dc.machineId, domainControllerRuntimeId: dcFacts.runtimeId, domainId: domain.id,
       principalObjectId: user.id, principalSid: user.objectSid || '',
       tokenSids: buildTokenSids(lab, user, domain.domainSid, replica.id),
+      // Password bind: the DC builds the token from current
+      // membership; every group in it is enabled.
+      denyOnlySids: [],
       authenticationType: 'password', credentialRefId: user.credentialRef.id,
       accountControlVersion: accountControlVersion(replica, user),
       sessionId, issuedAt, expiresAt: issuedAt + this.sessionTtlMs
@@ -695,7 +708,12 @@ export class DirectoryAuthenticationEngine {
   }
 
   async authenticateKerberos(
-    labId: string, callerMachineId: string, runtimeId: string, principalSid: string
+    labId: string, callerMachineId: string, runtimeId: string, principalSid: string,
+    /** PAC authorization groups from the verified service ticket,
+     *  when the caller verified one (LDAP SASL bind). Their
+     *  SE_GROUP_USE_FOR_DENY_ONLY attributes carry into the session;
+     *  callers without a PAC (interactive logon lookup) omit it. */
+    authorizationGroups?: readonly { sid: string; attributes: number }[]
   ): Promise<DirectoryAuthenticationResult> {
     if (typeof principalSid !== 'string' || !/^S-1-(?:[0-9]+-)*[0-9]+$/i.test(principalSid)) {
       return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
@@ -770,6 +788,7 @@ export class DirectoryAuthenticationEngine {
       domainControllerMachineId: dc.machineId, domainControllerRuntimeId: dcFacts.runtimeId, domainId: domain.id,
       principalObjectId: user.id, principalSid: user.objectSid || '',
       tokenSids: buildTokenSids(lab, user, domain.domainSid, replica.id),
+      denyOnlySids: denyOnlySidsFromGroups(authorizationGroups),
       authenticationType: 'kerberos', credentialRefId: user.credentialRef.id,
       accountControlVersion: accountControlVersion(replica, user),
       sessionId, issuedAt, expiresAt: issuedAt + this.sessionTtlMs
