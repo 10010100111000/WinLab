@@ -22,6 +22,8 @@ import { WINDOWS_LSA_LAB } from './windows-lsa';
 import { WINDOWS_LOGON_TYPES_LAB } from './windows-logon-types';
 import { WINDOWS_LOGON_SESSION_LAB } from './windows-logon-session';
 import { WINDOWS_IMPERSONATION_LAB } from './windows-impersonation';
+import { WINDOWS_SHARE_NTFS_LAB } from './windows-share-ntfs';
+import { WINDOWS_RPC_LAB } from './windows-rpc';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -52,7 +54,9 @@ export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_LSA_LAB,
   WINDOWS_LOGON_TYPES_LAB,
   WINDOWS_LOGON_SESSION_LAB,
-  WINDOWS_IMPERSONATION_LAB
+  WINDOWS_IMPERSONATION_LAB,
+  WINDOWS_SHARE_NTFS_LAB,
+  WINDOWS_RPC_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;

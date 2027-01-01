@@ -981,7 +981,11 @@
       const target = p.ComputerName || WS.sys.name;
       if (p.TraceRoute) ctx.throw({ message: 'Traceroute requires routed network forwarding, which is not implemented.', category: 'NotImplemented', exception: 'NotSupportedException', id: 'NotSupported,Test-NetConnection' });
       let destIp = target;
-      if (!U.isValidIp(target)) {
+      const localTarget = target.toLowerCase() === WS.sys.name.toLowerCase()
+        || target === '127.0.0.1' || target.toLowerCase() === 'localhost'
+        || (WS.net.adapter() && target === WS.net.adapter().ip);
+      if (localTarget) destIp = WS.net.adapter() ? WS.net.adapter().ip : '127.0.0.1';
+      else if (!U.isValidIp(target)) {
         const dnsRes = WS.protocol?.dns?.resolve ? await WS.protocol.dns.resolve(target, 'A') : null;
         const addr = dnsRes?.ok && dnsRes.result?.answers?.find(a => a.type === 'A' && U.isValidIp(a.data))?.data;
         if (!addr) {
@@ -995,6 +999,20 @@
       const port = p.Port || (p.CommonTCPPort ? COMMON_TCP_PORTS[String(p.CommonTCPPort).toUpperCase()] : 0);
       if (port) {
         let tcpOk = false;
+        if (localTarget && WS.rpcLab) {
+          // Loopback server: the port answers only when a real
+          // listener is registered and the teaching network state
+          // does not block the dynamic endpoint.
+          const listening = WS.rpcLab.listeningPorts().some(r => r.localPort === port);
+          tcpOk = listening && !(WS.rpcLab.netState.endpointBlocked && port !== 135 && port !== 445);
+          if (WS.rpcLab) WS.rpcLab.record('test-netconnection', target + ':' + port, tcpOk,
+            ctx.session.identity || WS.session, { port, tcpTestSucceeded: tcpOk });
+          if (p.InformationLevel === 'Quiet') { ctx.out(tcpOk); return; }
+          ctx.out(psobj('TestNetConnectionResult', {
+            ComputerName: target, RemoteAddress: destIp, RemotePort: port,
+            TcpTestSucceeded: tcpOk }));
+          return;
+        }
         try {
           const probe = WS.context?.network?.execute
             ? await WS.context.network.execute(WS.context.labId, WS.context.machineId, { engine: 'network', operation: 'tcp.probe', target: { machineId: WS.context.machineId }, arguments: { destination: destIp, port } })
@@ -1611,6 +1629,7 @@
   const smbErr = (ctx, msg, code, category = 'NotSpecified') => cimError(ctx, msg, { cls: 'MSFT_SMBShare', ns: 'ROOT/Microsoft/Windows/SMB', code, category });
   cmdlet({ name: 'Get-SmbShare', module: SMB, version: '2.0.0.0', synopsis: 'Retrieves the Server Message Block (SMB) shares on the computer.', params: { Name: { type: 'string[]', pos: 0, pipe: 'name' }, Special: { type: 'bool' } },
     process(ctx, p) {
+      if (WS.smbLab) WS.smbLab.record('get-smb-share', (p.Name || ['*']).join(','), true, ctx.session.identity || WS.session);
       for (const n of p.Name || ['*']) {
         const hits = WS.smb.shares().filter(s => wild(n, s.name));
         if (!hits.length && !hasWild(n)) notFound(ctx, 'MSFT_SMBShare', 'Name', n);
@@ -1644,7 +1663,7 @@
       WS.smb.setShare(s.name, { ...(p.Description != null ? { description: p.Description } : {}), ...(p.FolderEnumerationMode ? { folderEnumerationMode: p.FolderEnumerationMode } : {}), ...(p.CachingMode ? { cachingMode: p.CachingMode } : {}), ...(p.ConcurrentUserLimit != null ? { concurrentUserLimit: p.ConcurrentUserLimit } : {}), ...(p.EncryptData != null ? { encryptData: !!p.EncryptData } : {}) });
     } });
   cmdlet({ name: 'Get-SmbShareAccess', module: SMB, version: '2.0.0.0', params: { Name: { type: 'string[]', pos: 0, mandatory: true, pipe: 'name' } },
-    process(ctx, p) { for (const n of p.Name) { const s = WS.smb.get(n); if (!s) { notFound(ctx, 'MSFT_SMBShare', 'Name', n); continue; } s.access.forEach(a => ctx.out(accessObj(s, a))); } } });
+    process(ctx, p) { for (const n of p.Name) { const s = WS.smb.get(n); if (!s) { notFound(ctx, 'MSFT_SMBShare', 'Name', n); continue; } if (WS.smbLab) WS.smbLab.record('get-smb-share-access', s.name, true, ctx.session.identity || WS.session); s.access.forEach(a => ctx.out(accessObj(s, a))); } } });
   const accessCmd = (name, fn, needRight) => cmdlet({ name, module: SMB, version: '2.0.0.0', shouldProcess: true, impact: 'High',
     params: { Name: { pos: 0, mandatory: true, pipe: 'name' }, AccountName: { type: 'string[]', mandatory: true }, ...(needRight ? { AccessRight: { type: 'enum', values: ['Full', 'Change', 'Read', 'Custom'], enumType: 'Microsoft.PowerShell.Cmdletization.GeneratedTypes.SmbShare.ShareAccessRight' } } : {}), Force: { type: 'switch' } },
     async process(ctx, p) {
@@ -1654,6 +1673,8 @@
       for (const a of p.AccountName) if (!(await accountExists(a))) return smbErr(ctx, 'No mapping between account names and security IDs was done.', 1332);
       if (!p.Force && !(await ctx.confirm('Modify', `*,${s.name}`, { impact: 'High', query: `Are you sure you want to perform this action?\nPerforming operation 'Modify' on Target '*,${s.name}'.` }))) return;
       for (const a of p.AccountName) fn(s.name, a, p.AccessRight);
+      if (WS.smbLab) WS.smbLab.record(name.toLowerCase(), s.name, true, ctx.session.identity || WS.session,
+        { accounts: p.AccountName, accessRight: p.AccessRight || null });
       WS.smb.get(s.name).access.forEach(a => ctx.out(accessObj(s, a)));
     } });
   accessCmd('Grant-SmbShareAccess', (n, a, r) => WS.smb.grantAccess(n, a, r), true);
@@ -1705,6 +1726,9 @@
   cmdlet({ name: 'Get-SmbSession', module: SMB, version: '2.0.0.0',
     process(ctx) {
       const rows = WS.sec && WS.sec.smbConnections ? WS.sec.smbConnections() : [];
+      if (WS.smbLab) WS.smbLab.record('get-smb-session', 'Get-SmbSession', true,
+        ctx.session.identity || WS.session,
+        { sessions: rows.map(c => ({ sessionId: c.sessionId, clientUserName: c.clientUserName })) });
       if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-smb-session', 'Get-SmbSession',
         true, ctx.session.identity || WS.session,
         { sessions: rows.map(c => ({ sessionId: c.sessionId, clientUserName: c.clientUserName,
@@ -1717,6 +1741,8 @@
   cmdlet({ name: 'Get-SmbConnection', module: SMB, version: '2.0.0.0',
     process(ctx) {
       const rows = WS.sec && WS.sec.smbConnections ? WS.sec.smbConnections() : [];
+      if (WS.rpcLab) WS.rpcLab.record('get-smb-connection', 'Get-SmbConnection', true,
+        ctx.session.identity || WS.session);
       if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-smb-connection', 'Get-SmbConnection',
         true, ctx.session.identity || WS.session,
         { connections: rows.map(c => ({ serverName: c.serverName, shareName: c.shareName,
@@ -1727,5 +1753,38 @@
         ContinuouslyAvailable: false, Encrypted: false, Signed: true }));
     } });
 
+  cmdlet({ name: 'Get-SmbOpenFile', module: SMB, version: '2.0.0.0',
+    synopsis: 'Retrieves information about files that are open on the SMB server.',
+    process(ctx) {
+      const rows = (WS.fs.listOpenHandles ? WS.fs.listOpenHandles() : [])
+        .filter(h => h.smb);
+      if (WS.smbLab) WS.smbLab.record('get-smb-open-file', 'Get-SmbOpenFile', true,
+        ctx.session.identity || WS.session,
+        { openFiles: rows.map(h => ({ fileId: h.id, sessionId: h.smb.sessionId, path: h.path })) });
+      for (const h of rows) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbOpenFile', {
+        FileId: h.id, SessionId: h.smb.sessionId, Path: h.path,
+        ShareRelativePath: h.path.replace(/^\\\\[^\\]+\\[^\\]+\\?/, ''),
+        ClientUserName: h.smb.userName, ClientComputerName: WS.sys.name }));
+    } });
+  cmdlet({ name: 'Get-NetTCPConnection', module: 'NetTCPIP',
+    synopsis: 'Gets TCP connections.',
+    params: { State: { type: 'enum', values: ['Listen', 'Established', 'Bound', 'CloseWait', 'TimeWait'] },
+      LocalPort: { type: 'int[]' }, OwningProcess: { type: 'int[]' } },
+    process(ctx, p) {
+      const rows = WS.rpcLab ? WS.rpcLab.listeningPorts() : [];
+      if (WS.rpcLab) WS.rpcLab.record('get-nettcpconnection',
+        'State=' + (p.State || '*') + ' LocalPort=' + ((p.LocalPort || ['*']).join(',')), true,
+        ctx.session.identity || WS.session,
+        { ports: rows.map(r => r.localPort) });
+      for (const r of rows) {
+        if (p.State && r.state.toLowerCase() !== String(p.State).toLowerCase()) continue;
+        if (p.LocalPort && !p.LocalPort.includes(r.localPort)) continue;
+        if (p.OwningProcess && !p.OwningProcess.includes(r.owningProcess)) continue;
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetTCPConnection', {
+          LocalAddress: r.localAddress, LocalPort: r.localPort,
+          RemoteAddress: '0.0.0.0', RemotePort: 0, State: r.state,
+          OwningProcess: r.owningProcess }));
+      }
+    } });
   PS.helpers.accountExists = accountExists;
 })();

@@ -1437,7 +1437,24 @@
   cmdlet({ name: 'Get-Service', module: MGMT, synopsis: 'Gets the services on a local or remote computer.',
     params: { Name: svcParams.Name, DisplayName: svcParams.DisplayName, InputObject: svcParams.InputObject, ComputerName: { type: 'string[]', alias: ['Cn'] }, DependentServices: { type: 'switch', alias: ['DS'] }, RequiredServices: { type: 'switch', alias: ['SDO', 'ServicesDependedOn'] }, Include: svcParams.Include, Exclude: svcParams.Exclude },
     process(ctx, p) {
+      if (p.ComputerName && p.ComputerName.length
+        && !p.ComputerName.every(c => c.toLowerCase() === WS.sys.name.toLowerCase() || c === '.')) {
+        // Remote service query goes through the svcctl RPC interface.
+        const target = p.ComputerName[0];
+        const identity = ctx.session.identity || WS.session;
+        const r = WS.rpcLab ? WS.rpcLab.call({ target,
+          uuid: '367abb81-9844-35f1-ad32-98f038001003', version: '2.0',
+          protocol: 'ncacn_np', operation: 'EnumServicesStatus', identity })
+          : { ok: false, code: 1722, message: 'The RPC server is unavailable.' };
+        if (WS.rpcLab) WS.rpcLab.record('get-service-remote', target, r.ok, identity,
+          { callId: r.trace && r.trace.id, code: r.ok ? 0 : r.code });
+        if (!r.ok) ctx.throw({ message: `Cannot open Service Control Manager on computer '${target}'. This operation might require other privileges. ${r.message}`,
+          category: 'PermissionDenied', exception: 'InvalidOperationException',
+          id: 'GetServiceError,Microsoft.PowerShell.Commands.GetServiceCommand' });
+      }
       for (const s of findServices(ctx, p, 'GetService')) {
+        if (WS.rpcLab) WS.rpcLab.record('get-service', s.name + '|' + s.status, true,
+          ctx.session.identity || WS.session);
         recordQuery(ctx, 'get-service', s.name
           + (p.DependentServices ? '|DependentServices' : '')
           + (p.RequiredServices ? '|RequiredServices' : ''));
@@ -1913,6 +1930,12 @@
         (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
         { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId),
           eventData: WS.evt.list('Security').filter(e => (e.id === 4624 || e.id === 4625) && out.some(o => o.RecordId === e.record)).map(e => e.data || {}) });
+      if (WS.smbLab) WS.smbLab.record('get-winevent', (ids ? ids.join(',') : 'all'),
+        out.length > 0, ctx.session.identity || WS.session,
+        { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
+      if (WS.rpcLab) WS.rpcLab.record('get-winevent', (ids ? ids.join(',') : 'all'),
+        out.length > 0, ctx.session.identity || WS.session,
+        { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
       out.sort((a, b) => b.TimeCreated - a.TimeCreated || b.RecordId - a.RecordId);
       if (p.Oldest) out.reverse();
       const sliced = p.MaxEvents ? out.slice(0, p.MaxEvents) : out;
@@ -2298,7 +2321,7 @@
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogonSession', cimView(['LogonId', 'LogonType', 'StartTime', 'AuthenticationPackage']));
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LoggedOnUser', cimView(['Antecedent', 'Dependent']));
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', cimView(['DeviceID', 'Name', 'Caption', 'MaxClockSpeed', 'SocketDesignation', 'Manufacturer']));
-  const cimCmd = (name, module, cls) => cmdlet({ name, module, cls, params: { ClassName: { pos: 0, mandatory: true, alias: ['Class'] }, Filter: {}, Property: { type: 'string[]' }, ComputerName: { type: 'string[]' }, Namespace: {} },
+  const cimCmd = (name, module, cls) => cmdlet({ name, module, cls, params: { ClassName: { pos: 0, mandatory: true, alias: ['Class'] }, Filter: {}, Property: { type: 'string[]' }, ComputerName: { type: 'string[]' }, Namespace: {}, CimSession: { type: 'object' } },
     process(ctx, p) {
       if ((p.ClassName.toLowerCase() === 'win32_useraccount')
         && (WS.sys.isDC() || p.ComputerName != null)) {
@@ -2319,6 +2342,41 @@
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-ciminstance',
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
+      // Remote CIM/WMI: DCOM transport through the RPC registry, or
+      // an explicit CIM session (DCOM or WS-Man) created earlier.
+      const remoteComputer = p.ComputerName && p.ComputerName[0]
+        && p.ComputerName[0].toLowerCase() !== WS.sys.name.toLowerCase()
+        ? p.ComputerName[0] : (p.ComputerName && p.ComputerName[0] ? p.ComputerName[0] : null);
+      if (p.CimSession || remoteComputer) {
+        if (!/win32_operatingsystem/i.test(p.ClassName) || !WS.rpcLab) {
+          ctx.throw({ message: 'Remote CIM queries for this class are not implemented in WinLab.',
+            category: 'NotImplemented', exception: 'NotSupportedException',
+            id: 'NotSupported,' + cls });
+        }
+        const identity = ctx.session.identity || WS.session;
+        let result;
+        if (p.CimSession) {
+          const sid = p.CimSession.__cimSessionId != null ? p.CimSession.__cimSessionId : p.CimSession.Id;
+          const r = WS.rpcLab.cim.query(sid, identity);
+          if (!r.ok) ctx.throw({ message: r.message, category: 'InvalidOperation',
+            exception: 'CimException', id: 'HRESULT 0x800706ba,' + cls });
+          result = r.result;
+        } else {
+          const r = WS.rpcLab.call({ target: remoteComputer,
+            uuid: 'f309ad18-d86a-11d0-a075-00c04fb68820', version: '0.0',
+            operation: 'Win32_OperatingSystem', identity });
+          WS.rpcLab.record(name.toLowerCase() + '-remote', remoteComputer, r.ok, identity,
+            { callId: r.trace.id, code: r.ok ? 0 : r.code });
+          if (!r.ok) ctx.throw({ message: 'The RPC server is unavailable. (Exception from HRESULT: 0x800706BA)',
+            category: 'InvalidOperation', exception: 'COMException',
+            id: 'GetWMICOMException,' + cls });
+          result = r.result;
+        }
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_OperatingSystem',
+          { CSName: result.CSName, Caption: result.Caption, Version: result.Version,
+            BuildNumber: result.BuildNumber || '' }));
+        return;
+      }
       let items = f();
       if (p.Filter) { const m = p.Filter.match(/^\s*(\w+)\s*=\s*['"]?([^'"]*)['"]?\s*$/); if (m) items = items.filter(o => toStr(getProp(o, m[1])).toLowerCase() === m[2].toLowerCase()); }
       ctx.outMany(items);
@@ -2327,6 +2385,38 @@
   cimCmd('Get-WmiObject', MGMT, 'Microsoft.PowerShell.Commands.GetWmiObjectCommand');
   PS.aliases.gwmi = 'Get-WmiObject';
   PS.aliases.gcim = 'Get-CimInstance';
+  cmdlet({ name: 'New-CimSessionOption', module: 'CimCmdlets',
+    params: { Protocol: { type: 'enum', values: ['Dcom', 'Wsman'] } },
+    process(ctx, p) {
+      ctx.out(psobj('Microsoft.Management.Infrastructure.Options.CimSessionOptions',
+        { Protocol: p.Protocol || 'Wsman', __cimProtocol: p.Protocol || 'Wsman' }));
+    } });
+  cmdlet({ name: 'New-CimSession', module: 'CimCmdlets',
+    params: { ComputerName: { pos: 0 }, SessionOption: { type: 'object' } },
+    process(ctx, p) {
+      const protocol = p.SessionOption && (p.SessionOption.__cimProtocol || p.SessionOption.Protocol) || 'Wsman';
+      const r = WS.rpcLab ? WS.rpcLab.cim.newSession({ computer: p.ComputerName || WS.sys.name,
+        protocol, identity: ctx.session.identity || WS.session })
+        : { ok: false, message: 'CIM sessions are not available.' };
+      if (!r.ok) ctx.throw({ message: r.message, category: 'InvalidOperation',
+        exception: 'CimException', id: 'HRESULT 0x800706ba,Microsoft.Management.Infrastructure.CimCmdlets.NewCimSessionCommand' });
+      ctx.out(psobj('Microsoft.Management.Infrastructure.CimSession',
+        { Id: r.session.id, ComputerName: r.session.computer, Protocol: r.session.protocol,
+          __cimSessionId: r.session.id }));
+    } });
+  cmdlet({ name: 'Remove-CimSession', module: 'CimCmdlets',
+    params: { CimSession: { pos: 0, type: 'object', pipe: 'value' } },
+    process(ctx, p) {
+      const sid = p.CimSession && (p.CimSession.__cimSessionId != null
+        ? p.CimSession.__cimSessionId : p.CimSession.Id);
+      if (WS.rpcLab) WS.rpcLab.cim.removeSession(sid, ctx.session.identity || WS.session);
+    } });
+  cmdlet({ name: 'Get-CimSession', module: 'CimCmdlets', params: {},
+    process(ctx) {
+      const rows = WS.rpcLab ? WS.rpcLab.cim.sessions().filter(x => x.state === 'Connected') : [];
+      ctx.outMany(rows.map(x => psobj('Microsoft.Management.Infrastructure.CimSession',
+        { Id: x.id, ComputerName: x.computer, Protocol: x.protocol, __cimSessionId: x.id })));
+    } });
   cmdlet({ name: 'Get-CimAssociatedInstance', module: 'CimCmdlets',
     params: { InputObject: { type: 'object', pipe: 'value', mandatory: true },
       Association: { type: 'string' }, ResultClassName: { type: 'string' } },

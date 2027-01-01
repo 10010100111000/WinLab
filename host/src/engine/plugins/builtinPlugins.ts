@@ -23,6 +23,8 @@ import { LSA_LAB_CHECK, checkLsaLab } from '../validation/LsaLabCheck';
 import { LOGON_TYPES_LAB_CHECK, checkLogonTypesLab } from '../validation/LogonTypesLabCheck';
 import { LOGON_SESSION_LAB_CHECK, checkLogonSessionLab } from '../validation/LogonSessionLabCheck';
 import { IMPERSONATION_LAB_CHECK, checkImpersonationLab } from '../validation/ImpersonationLabCheck';
+import { SHARE_NTFS_LAB_CHECK, checkShareNtfsLab } from '../validation/ShareNtfsLabCheck';
+import { RPC_LAB_CHECK, checkRpcLab } from '../validation/RpcLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -504,6 +506,8 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(LOGON_TYPES_LAB_CHECK)) registry.registerCheckHandler(LOGON_TYPES_LAB_CHECK, checkLogonTypesLab, 'local-sam');
   if (!registry.getCheckHandler(LOGON_SESSION_LAB_CHECK)) registry.registerCheckHandler(LOGON_SESSION_LAB_CHECK, checkLogonSessionLab, 'local-sam');
   if (!registry.getCheckHandler(IMPERSONATION_LAB_CHECK)) registry.registerCheckHandler(IMPERSONATION_LAB_CHECK, checkImpersonationLab, 'local-sam');
+  if (!registry.getCheckHandler(SHARE_NTFS_LAB_CHECK)) registry.registerCheckHandler(SHARE_NTFS_LAB_CHECK, checkShareNtfsLab, 'local-sam');
+  if (!registry.getCheckHandler(RPC_LAB_CHECK)) registry.registerCheckHandler(RPC_LAB_CHECK, checkRpcLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

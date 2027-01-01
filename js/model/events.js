@@ -226,6 +226,7 @@
     { guid: '0CCE921F-69AE-11D9-BED3-505054503030', name: 'Kernel Object', category: 'Object Access', legacy: 'AuditObjectAccess' },
     { guid: '0CCE9220-69AE-11D9-BED3-505054503030', name: 'SAM', category: 'Object Access', legacy: 'AuditObjectAccess' },
     { guid: '0CCE9224-69AE-11D9-BED3-505054503030', name: 'File Share', category: 'Object Access', legacy: 'AuditObjectAccess' },
+    { guid: '0CCE9225-69AE-11D9-BED3-505054503030', name: 'Detailed File Share', category: 'Object Access', legacy: 'AuditObjectAccess' },
     { guid: '0CCE9226-69AE-11D9-BED3-505054503030', name: 'Handle Manipulation', category: 'Object Access', legacy: 'AuditObjectAccess' },
     { guid: '0CCE9215-69AE-11D9-BED3-505054503030', name: 'Logon', category: 'Logon/Logoff', legacy: 'AuditLogonEvents' },
     { guid: '0CCE9216-69AE-11D9-BED3-505054503030', name: 'Logoff', category: 'Logon/Logoff', legacy: 'AuditLogonEvents' },
@@ -277,6 +278,11 @@
     }
     if (eventId === 4656 || eventId === 4663 || eventId === 4670) {
       const mode = auditSubcategoryMode('File System');
+      const bit = outcome === 'failure' ? 2 : 1;
+      if ((mode & bit) === 0) return null;
+    }
+    if (eventId === 5140 || eventId === 5145) {
+      const mode = auditSubcategoryMode(eventId === 5140 ? 'File Share' : 'Detailed File Share');
       const bit = outcome === 'failure' ? 2 : 1;
       if ((mode & bit) === 0) return null;
     }

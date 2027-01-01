@@ -129,6 +129,95 @@
     if (WS.evt && WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 3);
   }
 
+  function seedShareNtfs() {
+    const users = WS.sam.users(), groups = WS.sam.groups();
+    const byName = (list, n) => list.find(x => x.name.toLowerCase() === n);
+    const alice = byName(users, 'alice'), bob = byName(users, 'bob');
+    const readers = byName(groups, 'reportreaders'), editors = byName(groups, 'reporteditors');
+    if (!alice || !bob || !readers || !editors)
+      throw new Error('Missing SAM principals for ' + WS.context.labId);
+    const ace = (sid, rights, oi = true, ci = true) => ({ sid, type: 'allow', rights,
+      oi, ci, inherited: false });
+    const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
+    const sacl = [
+      { sid: 'S-1-5-11', type: 'success', rights: 'RD,WD,DE', oi: true, ci: true, inherited: false },
+      { sid: 'S-1-5-11', type: 'failure', rights: 'RD,WD,DE', oi: true, ci: true, inherited: false }
+    ];
+    const base = 'C:\\WinLab\\ShareLab';
+    WS.fs.withIdentitySync(system(), () => {
+      for (const dir of [base, base + '\\Reports', base + '\\Reports\\DeleteDemo', base + '\\Reports\\DeleteDemo\\ByFile', base + '\\Reports\\DeleteDemo\\ByParent',
+        base + '\\CaseA', base + '\\CaseB', base + '\\CaseC'])
+        WS.fs.mkdir(dir, null, { existOk: true });
+      const file = (path, text) => { if (!WS.fs.exists(path)) WS.fs.writeFile(path, text); };
+      file(base + '\\Reports\\notice.txt', 'WinLab Lab 27 notice: ReportReaders may read; ReportEditors may change.\r\n');
+      file(base + '\\Reports\\draft.txt', 'WinLab Lab 27 draft with its own explicit DACL.\r\n');
+      file(base + '\\Reports\\DeleteDemo\\ByFile\\delete-by-file.txt', 'DELETE is granted on this file itself.\r\n');
+      file(base + '\\Reports\\DeleteDemo\\ByParent\\delete-by-parent.txt', 'FILE_DELETE_CHILD is granted on the parent directory.\r\n');
+      file(base + '\\CaseA\\target.txt', 'Case A target.\r\n');
+      file(base + '\\CaseB\\target.txt', 'Case B target.\r\n');
+      file(base + '\\CaseC\\open.txt', 'Case C open file.\r\n');
+      file(base + '\\CaseC\\restricted.txt', 'Case C restricted file.\r\n');
+      const set = (path, aces, withSacl) => WS.fs.setSecurity(path, null,
+        { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces,
+          ...(withSacl ? { saclProtected: true, sacl } : {}) });
+      set(base, [...mgmt, ace('S-1-5-32-545', 'RX')]);
+      set(base + '\\Reports', [...mgmt, ace(readers.sid, 'RX'), ace(editors.sid, 'M')], true);
+      set(base + '\\Reports\\notice.txt', [...mgmt, ace(readers.sid, 'R', false, false),
+        ace(editors.sid, 'M', false, false)], true);
+      set(base + '\\Reports\\draft.txt', [...mgmt, ace(readers.sid, 'R', false, false),
+        ace(editors.sid, 'M', false, false)], true);
+      // DeleteDemo: editors get FILE_DELETE_CHILD (DC) on the parent,
+      // DELETE (DE) only on delete-by-file.txt.
+      set(base + '\\Reports\\DeleteDemo', [...mgmt, ace(readers.sid, 'RX'),
+        ace(editors.sid, 'RX')], true);
+      // ByFile: no FILE_DELETE_CHILD on the parent; DELETE on the file.
+      set(base + '\\Reports\\DeleteDemo\\ByFile', [...mgmt, ace(readers.sid, 'RX'),
+        ace(editors.sid, 'RD,X', false, false)], true);
+      set(base + '\\Reports\\DeleteDemo\\ByFile\\delete-by-file.txt',
+        [...mgmt, ace(editors.sid, 'RD,DE', false, false)], true);
+      // ByParent: FILE_DELETE_CHILD on the parent; no DELETE on the file.
+      set(base + '\\Reports\\DeleteDemo\\ByParent', [...mgmt, ace(readers.sid, 'RX'),
+        ace(editors.sid, 'RD,X,DC', false, false)], true);
+      set(base + '\\Reports\\DeleteDemo\\ByParent\\delete-by-parent.txt',
+        [...mgmt, ace(editors.sid, 'RD', false, false)], true);
+      set(base + '\\CaseA', [...mgmt, ace(readers.sid, 'RX'), ace(editors.sid, 'M')], true);
+      set(base + '\\CaseA\\target.txt', [...mgmt, ace(readers.sid, 'R', false, false),
+        ace(editors.sid, 'M', false, false)], true);
+      set(base + '\\CaseB', [...mgmt, ace(readers.sid, 'RX'), ace(editors.sid, 'RX')], true);
+      set(base + '\\CaseB\\target.txt', [...mgmt, ace(readers.sid, 'R', false, false),
+        ace(editors.sid, 'R', false, false)], true);
+      set(base + '\\CaseC', [...mgmt, ace(readers.sid, 'RX'), ace(editors.sid, 'M')], true);
+      set(base + '\\CaseC\\open.txt', [...mgmt, ace(readers.sid, 'R', false, false),
+        ace(editors.sid, 'M', false, false)], true);
+      set(base + '\\CaseC\\restricted.txt', [...mgmt, ace(readers.sid, 'R', false, false),
+        ace(editors.sid, 'R', false, false)], true);
+    });
+    const host = WS.sys.name;
+    const share = (name, path, editorsRight) => {
+      if (WS.smb && !WS.smb.get(name)) WS.smb.newShare({ name, path,
+        description: 'WinLab Lab 27 ' + name,
+        access: [{ account: host + '\\ReportReaders', right: 'Read', type: 'Allow' },
+          { account: host + '\\ReportEditors', right: editorsRight, type: 'Allow' },
+          { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }] });
+    };
+    share('Reports', base + '\\Reports', 'Change');
+    share('CaseA', base + '\\CaseA', 'Read');
+    share('CaseB', base + '\\CaseB', 'Change');
+    share('CaseC', base + '\\CaseC', 'Change');
+    if (WS.evt && WS.evt.setAuditSubcategory) {
+      WS.evt.setAuditSubcategory('File Share', 3);
+      WS.evt.setAuditSubcategory('Detailed File Share', 3);
+      WS.evt.setAuditSubcategory('File System', 3);
+      WS.evt.setAuditSubcategory('Logon', 3);
+    }
+    if (WS.smbLab) WS.smbLab.publish();
+  }
+
+  function seedRpc() {
+    if (WS.evt && WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('Logon', 3);
+    if (WS.rpcLab) WS.rpcLab.publish();
+  }
+
   function bindLogonScope(auth, previousAuth) {
     const sec = WS.store.machineDomain('security');
     if (sec.logonScopeBound && !previousAuth) return;
@@ -168,7 +257,9 @@
     ['windows-privileges', seedPrivileges],
     ['windows-logon-types', seedLogonTypes],
     ['windows-logon-session', seedLogonSession],
-    ['windows-impersonation', seedImpersonation]
+    ['windows-impersonation', seedImpersonation],
+    ['windows-share-ntfs', seedShareNtfs],
+    ['windows-rpc', seedRpc]
   ]);
 
   function initialize(context) {
