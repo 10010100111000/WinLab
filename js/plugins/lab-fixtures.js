@@ -500,6 +500,22 @@
       WS.evt.setAuditSubcategory('Credential Validation', 3);
     }
     if (WS.fw && WS.fw.setNetworkCategory) WS.fw.setNetworkCategory('Private');
+    if (name === 'WS01') {
+      // Workgroup with no DNS server: the lesson connects to
+      // \\SERVER01\Reports and mstsc /v:SERVER01 by name. Real
+      // Windows would resolve the single label via LLMNR/NetBIOS
+      // broadcast on the LAN; the simulator's resolver only reads
+      // hosts/DNS, so seed the equivalent hosts entry.
+      WS.fs.withIdentitySync(system(), () => {
+        const hostsPath = 'C:\\Windows\\System32\\drivers\\etc\\hosts';
+        let hosts = '';
+        try { hosts = WS.fs.readFile(hostsPath); } catch (e) { hosts = ''; }
+        if (!/^\s*192\.168\.50\.10\s+SERVER01\s*$/im.test(hosts))
+          WS.fs.writeFile(hostsPath,
+            hosts.replace(/\s*$/, '') + '\r\n192.168.50.10 SERVER01\r\n');
+      });
+      return;
+    }
     if (name !== 'SERVER01') return;
     const users = WS.sam && WS.sam.users ? WS.sam.users() : [];
     const alice = users.find(u => u.name.toLowerCase() === 'alice');

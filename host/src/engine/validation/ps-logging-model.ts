@@ -18,6 +18,15 @@
  *   script blocks it deems suspicious, so "policy off" must never be
  *   taught as "absolutely no 4104". Benign teaching markers are not
  *   suspicious and produce nothing while the policy is off.
+ * - 4105/4106 (script block invocation start/complete) only when
+ *   ScriptBlockLogging is enabled AND its invocation-logging option
+ *   (EnableScriptBlockInvocationLogging, the "Log script block
+ *   invocation start / stop events" checkbox under the enabled
+ *   policy) is on. They are Verbose, tasks Starting/Stopping
+ *   Command, and carry only ScriptBlockId + RunspaceId — the block
+ *   text itself is the 4104 with the same ScriptBlockId. A 4105 is
+ *   written when invocation begins and its 4106 when it completes,
+ *   including when the block throws.
  * - Long script blocks split into MessageNumber/MessageTotal parts
  *   sharing one ScriptBlockId. The split threshold here is a labelled
  *   simulation parameter, not a claim about Windows internals.
@@ -74,6 +83,8 @@ export interface PsEventFact {
   time: string;
   log: string;
   source: string;
+  level?: string;
+  task?: string;
   /** System/Execution ProcessID (decimal), the publishing host process. */
   processId: number | null;
   data: Record<string, string>;
@@ -134,7 +145,7 @@ export interface PsLoggingSnapshot {
   policy?: PsLoggingPolicy & { original?: PsLoggingPolicy | null };
   policyTimeline?: PsLoggingPolicyEntry[];
   channels?: PsChannelFact[];
-  /** Operational 4103/4104, classic 400/403, Security 4688 subset. */
+  /** Operational 4103/4104/4105/4106, classic 400/403, Security 4688. */
   events?: PsEventFact[];
   invocations?: CmdletInvocationFact[];
   scriptBlocks?: ScriptBlockFact[];
@@ -238,6 +249,45 @@ export function buildScriptBlockEvents(f: ScriptBlockFacts): PsEventFact[] {
       Path: f.block.path
     }
   }));
+}
+
+export function scriptBlockInvocationLoggingApplies(
+  policy: PsLoggingPolicy | null
+): boolean {
+  const sb = policy?.scriptBlockLogging;
+  return !!sb?.enabled && sb.invocationLogging === true;
+}
+
+export interface ScriptBlockInvocationFacts {
+  policy: PsLoggingPolicy;
+  record: number;
+  time: string;
+  scriptBlockId: string;
+  runspaceId: string;
+  processId: number;
+  /** 'start' = 4105, 'complete' = 4106. */
+  phase: 'start' | 'complete';
+}
+
+/**
+ * Build one 4105/4106 invocation marker, or null when invocation
+ * logging is not in force. EventData is exactly ScriptBlockId +
+ * RunspaceId, as in the real template; the message is the real
+ * "Started/Completed invocation of ScriptBlock ID: …" text.
+ */
+export function buildScriptBlockInvocationEvent(
+  f: ScriptBlockInvocationFacts
+): PsEventFact | null {
+  if (!scriptBlockInvocationLoggingApplies(f.policy)) return null;
+  const start = f.phase === 'start';
+  return {
+    record: f.record, id: start ? 4105 : 4106, time: f.time,
+    log: PS_OPERATIONAL_LOG, source: 'Microsoft-Windows-PowerShell',
+    level: 'Verbose',
+    task: start ? 'Starting Command' : 'Stopping Command',
+    processId: f.processId,
+    data: { ScriptBlockId: f.scriptBlockId, RunspaceId: f.runspaceId }
+  };
 }
 
 export interface ReassemblyResult {

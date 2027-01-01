@@ -723,6 +723,59 @@
   }
   const lsaLogonIdText = id => id && Number.isSafeInteger(id.lowPart)
     ? '0x' + ((BigInt(id.highPart >>> 0) << 32n) | BigInt(id.lowPart >>> 0)).toString(16) : '0x0';
+  /* 4625 Status/SubStatus (NTSTATUS), mirroring
+   * host/src/engine/security/LogonAuditStatus.ts. Status is the
+   * generic STATUS_LOGON_FAILURE and SubStatus the specific reason,
+   * except logon-right / no-logon-server failures, which carry the
+   * reason in Status with SubStatus 0x0. Only states the local SAM
+   * actually models are distinguished (bad password, unknown user,
+   * disabled, locked, password expired, must-change); there is no
+   * account-expired state in the SAM, so none is fabricated. */
+  function localAccountExists(name) {
+    try {
+      const users = WS.sam && WS.sam.users ? WS.sam.users() : null;
+      if (!users || !users.length) return undefined;
+      const local = String(name || '').split('\\').pop().toLowerCase();
+      return users.some(u => u.name.toLowerCase() === local);
+    } catch (e) { return undefined; }
+  }
+  function logonFailureStatus(code, targetName) {
+    const generic = subStatus => ({ status: '0xC000006D', subStatus,
+      failureReason: 'Unknown user name or bad password.' });
+    switch (code) {
+      case 'ACCOUNT_DISABLED':
+        return { status: '0xC000006D', subStatus: '0xC0000072',
+          failureReason: 'Account disabled.' };
+      case 'ACCOUNT_LOCKED':
+        return { status: '0xC000006D', subStatus: '0xC0000234',
+          failureReason: 'Account locked out.' };
+      case 'PASSWORD_EXPIRED':
+        return { status: '0xC000006D', subStatus: '0xC0000071',
+          failureReason: 'Password expired.' };
+      case 'PASSWORD_MUST_CHANGE':
+        return { status: '0xC000006D', subStatus: '0xC0000224',
+          failureReason: 'Password must be changed.' };
+      case 'ACCOUNT_EXPIRED':
+        return { status: '0xC000006D', subStatus: '0xC0000193',
+          failureReason: 'Account expired.' };
+      case 'INVALID_CREDENTIALS': {
+        const exists = localAccountExists(targetName);
+        return generic(exists === false ? '0xC0000064'
+          : exists === true ? '0xC000006A' : '0x0');
+      }
+      case 'LOGON_TYPE_NOT_GRANTED':
+      case 'LogonTypeDenied':
+      case 'LogonTypeNotAllowed':
+        return { status: '0xC000015B', subStatus: '0x0',
+          failureReason: 'The requested logon type is not granted.' };
+      case 'NO_LOGON_SERVERS':
+      case 'DOMAIN_CONTROLLER_UNAVAILABLE':
+        return { status: '0xC000005E', subStatus: '0x0',
+          failureReason: 'There are currently no logon servers available to service the logon request.' };
+      default:
+        return generic('0x0');
+    }
+  }
   function recordLsaLogonEvent(opts) {
     const success = !!opts.success;
     const caller = tokenFacts(opts.caller || WS.session);
@@ -789,12 +842,11 @@
     } catch (e) { response = { ok: false, error: { code: e.code, message: e.message } }; }
     if (!response.ok) {
       const code = response.error && response.error.code || 'INVALID_CREDENTIALS';
-      const subStatus = code === 'ACCOUNT_DISABLED' ? '0xC0000072'
-        : code === 'ACCOUNT_LOCKED' ? '0xC0000234' : '0xC000006A';
+      const failure = logonFailureStatus(code, username);
       recordLsaLogonEvent({ success: false, targetName: username, caller,
         packageName: opts.packageName || 'MSV1_0', logonProcess: opts.logonProcess || 'WinLab LSA Inspector',
-        status: '0xC000006D', subStatus,
-        failureReason: code === 'ACCOUNT_DISABLED' ? 'Account disabled.' : 'Unknown user name or bad password.' });
+        status: failure.status, subStatus: failure.subStatus,
+        failureReason: failure.failureReason });
       recordLsa('lsa-logon', username, false, caller,
         { code, targetName: username, tokenIssued: false });
       return { ok: false, code, userRight: response.error?.userRight, error: response.error?.message || 'Logon failed.' };
@@ -1035,15 +1087,12 @@
     } catch (e) { response = { ok: false, error: { code: e.code, message: e.message } }; }
     if (!response.ok) {
       const code = response.error && response.error.code || 'INVALID_CREDENTIALS';
-      const subStatus = code === 'ACCOUNT_DISABLED' ? '0xC0000072'
-        : code === 'ACCOUNT_LOCKED' ? '0xC0000234' : '0xC000006A';
-      const deniedLogon = code === 'LogonTypeDenied' || code === 'LogonTypeNotAllowed';
+      const failure = logonFailureStatus(code, username);
       const ev = writeLogonEvent({ success: false, typeName, targetName: username, caller,
         packageName: opts.packageName, logonProcess: opts.logonProcess,
         processName: opts.processName, ipAddress: opts.ipAddress, workstation: opts.workstation,
-        status: deniedLogon ? '0xC000015B' : '0xC000006D', subStatus: deniedLogon ? '0x0' : subStatus,
-        failureReason: deniedLogon ? 'The requested logon type is not granted.'
-          : code === 'ACCOUNT_DISABLED' ? 'Account disabled.' : 'Unknown user name or bad password.' });
+        status: failure.status, subStatus: failure.subStatus,
+        failureReason: failure.failureReason });
       recordLogonType('logon', typeName, false, caller,
         { code, userRight: response.error?.userRight, targetName: username, logonType: LOGON_TYPES[typeName], logonTypeName: typeName,
           tokenIssued: false, eventRecord: ev ? ev.record : null, related: opts.related || null });
@@ -2119,6 +2168,7 @@
     runImpersonationRequest, runImpersonationLevels, runImpersonationPrivileges,
     runImpersonationDuplicate, runImpersonationInvestigate, closeImpersonationRequests,
     logoffCurrentSession, cimLogonSessions, writeSpecialLogonEvent,
+    logonFailureStatus,
     writeExplicitCredentialEvent, writeDesktopLogoffEvent,
     newCredentialsLogon, batchLogon, serviceLogonStart, serviceLogonStop, endLogonContext,
     smbConnections: () => smbConnections.filter(c => c.state === 'Connected').map(c => ({ ...c })),

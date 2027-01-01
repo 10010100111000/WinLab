@@ -99,8 +99,8 @@ export const WINDOWS_LOGON_AUDIT_LAB: LabPackageSpec = LabPackageSpecSchema.pars
       'runas /user:SERVER01\\Alice cmd.exe\nrunas /netonly /user:SERVER01\\Alice cmd.exe\n# netonly 新窗口内:\nwhoami',
       'explicit-credentials', '4648 区分 Subject/Target，netonly 本地身份不变'),
     task('credential-validation', 'Task 7：认证包与凭据验证事件', serverId,
-      'SERVER01 查看 Alice Type 3 的 4624：AuthenticationPackageName、LogonProcessName、LmPackageName；Negotiate 不等于已用 Kerberos。再查 4776（PackageName、TargetUserName、Workstation、Status）。对照失败：在 WS01 用 Bob 错误密码 net use \\\\SERVER01\\Reports /user:SERVER01\\Bob * 尝试一次，SERVER01 应有 Bob 的 4776 失败与 Type 3 的 4625。工作组本地认证不产生 Kerberos 的 4768/4769/4771，不要伪造域控制器日志。',
-      "Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4776; StartTime=(Get-Date).AddMinutes(-60) } | Select-Object TimeCreated,Id,RecordId,Message\n# WS01:\nnet use \\\\SERVER01\\Reports /user:SERVER01\\Bob *",
+      'SERVER01 查看 Alice Type 3 的 4624：AuthenticationPackageName、LogonProcessName、LmPackageName；Negotiate 不等于已用 Kerberos。再查 4776（PackageName、TargetUserName、Workstation、Status）。对照失败：在 WS01 先 net use \\\\SERVER01\\Reports /delete 断开 Alice 的连接（同一客户端上下文持有 Alice 会话时以 Bob 连接会被 1219 拒绝、不到达服务器），再用 Bob 错误密码 net use \\\\SERVER01\\Reports /user:SERVER01\\Bob * 尝试一次，然后以 Alice 重新连接；SERVER01 应有 Bob 的 4776 失败与 Type 3 的 4625。工作组本地认证不产生 Kerberos 的 4768/4769/4771，不要伪造域控制器日志。',
+      "Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4776; StartTime=(Get-Date).AddMinutes(-60) } | Select-Object TimeCreated,Id,RecordId,Message\n# WS01:\nnet use \\\\SERVER01\\Reports /delete\nnet use \\\\SERVER01\\Reports /user:SERVER01\\Bob *\nnet use \\\\SERVER01\\Reports /user:SERVER01\\Alice *",
       'credential-validation', '4776 在验证方产生，成功/失败与 4624/4625 对应'),
     task('xpath-wevtutil', 'Task 8：使用 wevtutil 和 XPath 检索', serverId,
       'SERVER01 管理员命令提示符 wevtutil qe Security 用 XPath 查 4624/4625（/rd:true /c:10 /f:text）。PowerShell 用 -FilterXPath 精确匹配 TargetUserName=Alice 的 4624，再分别查 Alice 失败登录（4625）与 Type 3 成功登录。XPath 精确匹配目标字段，不会误匹配 Subject；文本搜索 Message 则可能。无匹配时先查时间范围、审核策略与读取权限。',
@@ -112,7 +112,7 @@ export const WINDOWS_LOGON_AUDIT_LAB: LabPackageSpec = LabPackageSpecSchema.pars
       'investigate', '调查结论与真实事件字段/Logon ID 一致'),
     task('restore', 'Task 10：恢复与结课', serverId,
       '注销 Alice 的远程会话（Task 9 断开的那个）；WS01 执行 net use \\\\SERVER01\\Reports /delete 清理本实验连接；关闭 runas 窗口。审核策略保持实验预置（登录成功/失败、注销成功、特殊登录成功、凭据验证成功/失败），保留日志、不清空 Security。不要删除其他用户的会话或连接。',
-      '# WS01:\nnet use \\\\SERVER01\\Reports /delete\n# SERVER01 管理员:\nauditpol /get /subcategory:{0CCE9215-69AE-11D9-BED3-505054503030}',
+      '# WS01:\nnet use \\\\SERVER01\\Reports /delete\n# SERVER01 管理员:\nauditpol /get "/subcategory:{0CCE9215-69AE-11D9-BED3-505054503030}"',
       'restore', '会话/连接清理，审核策略与历史日志保留')
   ]
 });

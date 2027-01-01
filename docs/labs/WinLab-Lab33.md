@@ -187,6 +187,16 @@ Get-WinEvent -FilterHashtable @{LogName='Security';Id=4776;StartTime=$since} |
 
 4776 记录 NTLM 凭据验证，查看 PackageName、TargetUserName、Workstation、Status。Workstation 是来源工作站字段，不等同于可靠的来源 IP，也不直接指出最终访问的资源服务器。
 
+对照失败：在 WS01 先断开 Task 4 以 Alice 建立的连接，再用 Bob 的错误密码尝试一次，最后以 Alice 重新连接（Task 9、10 还要用）。同一客户端登录上下文已持有 Alice 到 SERVER01 的 SMB 会话时，再以 Bob 连接会被客户端以 1219 拒绝、根本不到达服务器，SERVER01 不会产生 Bob 的 4776/4625：
+
+```cmd
+net use \\SERVER01\Reports /delete
+net use \\SERVER01\Reports /user:SERVER01\Bob *
+net use \\SERVER01\Reports /user:SERVER01\Alice *
+```
+
+随后在 SERVER01 应能查到 Bob 的 4776 失败（Status 为 `0xC000006A`）与 Type 3 的 4625。
+
 在域环境中，域账户的 NTLM 凭据验证通常由域控制器记录；目标服务器则记录自己的登录事件。Kerberos 的 4768、4769、4771 留到 AD 身份验证模块，本课不伪造域控制器日志。
 
 **练习：** 比较 4776 与 4624/4625，指出哪个描述凭据验证，哪个描述目标系统登录结果。凭据验证成功后仍可能因登录权利而被拒绝。

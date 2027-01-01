@@ -17,7 +17,11 @@
  *     filter: { logs[], sources[], levels[], ids, tasks[], keywords[], users, computers,
  *               time: 'any' | '1h' | '12h' | '24h' | '7d' | '30d', any: [partial filters, unioned] }
  *   customViews(), saveCustomView({ id?, name, description, filter }) -> { ok, view }, removeCustomView(id)
- *   serialize(log, entries) / parseFile(text): the simulator's .evtx file format (Save All Events As, archives). */
+ *   serialize(log, entries) / parseFile(text): the WinLab simulator .evtx format (Save All Events As,
+ *     wevtutil epl, archives). It is explicitly NOT a native Windows EVTX binary (no ElfFile\0 header,
+ *     no ElfChnk chunks, no BinXML): a labelled text header plus JSON with a count and checksum that
+ *     parseFile validates on import (Open Saved Log, Get-WinEvent -Path). Legacy ElfFile+JSON exports
+ *     from older WinLab states still parse for read-back, but are never written again. */
 (function () {
   'use strict';
   const WS = window.WS;
@@ -156,15 +160,56 @@
   }
 
   /* ---- writing ---- */
-  const ELF = 'ElfFile';
+  /* Simulator .evtx format v2. Real EVTX is a binary container
+   * (ElfFile\0 file header, 64 KB ElfChnk chunks, BinXML records);
+   * WinLab's guest file system is text, so exports are labelled as
+   * what they are instead of mimicking the native header. The JSON
+   * payload carries format/version/nativeEvtx, the event count and
+   * an FNV-1a checksum over the canonical events array; parseFile
+   * rejects anything whose header, count, checksum or event shape
+   * does not validate, so a truncated or hand-edited export reads
+   * back as corrupted rather than as a partial log. */
+  const EVTX_HEADER = 'WinLab-EVTX-Simulator/2';
+  const EVTX_LEGACY_HEADER = 'ElfFile';
   const plain = ({ record, id, level, source, time, message, task, user, computer, data, processId }) =>
     ({ record, id, level, source, time, message, task, user, computer, data: data || null, processId: processId || null });
+  const evtxChecksum = eventsJson => {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < eventsJson.length; i++) {
+      hash ^= eventsJson.charCodeAt(i) & 0xff;
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+      hash ^= eventsJson.charCodeAt(i) >> 8;
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash.toString(16).padStart(8, '0');
+  };
+  const validSavedEvent = e => !!e && typeof e === 'object'
+    && Number.isFinite(e.record) && Number.isFinite(e.id)
+    && typeof e.source === 'string' && typeof e.message === 'string'
+    && typeof e.time === 'string' && !Number.isNaN(Date.parse(e.time));
   function serialize(log, entries) {
-    return ELF + '\r\n' + JSON.stringify({ log, computer: WS.sys.fqdn(), saved: WS.sys.instant().toISOString(), events: entries.map(plain) });
+    const events = entries.map(plain);
+    const eventsJson = JSON.stringify(events);
+    return EVTX_HEADER + '\r\n' + JSON.stringify({
+      format: 'winlab-evtx-simulator', version: 2, nativeEvtx: false,
+      log, computer: WS.sys.fqdn(), saved: WS.sys.instant().toISOString(),
+      count: events.length, checksum: evtxChecksum(eventsJson), events
+    }) + '\r\n';
   }
   function parseFile(text) {
-    if (!String(text || '').startsWith(ELF)) return null;
-    try { const o = JSON.parse(String(text).slice(ELF.length)); return o && Array.isArray(o.events) ? o : null; } catch (e) { return null; }
+    const s = String(text || '');
+    const legacy = s.startsWith(EVTX_LEGACY_HEADER) && !s.startsWith(EVTX_HEADER);
+    if (!legacy && !s.startsWith(EVTX_HEADER)) return null;
+    let o;
+    try { o = JSON.parse(s.slice(legacy ? EVTX_LEGACY_HEADER.length : EVTX_HEADER.length)); }
+    catch (e) { return null; }
+    if (!o || !Array.isArray(o.events) || typeof o.log !== 'string' || !o.log) return null;
+    if (!o.events.every(validSavedEvent)) return null;
+    if (legacy) return { ...o, format: 'winlab-evtx-simulator-legacy', version: 1, nativeEvtx: false, count: o.events.length };
+    if (o.format !== 'winlab-evtx-simulator' || o.version !== 2 || o.nativeEvtx !== false) return null;
+    if (o.count !== o.events.length) return null;
+    if (o.checksum !== evtxChecksum(JSON.stringify(o.events))) return null;
+    return o;
   }
   /** "Archive the log when full": the full log goes to Archive-<log>-<time>.evtx and logging starts over. */
   function archive(log, entries) {
@@ -266,6 +311,60 @@
     WS.store.changed('events');
     return sub;
   }
+  /** True when the subcategory itself is configured (secpol "Configure
+   *  the following audit events" checked), as opposed to inheriting
+   *  the legacy category setting. */
+  function auditSubcategoryConfigured(key) {
+    const sub = subcategoryOf(key);
+    if (!sub) return false;
+    const configured = WS.store.machineDomain('events').auditSubcategories || {};
+    return Object.prototype.hasOwnProperty.call(configured, sub.guid);
+  }
+  /** Apply one subcategory change the way auditpol /set and the secpol
+   *  Advanced Audit Policy GUI both do: write the same GUID-keyed
+   *  machine policy (mode 0-3, or null to unconfigure and fall back
+   *  to the legacy category) and emit 4719 when the effective mode
+   *  changes. 4719 is not gated by the Audit Policy Change
+   *  subcategory switch. Returns { sub, before, after, configured,
+   *  record4719 } or null for an unknown subcategory. Callers own the
+   *  privilege gate (elevated Administrators, as auditpol requires). */
+  function applyAuditSubcategory(identity, key, mode) {
+    const sub = subcategoryOf(key);
+    if (!sub) return null;
+    const before = auditSubcategoryMode(sub.guid);
+    const ev = WS.store.machineDomain('events');
+    const configured = { ...(ev.auditSubcategories || {}) };
+    if (mode == null) delete configured[sub.guid];
+    else configured[sub.guid] = Number(mode) & 3;
+    ev.auditSubcategories = configured;
+    WS.store.changed('events');
+    const after = auditSubcategoryMode(sub.guid);
+    let record4719 = null;
+    if (before !== after) {
+      const changes = [];
+      if ((before & 1) !== (after & 1)) changes.push((after & 1) ? 'Success added' : 'Success removed');
+      if ((before & 2) !== (after & 2)) changes.push((after & 2) ? 'Failure added' : 'Failure removed');
+      const id = identity || WS.session || {};
+      const data = {
+        SubjectUserSid: id.principalSid || '-', SubjectUserName: id.principalName || id.user || '-',
+        SubjectDomainName: WS.sys.name, SubjectLogonId: '-',
+        CategoryId: '{' + sub.guid + '}', SubcategoryId: '{' + sub.guid + '}',
+        SubcategoryGuid: '{' + sub.guid + '}', SubcategoryName: sub.name,
+        AuditPolicyChanges: changes.join(', ') || 'No change'
+      };
+      const entry = write('Security', { id: 4719,
+        source: 'Microsoft-Windows-Security-Auditing', task: 'Audit Policy Change',
+        level: 'Audit Success',
+        message: 'The system audit policy was changed.\n\nSubject:\n'
+          + `\tSecurity ID:\t\t${data.SubjectUserSid}\n\tAccount Name:\t\t${data.SubjectUserName}\n`
+          + `\tAccount Domain:\t\t${data.SubjectDomainName}\n\nAudit Policy Change:\n`
+          + `\tCategory:\t\t${sub.category}\n\tSubcategory:\t\t${sub.name}\n`
+          + `\tSubcategory GUID:\t\t{${sub.guid}}\n\tChanges:\t\t${data.AuditPolicyChanges}`,
+        data });
+      record4719 = entry ? entry.record : null;
+    }
+    return { sub, before, after, configured: mode != null, record4719 };
+  }
   const AUDIT_ACCOUNT_MANAGEMENT_IDS = new Set([
     4720, 4722, 4724, 4725, 4726, 4727, 4728, 4729, 4730, 4731,
     4732, 4733, 4734, 4740, 4741, 4743, 4754, 4756, 4757, 4758
@@ -328,6 +427,45 @@
       const auditOutcome = outcome || (eventId === 4625 ? 'failure' : 'success');
       const requiredBit = auditOutcome === 'failure' ? 2 : 1;
       if ((mode & requiredBit) === 0) return null;
+    }
+    // Desktop sign-in (js/shell) reports a failed logon with
+    // SubStatus 0x0 and the authentication failure code (or a
+    // generic sentence) in FailureReason. Materialise the real
+    // 4625 Status/SubStatus/FailureReason here, in the model layer
+    // that owns the event, using the same table as the other
+    // producers (WS.sec.logonFailureStatus). Producers that already
+    // set a specific SubStatus, and the logon-type-denied form
+    // (Status 0xC000015B, SubStatus 0x0), pass through untouched.
+    // A generic failure against a domain target is left at 0x0:
+    // this machine cannot know whether the domain account exists,
+    // and inventing 0xC0000064/0xC000006A would be fabrication.
+    if (eventId === 4625 && data
+      && (!data.SubStatus || /^0x0+$/i.test(String(data.SubStatus)))
+      && !/^0xc000015b$/i.test(String(data.Status || ''))
+      && WS.sec && WS.sec.logonFailureStatus) {
+      const reason = String(data.FailureReason || '');
+      const localTarget = String(data.TargetDomainName || '')
+        .toLowerCase() === String(WS.sys.name || '').toLowerCase();
+      let code = null;
+      if (/^[A-Z][A-Z0-9_]+$/.test(reason)) code = reason;
+      else if (localTarget && (reason === 'Unknown account or invalid credentials.'
+        || reason === 'Unknown user name or bad password.'
+        || reason === 'The credentials do not match the locked logon session.'))
+        code = 'INVALID_CREDENTIALS';
+      if (code) {
+        const failure = WS.sec.logonFailureStatus(code, data.TargetUserName);
+        data = { ...data, Status: failure.status,
+          SubStatus: failure.subStatus, FailureReason: failure.failureReason };
+        const failureRows = [['Failure Reason', failure.failureReason],
+          ['Status', failure.status], ['Sub Status', failure.subStatus]];
+        let replaced = false;
+        fields = (fields || []).map(([title, rows]) => {
+          if (title !== 'Failure Information') return [title, rows];
+          replaced = true;
+          return [title, failureRows];
+        });
+        if (!replaced) fields = [...fields, ['Failure Information', failureRows]];
+      }
     }
     const body = [text, '', subjectBlock(opts && opts.subject)];
     for (const [title, rows] of fields || []) {
@@ -662,6 +800,7 @@
     write,
     audit,
     AUDIT_SUBCATEGORIES, subcategoryOf, auditSubcategoryMode, setAuditSubcategory,
+    auditSubcategoryConfigured, applyAuditSubcategory, EVTX_HEADER,
     auditPrivilegeUse(kind, outcome, privilege, operation, fields) {
       if (!['service', 'object'].includes(kind) || !['success', 'failure'].includes(outcome)
         || typeof privilege !== 'string' || !privilege.trim()

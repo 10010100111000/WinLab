@@ -78,7 +78,7 @@ export const WINDOWS_EVENT_VIEWER_LAB: LabPackageSpec = LabPackageSpecSchema.par
       '$start = (Get-Date).AddHours(-2)\n$end = Get-Date\nGet-WinEvent -FilterHashtable @{LogName=\'Application\'; ProviderName=\'WinLab-L31\'; Id=100; StartTime=$start; EndTime=$end} -MaxEvents 20 | Select-Object TimeCreated,RecordId,ProviderName,Message\nGet-WinEvent -FilterHashtable @{LogName=\'Application\'; ProviderName=\'WinLab-L31\'; Id=100} -Oldest -MaxEvents 1',
       'precise-query', '时间/来源/ID 组合过滤与 Oldest 顺序'),
     task('wevtutil', 'Task 6：使用 wevtutil 调查日志',
-      'CMD 中 wevtutil el 枚举通道、gl Application 看配置、qe 用 XPath 查 WinLab-L31/100（/rd:true /c:5），/f:text 与 /f:xml 各一次，RecordId 应与 Get-WinEvent 一致。不支持的 XPath（如 or 条件）会明确报错，不会静默忽略。',
+      'CMD 中 wevtutil el 枚举通道、gl Application 看配置、qe 用 XPath 查 WinLab-L31/100（/rd:true /c:5），/f:text 与 /f:xml 各一次：text 输出不含 RecordId，xml 中的 EventRecordID 应与 Get-WinEvent 的 RecordId 一致。XPath 的 and/or 条件均可组合；不支持的表达式会明确报错，不会静默忽略。',
       'wevtutil el\nwevtutil gl Application\nwevtutil qe Application /q:"*[System[Provider[@Name=\'WinLab-L31\'] and EventID=100]]" /rd:true /c:5 /f:text\nwevtutil qe Application /q:"*[System[Provider[@Name=\'WinLab-L31\'] and EventID=100]]" /rd:true /c:5 /f:xml',
       'wevtutil', 'wevtutil 与 Get-WinEvent 同一记录'),
     task('eventdata', 'Task 7：读取结构化 EventData',

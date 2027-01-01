@@ -827,7 +827,7 @@
     return `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`;
   }
   function onScriptBlock(session, text, path) {
-    if (labId() !== LAB35 || !text || !String(text).trim()) return;
+    if (labId() !== LAB35 || !text || !String(text).trim()) return null;
     const block = { scriptBlockId: newGuid(),
       at: WS.sys.instant().toISOString(), processId: sessionPid(session),
       principalName: sessionUser(session), text: String(text),
@@ -853,6 +853,26 @@
       });
     }
     persistAudit();
+    // Invocation markers (4105/4106) are gated by the same sampled
+    // policy: ScriptBlockLogging enabled AND its invocation-logging
+    // option on. The caller writes 4105 before executing and 4106
+    // when execution completes (finally, so a throwing block still
+    // completes its pair).
+    return { block, invocationLogging: !!(policy.scriptBlockLogging
+      && policy.scriptBlockLogging.enabled
+      && policy.scriptBlockLogging.invocationLogging) };
+  }
+  function writeScriptBlockInvocation(session, block, phase) {
+    if (!session.__runspaceId) session.__runspaceId = newGuid();
+    const start = phase === 'start';
+    origWrite(PS_OPERATIONAL, { id: start ? 4105 : 4106,
+      source: 'Microsoft-Windows-PowerShell', level: 'Verbose',
+      task: start ? 'Starting Command' : 'Stopping Command',
+      message: `${start ? 'Started' : 'Completed'} invocation of ScriptBlock ID: ${block.scriptBlockId}\nRunspace ID: ${session.__runspaceId}`,
+      data: { ScriptBlockId: block.scriptBlockId,
+        RunspaceId: session.__runspaceId },
+      processId: block.processId,
+      user: `${WS.sys.name}\\${block.principalName}` });
   }
   function classicEngineEvent(session, id) {
     if (labId() !== LAB35) return;
@@ -931,7 +951,7 @@
         this.__engineStarted = true;
         classicEngineEvent(this, 400);
       }
-      onScriptBlock(this, src, '');
+      const invocation = onScriptBlock(this, src, '');
       psReadLineAppend(this, src);
       if (this.__transcript && !this.__transcript.fact.stopped)
         transcriptAppend(this, `PS ${this.cwd}> ${src}\r\n`);
@@ -950,7 +970,15 @@
           } catch (e) { /* auto-transcription best-effort */ }
         }
       }
-      const result = await origExecuteAs.call(this, src, o);
+      if (invocation && invocation.invocationLogging)
+        writeScriptBlockInvocation(this, invocation.block, 'start');
+      let result;
+      try {
+        result = await origExecuteAs.call(this, src, o);
+      } finally {
+        if (invocation && invocation.invocationLogging)
+          writeScriptBlockInvocation(this, invocation.block, 'complete');
+      }
       if (labId() === LAB35) {
         sessionRegistry.set(sessionPid(this), {
           processId: sessionPid(this), principalName: sessionUser(this),
@@ -963,8 +991,15 @@
     P.runScript = async function (path, args, scope) {
       let text = '';
       try { text = WS.fs.readFile(path); } catch (e) { /* orig reports */ }
-      onScriptBlock(this, text, path);
-      return origRunScript.call(this, path, args, scope);
+      const invocation = onScriptBlock(this, text, path);
+      if (invocation && invocation.invocationLogging)
+        writeScriptBlockInvocation(this, invocation.block, 'start');
+      try {
+        return await origRunScript.call(this, path, args, scope);
+      } finally {
+        if (invocation && invocation.invocationLogging)
+          writeScriptBlockInvocation(this, invocation.block, 'complete');
+      }
     };
     const origWriteLine = P.write;
     P.write = function (text, style) {
@@ -998,6 +1033,14 @@
   WS.evt.audit = function (id, task, text, fields, outcome, data, opts) {
     const before = { logon: modeOf(GUID.logon), fileSystem: modeOf(GUID.fileSystem) };
     const entry = origAudit(id, task, text, fields, outcome, data, opts);
+    // evt.audit writes through the internal write(), bypassing the
+    // WS.evt.write wrapper above, so register the record here too:
+    // wrapFileOp binds an operation to the events it generated via
+    // generatedDuring (Lab 32 file-read -> 4656/4663 evidence).
+    if (entry && !seeding && isLab()) {
+      generatedDuring.push(entry.record);
+      if (generatedDuring.length > 2000) generatedDuring.splice(0, 1000);
+    }
     if (!seeding) {
       const d = data || {};
       record('audit-attempt', String(id), !!entry, null, {
@@ -1693,8 +1736,9 @@
           return 1;
         }
         try {
-          // Simulator .evtx format (ElfFile header + JSON), the same
-          // one Event Viewer Save As writes; not native EVTX binary.
+          // Labelled WinLab simulator .evtx format (see events.js
+          // serialize), the same one Event Viewer Save As writes;
+          // not native EVTX binary. wevtutil epl is silent on success.
           WS.fs.writeFile(file, WS.evt.serialize(log, events.slice().reverse()));
         } catch (e) {
           io.writeLine('Failed to export log. ' + (e.message || e));
@@ -1753,6 +1797,16 @@
         return 0;
       }
       if (verb === 'get') {
+        // Reading the effective audit policy needs the same elevated
+        // token as /set on Windows (SeSecurityPrivilege); /list only
+        // enumerates subcategory names/GUIDs and stays ungated.
+        if (!elevated) {
+          io.writeLine('Error 0x00000522 occurred:');
+          io.writeLine('A required privilege is not held by the client.');
+          legacyRecord('auditpol-get', false, opt('subcategory') || opt('category') || '');
+          record('auditpol-get', opt('subcategory') || opt('category'), false, identity, { denied: true });
+          return 1;
+        }
         const cat = opt('category'), key = opt('subcategory');
         let subs = null;
         if (cat === '*') subs = WS.evt.AUDIT_SUBCATEGORIES;
@@ -1782,7 +1836,8 @@
           return 1;
         }
         if (!elevated) {
-          io.writeLine('Error: A required privilege is not held by the client.');
+          io.writeLine('Error 0x00000522 occurred:');
+          io.writeLine('A required privilege is not held by the client.');
           legacyRecord('auditpol-set', false, sub.name);
           record('auditpol-set', sub.name, false, identity,
             { subcategory: sub.name, guid: sub.guid, denied: true });
@@ -1820,7 +1875,8 @@
         const file = opt('file');
         if (!file) { io.writeLine('Error: /file is required.'); return 1; }
         if (!elevated) {
-          io.writeLine('Error: A required privilege is not held by the client.');
+          io.writeLine('Error 0x00000522 occurred:');
+          io.writeLine('A required privilege is not held by the client.');
           record('auditpol-' + verb, file, false, identity, { file, denied: true });
           return 1;
         }

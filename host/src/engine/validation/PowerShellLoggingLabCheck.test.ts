@@ -3,7 +3,8 @@ import { WINDOWS_POWERSHELL_LOGGING_LAB } from '../../labs/presets/windows-power
 import { LabWorld } from '../world/LabWorld';
 import { checkPowerShellLoggingLab } from './PowerShellLoggingLabCheck';
 import {
-  buildModuleLoggingEvent, buildScriptBlockEvents, psPolicyAt,
+  buildModuleLoggingEvent, buildScriptBlockEvents,
+  buildScriptBlockInvocationEvent, psPolicyAt,
   reassembleScriptBlock,
   type CmdletInvocationFact, type PsEventFact, type PsLoggingPolicy,
   type PsLoggingSnapshot, type ScriptBlockFact
@@ -227,6 +228,38 @@ describe('Lab 35 PowerShell logging checker', () => {
       .toMatchObject({ complete: true, text: longText });
     expect(reassembleScriptBlock(parts.slice(1)).complete).toBe(false);
     expect(reassembleScriptBlock([...parts, parts[0]]).complete).toBe(false);
+  });
+  it('4105/4106 builders require script-block + invocation logging', () => {
+    const facts = { record: 7, time: T('03:00'), scriptBlockId: LONG_ID,
+      runspaceId: 'runspace-1', processId: 4000 };
+    const withInvocation = (enabled: boolean, invocation: boolean)
+      : PsLoggingPolicy => ({
+        moduleLogging: null, transcription: null,
+        scriptBlockLogging: { enabled, invocationLogging: invocation }
+      });
+    // Invocation option alone, script-block logging alone, and an
+    // unconfigured policy all produce nothing.
+    for (const p of [withInvocation(false, true), withInvocation(true, false),
+      withInvocation(false, false), policy(null, null)])
+      for (const phase of ['start', 'complete'] as const)
+        expect(buildScriptBlockInvocationEvent({ ...facts, policy: p, phase }))
+          .toBeNull();
+    const start = buildScriptBlockInvocationEvent({
+      ...facts, policy: withInvocation(true, true), phase: 'start' });
+    const complete = buildScriptBlockInvocationEvent({
+      ...facts, record: 9, policy: withInvocation(true, true),
+      phase: 'complete' });
+    expect(start).toMatchObject({ id: 4105, level: 'Verbose',
+      task: 'Starting Command',
+      log: 'Microsoft-Windows-PowerShell/Operational',
+      source: 'Microsoft-Windows-PowerShell', processId: 4000,
+      data: { ScriptBlockId: LONG_ID, RunspaceId: 'runspace-1' } });
+    expect(complete).toMatchObject({ id: 4106, level: 'Verbose',
+      task: 'Stopping Command',
+      data: { ScriptBlockId: LONG_ID, RunspaceId: 'runspace-1' } });
+    // No script text in the markers: that is the 4104's job.
+    expect(Object.keys(start!.data).sort())
+      .toEqual(['RunspaceId', 'ScriptBlockId']);
   });
   it('fabricated 4103 for a non-listed module fails module-logging', async () => {
     const snap = base();

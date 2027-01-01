@@ -3,6 +3,9 @@ import type { MachineKernel } from '../machine/MachineKernel';
 import type { MachineSamEngine } from '../machine/MachineSamEngine';
 import type { LsassSessionEngine } from '../security/LsassSessionEngine';
 import { srmAccessCheck } from '../security/SecurityReferenceMonitor';
+import { TokenAccess } from '../security/TokenManager';
+import { logonFailureStatus, sensitivePrivilegesOf,
+  type LogonFailureStatus } from '../security/LogonAuditStatus';
 
 /**
  * Workgroup SMB (Lab 26): the minimal real client/server path for
@@ -16,7 +19,9 @@ import { srmAccessCheck } from '../security/SecurityReferenceMonitor';
  * - Authentication is the server SAM (`MachineSamEngine.verifyPrincipal`);
  *   a client never gains rights by merely naming a user. A successful
  *   SESSION_SETUP registers a Network logon session (LSA) and, when the
- *   server's audit policy enables it, a 4624 event in `os.events`.
+ *   server's audit policy enables it, a 4624 event in `os.events`,
+ *   plus a 4672 when the issued token holds sensitive privileges and
+ *   Audit Special Logon (success) is enabled.
  * - Transport is real: every stage is delivered through
  *   `VirtualNetwork.send` to TCP/445, so routing, the server firewall
  *   and the LanmanServer listener all participate. The handler bound
@@ -408,10 +413,12 @@ export class WorkgroupSmbEngine {
         const username = (req.username ?? '').split('\\').pop() ?? '';
         const checked = await this.sam.verifyPrincipal(this.labId, server.id, username, req.password ?? '');
         if (!checked.ok) {
-          const subStatus = checked.code === 'ACCOUNT_DISABLED' ? '0xC0000072'
-            : checked.code === 'ACCOUNT_LOCKED' ? '0xC0000234' : '0xC000006A';
-          this.writeCredentialValidation(server, username, clientName, subStatus);
-          this.writeLogonEvent(server, 4625, username, clientName, clientAddress, null, null, subStatus);
+          const failure = logonFailureStatus(checked.code, checked.accountExists);
+          // 4776 Error Code is the specific NTSTATUS (the 4625
+          // SubStatus; Status when SubStatus carries no detail).
+          this.writeCredentialValidation(server, username, clientName,
+            failure.subStatus === '0x0' ? failure.status : failure.subStatus);
+          this.writeLogonEvent(server, 4625, username, clientName, clientAddress, null, null, failure);
           return fail('session-setup', 1326, 'The user name or password is incorrect.');
         }
         const { principal } = checked;
@@ -450,6 +457,7 @@ export class WorkgroupSmbEngine {
         state.sessions.push(session);
         this.writeCredentialValidation(server, principal.name, clientName, '0x0');
         this.writeLogonEvent(server, 4624, principal.name, clientName, clientAddress, logon.logonId, principal.sid);
+        this.writeSpecialLogonEvent(server, principal.name, principal.sid, logon);
         return succeed('session-setup', {
           sessionId: session.sessionId, userName: session.clientUserName,
           dialect: session.dialect, signed: session.signed
@@ -747,7 +755,7 @@ export class WorkgroupSmbEngine {
     clientAddress: string,
     logonId: string | null,
     principalSid: string | null = null,
-    subStatus = '0xC000006A'
+    failure: LogonFailureStatus = logonFailureStatus('INVALID_CREDENTIALS')
   ): void {
     const mode = this.auditMode(server,
       '0CCE9215-69AE-11D9-BED3-505054503030', 'AuditLogonEvents');
@@ -756,9 +764,7 @@ export class WorkgroupSmbEngine {
     if ((mode & bit) === 0) return;
     const serverName = server.identity.computerName;
     const success = eventId === 4624;
-    const failureReason = subStatus === '0xC0000072' ? 'Account disabled.'
-      : subStatus === '0xC0000234' ? 'Account locked out.'
-      : 'Unknown user name or bad password.';
+    const { status, subStatus, failureReason } = failure;
     const data = {
       SubjectUserSid: 'S-1-5-18',
       SubjectUserName: `${serverName}$`,
@@ -787,18 +793,71 @@ export class WorkgroupSmbEngine {
       VirtualAccount: '%%1843',
       TargetLinkedLogonId: '0x0',
       ElevatedToken: '%%1843',
-      Status: success ? '0x0' : '0xC000006D',
+      Status: success ? '0x0' : status,
       SubStatus: success ? '0x0' : subStatus,
       FailureReason: success ? '-' : failureReason
     };
     const message = success
       ? `An account was successfully logged on.\n\nSubject:\n\tSecurity ID:\t\tS-1-5-18\n\tAccount Name:\t\t${serverName}$\n\tAccount Domain:\t\tWORKGROUP\n\tLogon ID:\t\t0x3E7\n\nLogon Information:\n\tLogon Type:\t\t3\n\tRestricted Admin Mode:\t-\n\tVirtual Account:\t\tNo\n\tElevated Token:\t\tNo\n\nNew Logon:\n\tSecurity ID:\t\t${data.TargetUserSid}\n\tAccount Name:\t\t${username}\n\tAccount Domain:\t\t${serverName}\n\tLogon ID:\t\t${logonId ?? '-'}\n\tLogon GUID:\t\t{00000000-0000-0000-0000-000000000000}\n\nProcess Information:\n\tProcess ID:\t\t0x4\n\tProcess Name:\t\t${data.ProcessName}\n\nNetwork Information:\n\tWorkstation Name:\t${clientName}\n\tSource Network Address:\t${clientAddress}\n\tSource Port:\t\t-\n\nDetailed Authentication Information:\n\tLogon Process:\t\tNtLmSsp\n\tAuthentication Package:\tNTLM\n\tTransited Services:\t-\n\tPackage Name (NTLM only):\tNTLM V2\n\tKey Length:\t\t128`
-      : `An account failed to log on.\n\nSubject:\n\tSecurity ID:\t\tS-1-5-18\n\tAccount Name:\t\t${serverName}$\n\tAccount Domain:\t\tWORKGROUP\n\tLogon ID:\t\t0x3E7\n\nLogon Type:\t\t\t3\n\nAccount For Which Logon Failed:\n\tSecurity ID:\t\tS-1-0-0\n\tAccount Name:\t\t${username}\n\tAccount Domain:\t\t${serverName}\n\nFailure Information:\n\tFailure Reason:\t\t${failureReason}\n\tStatus:\t\t\t0xC000006D\n\tSub Status:\t\t${subStatus}\n\nProcess Information:\n\tCaller Process ID:\t0x0\n\tCaller Process Name:\t-\n\nNetwork Information:\n\tWorkstation Name:\t${clientName}\n\tSource Network Address:\t${clientAddress}\n\tSource Port:\t\t-\n\nDetailed Authentication Information:\n\tLogon Process:\t\tNtLmSsp\n\tAuthentication Package:\tNTLM\n\tTransited Services:\t-\n\tPackage Name (NTLM only):\tNTLM V2\n\tKey Length:\t\t0`;
+      : `An account failed to log on.\n\nSubject:\n\tSecurity ID:\t\tS-1-5-18\n\tAccount Name:\t\t${serverName}$\n\tAccount Domain:\t\tWORKGROUP\n\tLogon ID:\t\t0x3E7\n\nLogon Type:\t\t\t3\n\nAccount For Which Logon Failed:\n\tSecurity ID:\t\tS-1-0-0\n\tAccount Name:\t\t${username}\n\tAccount Domain:\t\t${serverName}\n\nFailure Information:\n\tFailure Reason:\t\t${failureReason}\n\tStatus:\t\t\t${status}\n\tSub Status:\t\t${subStatus}\n\nProcess Information:\n\tCaller Process ID:\t0x0\n\tCaller Process Name:\t-\n\nNetwork Information:\n\tWorkstation Name:\t${clientName}\n\tSource Network Address:\t${clientAddress}\n\tSource Port:\t\t-\n\nDetailed Authentication Information:\n\tLogon Process:\t\tNtLmSsp\n\tAuthentication Package:\tNTLM\n\tTransited Services:\t-\n\tPackage Name (NTLM only):\tNTLM V2\n\tKey Length:\t\t0`;
     this.pushSecurityEvent(server, {
       id: eventId,
       level: success ? 'Audit Success' : 'Audit Failure',
       task: 'Logon',
       message,
+      data
+    });
+  }
+
+  /** 4672 Special Logon for a network logon whose token actually
+   *  holds sensitive privileges (Audit Special Logon subcategory,
+   *  success only; legacy AuditLogonEvents success also enables it,
+   *  matching the guest gate). The privilege list is read from the
+   *  issued token, so a Remote-UAC-filtered local administrator —
+   *  Administrators deny-only, no administrator privileges in the
+   *  token — produces no 4672, while the built-in Administrator, a
+   *  Backup Operators member, or an unfiltered admin does. Subject
+   *  is the new logon itself; SubjectLogonId correlates with the
+   *  4624 TargetLogonId. 4672 carries no logon type or source
+   *  address on Windows, so none is invented here. */
+  private writeSpecialLogonEvent(
+    server: MachineKernel,
+    username: string,
+    principalSid: string,
+    logon: { logonId: string; tokenId: string }
+  ): void {
+    const mode = this.auditMode(server,
+      '0CCE921B-69AE-11D9-BED3-505054503030', 'AuditLogonEvents');
+    if (mode === undefined || (mode & 1) === 0) return;
+    const scope = { labId: this.labId, machineId: server.id };
+    let privileges: string[];
+    try {
+      const handle = this.lsass.tokens.openTrusted(
+        scope, logon.tokenId, TokenAccess.TOKEN_QUERY);
+      try {
+        privileges = sensitivePrivilegesOf(
+          this.lsass.tokens.query(scope, handle).privileges.map(p => p.name));
+      } finally {
+        this.lsass.tokens.close(scope, handle);
+      }
+    } catch {
+      return; // token unreadable: never fabricate a privilege list
+    }
+    if (!privileges.length) return;
+    const serverName = server.identity.computerName;
+    const privilegeList = privileges.join('\n\t\t\t');
+    const data = {
+      SubjectUserSid: principalSid,
+      SubjectUserName: username,
+      SubjectDomainName: serverName,
+      SubjectLogonId: logon.logonId,
+      PrivilegeList: privilegeList
+    };
+    this.pushSecurityEvent(server, {
+      id: 4672,
+      level: 'Audit Success',
+      task: 'Special Logon',
+      message: `Special privileges assigned to new logon.\n\nSubject:\n\tSecurity ID:\t\t${principalSid}\n\tAccount Name:\t\t${username}\n\tAccount Domain:\t\t${serverName}\n\tLogon ID:\t\t${logon.logonId}\n\nPrivileges:\t\t${privilegeList}`,
       data
     });
   }

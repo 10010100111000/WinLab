@@ -4,6 +4,7 @@
  *
  * Tree node: { id, label, side: 'computer'|'user', kind, children[] }
  *   kind: 'folder' (sub-folders only), 'security' (Policy | Policy Setting list), 'services' (System Services),
+ *         'advanced-audit' (Policy | Security Setting list over WS.evt.AUDIT_SUBCATEGORIES; node.auditCategory),
  *         'admx' (Administrative Templates folder: sub-folders + Setting | State | Comment), 'all' (All Settings),
  *         'empty' (a list with nothing in it), 'info' (a short note; node.info), 'pref' (a Group Policy Preferences list).
  * Setting: { key, side, node, name, kind, explain, ... }
@@ -38,7 +39,19 @@
       N('c.sec.srp', 'Software Restriction Policies', 'info', [], { info: 'No Software Restriction Policies Defined' }),
       N('c.sec.acp', 'Application Control Policies', 'empty'),
       N('c.sec.ipsec', 'IP Security Policies on Active Directory', 'empty'),
-      N('c.sec.aapc', 'Advanced Audit Policy Configuration', 'info', [], { info: 'Advanced Audit Policy Configuration is not modelled. Use Local Policies > Audit Policy.' })])
+      // Advanced Audit Policy Configuration > System Audit Policies -
+      // Local Group Policy Object > <category>: one 'advanced-audit'
+      // node per category that has modelled subcategories in
+      // WS.evt.AUDIT_SUBCATEGORIES (the editor lists/edits those
+      // subcategories; unmodelled Windows subcategories are absent,
+      // not faked). auditCategory matches the subcategory table.
+      N('c.sec.aapc', 'Advanced Audit Policy Configuration', 'folder', [
+        N('c.sec.aapc.sys', 'System Audit Policies - Local Group Policy Object', 'folder', [
+          N('c.sec.aapc.acctlogon', 'Account Logon', 'advanced-audit', [], { auditCategory: 'Account Logon' }),
+          N('c.sec.aapc.tracking', 'Detailed Tracking', 'advanced-audit', [], { auditCategory: 'Detailed Tracking' }),
+          N('c.sec.aapc.logon', 'Logon/Logoff', 'advanced-audit', [], { auditCategory: 'Logon/Logoff' }),
+          N('c.sec.aapc.object', 'Object Access', 'advanced-audit', [], { auditCategory: 'Object Access' }),
+          N('c.sec.aapc.policy', 'Policy Change', 'advanced-audit', [], { auditCategory: 'Policy Change' })])])])
     : N('u.sec', 'Security Settings', 'folder', [N('u.sec.pk', 'Public Key Policies', 'empty'), N('u.sec.srp', 'Software Restriction Policies', 'info', [], { info: 'No Software Restriction Policies Defined' })]);
 
   const computer = N('c', 'Computer Configuration', 'folder', [

@@ -62,6 +62,10 @@ export type LocalLogonResult =
         | 'PASSWORD_MUST_CHANGE'
         | 'MACHINE_NOT_FOUND';
       message: string;
+      /** Host-internal audit fact (4625 SubStatus 0xC0000064 vs
+       *  0xC000006A). Never forwarded to the guest: dispatchers send
+       *  only code/message, so the logon UI cannot enumerate users. */
+      accountExists?: boolean;
     };
 
 type VerificationResult = Extract<LocalLogonResult, { ok: false }> |
@@ -602,23 +606,23 @@ export class MachineSamEngine {
     if (!sam) return { ok: false, code: 'INVALID_CREDENTIALS', message: 'Local SAM is not initialized.' };
     const entry = findUserEntry(sam, username);
     if (!entry) {
-      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' };
+      return { ok: false, code: 'INVALID_CREDENTIALS', accountExists: false, message: 'The user name or password is incorrect.' };
     }
     const [, user] = entry;
     if (!user.enabled) {
-      return { ok: false, code: 'ACCOUNT_DISABLED', message: 'Your account has been disabled. Please see your system administrator.' };
+      return { ok: false, code: 'ACCOUNT_DISABLED', accountExists: true, message: 'Your account has been disabled. Please see your system administrator.' };
     }
 
 
     const policy = this.policy(machineId);
-    const denied = { ok: false, code: 'ACCOUNT_LOCKED', message: 'The account is locked.' } as const;
+    const denied = { ok: false, code: 'ACCOUNT_LOCKED', accountExists: true, message: 'The account is locked.' } as const;
     if (locked(user, policy, this.env.now(machineId))) return denied;
     const valid = user.ntHashHex ? verifyNtHash(password, user.ntHashHex) : password.length === 0;
     const result = await this.repository.mutateLab<VerificationResult>(labId, current => {
       const machine = current.runtimeState.machines[machineId];
       const state = this.loadSam(machineId) ?? undefined;
       const account = state && findUserEntry(state, user.sid)?.[1];
-      const invalid = { ok: false, code: 'INVALID_CREDENTIALS', message: 'The user name or password is incorrect.' } as const;
+      const invalid = { ok: false, code: 'INVALID_CREDENTIALS', accountExists: true, message: 'The user name or password is incorrect.' } as const;
       if (!state || !account || !account.enabled || account.name !== user.name ||
           account.ntHashHex !== user.ntHashHex || isActiveDomainController(current, machineId)) {
         return { value: invalid, changed: false };
@@ -648,10 +652,10 @@ export class MachineSamEngine {
     if (!checked.ok) return checked;
     const { user } = checked;
     if (user.mustChange) {
-      return { ok: false, code: 'PASSWORD_MUST_CHANGE', message: 'Your password must be changed before signing in.' };
+      return { ok: false, code: 'PASSWORD_MUST_CHANGE', accountExists: true, message: 'Your password must be changed before signing in.' };
     }
     if (expired(user, this.policy(machineId), this.env.now(machineId))) {
-      return { ok: false, code: 'PASSWORD_EXPIRED', message: 'Your password has expired.' };
+      return { ok: false, code: 'PASSWORD_EXPIRED', accountExists: true, message: 'Your password has expired.' };
     }
     return checked;
   }

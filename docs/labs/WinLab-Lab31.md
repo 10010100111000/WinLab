@@ -156,7 +156,7 @@ wevtutil qe Application /q:"*[System[Provider[@Name='WinLab-L31'] and EventID=10
 
 把 `/f:text` 改为 `/f:xml`，观察 System 和 EventData。文本适合阅读，XML 适合字段提取。不要依赖中文或英文描述中的固定词语来判断所有事件。
 
-**练习：** 使用 wevtutil 和 Get-WinEvent 查询相同来源、ID 和数量，比较 RecordId。若两次查询之间有新事件，结果可能不同，应固定时间窗口或记录编号。
+**练习：** 使用 wevtutil 和 Get-WinEvent 查询相同来源、ID 和数量，比较记录编号。注意 `/f:text` 输出不含 RecordId，要在 `/f:xml` 输出中看 `<EventRecordID>`，与 Get-WinEvent 的 RecordId 对照。若两次查询之间有新事件，结果可能不同，应固定时间窗口或记录编号。
 
 ## Task 7：读取结构化 EventData
 

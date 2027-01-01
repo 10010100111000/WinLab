@@ -71,7 +71,7 @@
       cancelled() { if (session.cancelled || (session.console && session.console.disposed)) { session.cancelled = false; return true; } return false; },
       async wait(ms) { const step = 50; for (let t = 0; t < ms; t += step) { await U.sleep(Math.min(step, ms - t)); if (session.cancelled || (session.console && session.console.disposed)) return false; } return true; },
       invokedPath: o.invokedPath || null,
-      launch(appId, label) { if (WS.apps.get(appId)) WS.apps.launch(appId, { identity: session.identity || null }); else WS.apps.notImplemented(label || appId); }
+      launch(appId, label, args) { if (WS.apps.get(appId)) WS.apps.launch(appId, { identity: session.identity || null, ...(args || {}) }); else WS.apps.notImplemented(label || appId); }
     };
     return io;
   }
@@ -3632,7 +3632,8 @@ MOUNTVOL drive: /S
       }
       if (verb === 'set') {
         if (!elevated) {
-          io.writeLine('Error: A required privilege is not held by the client.');
+          io.writeLine('Error 0x00000522 occurred:');
+          io.writeLine('A required privilege is not held by the client.');
           record('auditpol-set', false);
           return 1;
         }
@@ -3848,7 +3849,12 @@ MOUNTVOL drive: /S
   }
   /* Control Panel applets that open a Settings page on Windows Server 2025 */
   const CPL_SETTINGS = { 'desk.cpl': 'display', 'mmsys.cpl': 'sound', 'powercfg.cpl': 'power', 'intl.cpl': 'regionlanguage', 'main.cpl': 'bluetooth' };
-  for (const [cmd, app, label] of LAUNCH) defineNative(cmd, (argv, io) => { io.launch(app, label); return 0; }, { launcher: true, hidden: /\./.test(cmd) });
+  for (const [cmd, app, label] of LAUNCH) defineNative(cmd, (argv, io) => {
+    // mstsc /v:<computer> prefills the target computer, as on Windows.
+    const v = cmd === 'mstsc' ? argv.find(a => /^\/v:/i.test(a)) : null;
+    io.launch(app, label, v ? { target: v.slice(3) } : undefined);
+    return 0;
+  }, { launcher: true, hidden: /\./.test(cmd) });
   const SHELLS = { cmd: 'cmd', powershell: 'powershell', wt: 'terminal', windowsterminal: 'terminal', notepad: 'notepad', explorer: 'explorer', taskmgr: 'taskmgr', servermanager: 'servermanager' };
   const EDITABLE = /\.(txt|log|ini|inf|ps1|psm1|cmd|bat|xml|csv|cfg|conf|json|md|reg)$/i;
   /**
@@ -3883,7 +3889,10 @@ MOUNTVOL drive: /S
       }
       return { app, label: (known && known[2]) || app, args: {} };
     }
-    if (known) return { app: known[1], label: known[2], args: {} };
+    if (known) {
+      const v = plain === 'mstsc' ? /(?:^|\s)\/v:(\S+)/i.exec(rest) : null;
+      return { app: known[1], label: known[2], args: v ? { target: v[1] } : {} };
+    }
     let st = null;
     try { st = WS.fs.stat(raw.replace(/^"|"$/g, ''), cwd); } catch (e) { st = null; }
     if (st && st.type === 'dir') return { app: 'explorer', label: 'File Explorer', args: { path: st.path } };
