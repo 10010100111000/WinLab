@@ -251,6 +251,9 @@
     /** Enable/disable Remote Desktop: also flips the firewall rule group and the TermService service. */
     setRemoteDesktop(enabled, nla) {
       update({ rdpEnabled: !!enabled, ...(nla == null ? {} : { rdpNla: !!nla }) });
+      if (WS.remote) WS.remote.updateConfig({ rdp: {
+        ...WS.remote.config().rdp, enabled: !!enabled,
+        ...(nla == null ? {} : { nla: !!nla }) } });
       if (WS.fw) WS.fw.setGroupEnabled('Remote Desktop', !!enabled);
       if (WS.svc) {
         if (enabled) { WS.svc.setStartup('TermService', 'Manual'); WS.svc.start('TermService'); WS.svc.start('UmRdpService'); }

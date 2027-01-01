@@ -417,6 +417,7 @@ export class LabServices {
         await this.repository.getLab(this.world.id), this.lsassSessionEngine, args),
       mountedMachineDisplayName: machine?.identity.computerName || machine?.displayName || machineId,
       machine,
+      world: this.world,
       requestId,
       requestCorrelationId: requestId,
       repository: this.repository,

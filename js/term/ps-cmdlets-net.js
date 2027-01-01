@@ -1091,11 +1091,17 @@
         const resolved = await WS.net.resolve(target).catch(() => null);
         let addr = resolved?.ok ? resolved.ip : null;
         resolutionSource = resolved?.source || 'dns';
+        if (!addr && WS.remote) {
+          const r = await WS.remote.client.resolve(target);
+          if (r && r.ok) addr = r.ip;
+        }
         if (!addr && WS.protocol?.dns?.resolve) {
           const dnsRes = await WS.protocol.dns.resolve(target, 'A');
           addr = dnsRes?.ok && dnsRes.result?.answers?.find(a => a.type === 'A' && U.isValidIp(a.data))?.data;
         }
         if (!addr) {
+          if (WS.remote) WS.remote.record('test-netconnection', target, false,
+            ctx.session.identity || WS.session, { code: 'NameResolutionFailed' });
           if (p.InformationLevel === 'Quiet') { ctx.out(false); return; }
           ctx.warn(`Name resolution of ${target} failed`);
           ctx.out(psobj('TestNetConnectionResult', { ComputerName: target, RemoteAddress: '', NameResolutionSucceeded: false, PingSucceeded: false }));
@@ -1106,14 +1112,11 @@
       const port = p.Port || (p.CommonTCPPort ? COMMON_TCP_PORTS[String(p.CommonTCPPort).toUpperCase()] : 0);
       const route = WS.net.resolveRoute(destIp);
       if (port) {
-        let tcpOk = false;
+        let tcpOk = false, sourceAddress = (route && route.srcIp) || WS.net.primaryIp() || '';
         if (localTarget && WS.rpcLab) {
-          // Loopback server: the port answers only when a real
-          // listener is registered and the teaching network state
-          // does not block the dynamic endpoint.
           const listening = WS.rpcLab.listeningPorts().some(r => r.localPort === port);
           tcpOk = listening && !(WS.rpcLab.netState.endpointBlocked && port !== 135 && port !== 445);
-          if (WS.rpcLab) WS.rpcLab.record('test-netconnection', target + ':' + port, tcpOk,
+          WS.rpcLab.record('test-netconnection', target + ':' + port, tcpOk,
             ctx.session.identity || WS.session, { port, tcpTestSucceeded: tcpOk });
           if (p.InformationLevel === 'Quiet') { ctx.out(tcpOk); return; }
           ctx.out(psobj('TestNetConnectionResult', {
@@ -1128,18 +1131,29 @@
             arguments: { destination: destIp, port }
           });
           tcpOk = !!(response?.ok && response.result?.tcpTestSucceeded);
-          if (!tcpOk && response?.result?.message) ctx.warn(`TCP connect to (${destIp} : ${port}) failed: ${response.result.message}`);
+          if (!tcpOk && WS.remote) {
+            const probe = await WS.remote.client.tcp(target, port);
+            tcpOk = !!(probe && probe.tcpTestSucceeded);
+            if (probe && probe.sourceAddress) sourceAddress = probe.sourceAddress;
+            if (!tcpOk && probe && probe.message) ctx.warn(probe.message);
+          } else if (!tcpOk && response?.result?.message) {
+            ctx.warn(`TCP connect to (${destIp} : ${port}) failed: ${response.result.message}`);
+          }
         } catch (error) {
           ctx.warn(`TCP connect to (${destIp} : ${port}) failed: ${error instanceof Error ? error.message : String(error)}`);
         }
         record(ctx, 'test-netconnection', `${target} ${destIp}:${port} tcp=${tcpOk} via=${resolutionSource}`, tcpOk);
+        if (WS.remote) WS.remote.record('test-netconnection',
+          target + ':' + port, tcpOk, ctx.session.identity || WS.session,
+          { remoteAddress: destIp, remotePort: port, tcpTestSucceeded: tcpOk });
         if (p.InformationLevel === 'Quiet') { ctx.out(tcpOk); return; }
         ctx.out(psobj('TestNetConnectionResult', {
           ComputerName: target,
           RemoteAddress: destIp,
           RemotePort: port,
-          InterfaceAlias: route ? route.interfaceAlias : '',
-          SourceAddress: route ? route.srcIp : '',
+          InterfaceAlias: route ? route.interfaceAlias : ((WS.net.adapter() || {}).name || 'Ethernet'),
+          SourceAddress: sourceAddress,
+          NameResolutionSucceeded: true,
           TcpTestSucceeded: tcpOk
         }));
         return;
@@ -1202,13 +1216,19 @@
   const ruleSel = { Name: { type: 'string[]', pos: 0, alias: ['ID'], pipe: 'name' }, DisplayName: { type: 'string[]' }, DisplayGroup: { type: 'string[]' }, InputObject: { type: 'object[]', pipe: 'value', accepts: v => /MSFT_NetFirewallRule/.test(PS.typeName(v)) }, PassThru: { type: 'switch' } };
   cmdlet({ name: 'Get-NetFirewallRule', module: 'NetSecurity', version: '2.0.0.0', synopsis: 'Retrieves firewall rules from the target computer.',
     params: { ...ruleSel, Enabled: { type: 'enum', values: ['True', 'False'] }, Direction: { type: 'enum', values: ['Inbound', 'Outbound'] }, Action: { type: 'enum', values: ['Allow', 'Block'] }, All: { type: 'switch' } },
-    process(ctx, p) { findRules(ctx, p).forEach(r => ctx.out(ruleObj(r))); } });
+    process(ctx, p) { const hits = findRules(ctx, p);
+      if (WS.remote) WS.remote.record('get-netfirewallrule',
+        hits.map(r => r.name).join(','), true, ctx.session.identity || WS.session,
+        { rules: hits.map(r => ({ name: r.name, enabled: r.enabled, localPort: r.localPort })) });
+      hits.forEach(r => ctx.out(ruleObj(r))); } });
   const toggle = (name, on) => cmdlet({ name, module: 'NetSecurity', version: '2.0.0.0', shouldProcess: true, params: ruleSel,
     async process(ctx, p) {
       for (const r of findRules(ctx, p)) {
         if (!(await ctx.confirm(on ? 'Enable' : 'Disable', r.displayName))) continue;
         WS.fw.setEnabled(r.name, on);
         record(ctx, on ? 'enable-netfirewallrule' : 'disable-netfirewallrule', r.displayName);
+        if (WS.remote) WS.remote.record(on ? 'enable-netfirewallrule' : 'disable-netfirewallrule',
+          r.name, true, ctx.session.identity || WS.session, { enabled: on });
         if (p.PassThru) ctx.out(ruleObj(r));
       }
     } });
@@ -1375,11 +1395,11 @@
     cmdlet({ name: `${verb}-LocalUser`, module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { type: 'string[]', pos: 0, pipe: 'name' }, InputObject: localUserParams.InputObject },
       async process(ctx, p) { await dcCheck(ctx); laAdminCheck(ctx); for (const n of p.Name || [getProp(p.InputObject, 'Name')]) { const u = userTarget(ctx, { Name: n }); if (u && (await ctx.confirm(`${verb} local user`, u.name))) { const result = await WS.sam.setUser(u.sid, { enabled: on }); if (!result.ok) laErr(ctx, result, u.name); } } } });
   }
-  cmdlet({ name: 'Get-LocalGroup', module: LA, version: '1.0.0.0', synopsis: 'Gets the local security groups.', params: { Name: { type: 'string[]', pos: 0, pipe: 'both' } },
+  cmdlet({ name: 'Get-LocalGroup', module: LA, version: '1.0.0.0', synopsis: 'Gets the local security groups.', params: { Name: { type: 'string[]', pos: 0, pipe: 'both' }, SID: {} },
     async process(ctx, p) {
       await dcCheck(ctx);
-      for (const n of p.Name || ['*']) {
-        const hits = WS.sam.groups().filter(g => wild(n, g.name));
+      for (const n of p.SID ? [p.SID] : p.Name || ['*']) {
+        const hits = WS.sam.groups().filter(g => p.SID ? g.sid.toLowerCase() === String(n).toLowerCase() : wild(n, g.name));
         if (!hits.length && !hasWild(n)) laErr(ctx, { code: 'GroupNotFound', error: `Group ${n} was not found.` }, n);
         if (WS.sam.note) hits.forEach(g => WS.sam.note('get-localgroup', g.name, true,
           { targetSid: g.sid, memberSids: [...(g.memberSids || [])] }));
@@ -1390,17 +1410,21 @@
     async process(ctx, p) { await dcCheck(ctx); laAdminCheck(ctx); if (!(await ctx.confirm('Create local group', p.Name))) return; const r = await WS.sam.createGroup(p.Name, p.Description); if (!r.ok) return laErr(ctx, r, p.Name); ctx.out(groupObj(r.group)); } });
   cmdlet({ name: 'Remove-LocalGroup', module: LA, version: '1.0.0.0', shouldProcess: true, params: { Name: { pos: 0, mandatory: true } },
     async process(ctx, p) { await dcCheck(ctx); laAdminCheck(ctx); if (!(await ctx.confirm('Remove local group', p.Name))) return; const r = await WS.sam.deleteGroup(p.Name); if (!r.ok) laErr(ctx, r, p.Name); } });
-  const memberCmd = (name, add) => cmdlet({ name, module: LA, version: '1.0.0.0', shouldProcess: true, params: { Group: { pos: 0, alias: ['Name'], mandatory: true }, Member: { type: 'object[]', pos: 1, mandatory: true, pipe: 'value' } },
+  const memberCmd = (name, add) => cmdlet({ name, module: LA, version: '1.0.0.0', shouldProcess: true, params: { Group: { pos: 0, alias: ['Name'] }, SID: {}, Member: { type: 'object[]', pos: 1, mandatory: true, pipe: 'value' } },
     async process(ctx, p) {
       await dcCheck(ctx); laAdminCheck(ctx);
-      const g = WS.sam.group(toStr(getProp(p.Group, 'Name') || p.Group));
-      if (!g) return laErr(ctx, { code: 'GroupNotFound', error: `Group ${p.Group} was not found.` }, p.Group);
+      const g = WS.sam.group(toStr(p.SID || getProp(p.Group, 'Name') || p.Group));
+      if (!g) return laErr(ctx, { code: 'GroupNotFound', error: `Group ${p.SID || p.Group} was not found.` }, p.SID || p.Group);
+      let allOk = true;
       for (const m of p.Member) {
         const n = toStr(getProp(m, 'Name') || m);
-        if (!(await ctx.confirm(add ? 'Add member' : 'Remove member', `${n} ${add ? 'to' : 'from'} ${g.name}`))) continue;
+        if (!(await ctx.confirm(add ? 'Add member' : 'Remove member', `${n} ${add ? 'to' : 'from'} ${g.name}`))) { allOk = false; continue; }
         const r = await WS.sam[add ? 'addMember' : 'removeMember'](g.sid, n);
-        if (!r.ok) laErr(ctx, r.code === 'MemberExists' ? { code: 'MemberExists', error: `${n} is already a member of group ${g.name}.` } : r.code === 'PrincipalNotFound' ? { code: 'PrincipalNotFound', error: `Principal ${n} was not found.` } : r, r.code === 'PrincipalNotFound' ? n : g.name);
+        if (!r.ok) { allOk = false; laErr(ctx, r.code === 'MemberExists' ? { code: 'MemberExists', error: `${n} is already a member of group ${g.name}.` } : r.code === 'PrincipalNotFound' ? { code: 'PrincipalNotFound', error: `Principal ${n} was not found.` } : r, r.code === 'PrincipalNotFound' ? n : g.name); }
       }
+      // Record after the change so the checker snapshot published by
+      // record() reflects the new membership, not the prior state.
+      if (WS.remote) WS.remote.record(add ? 'add-localgroupmember' : 'remove-localgroupmember', g.name, allOk, ctx.session.identity || WS.session, { groupSid: g.sid, members: p.Member.map(m => toStr(getProp(m, 'Name') || m)) });
     } });
   memberCmd('Add-LocalGroupMember', true);
   memberCmd('Remove-LocalGroupMember', false);

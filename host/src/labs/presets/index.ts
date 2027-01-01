@@ -26,6 +26,8 @@ import { WINDOWS_NETWORK_LAB } from './windows-network';
 import { WINDOWS_SMB_LAB } from './windows-smb';
 import { WINDOWS_SHARE_NTFS_LAB } from './windows-share-ntfs';
 import { WINDOWS_RPC_LAB } from './windows-rpc';
+import { WINDOWS_RDP_LAB } from './windows-rdp';
+import { WINDOWS_WINRM_LAB } from './windows-winrm';
 
 /**
  * Lab preset registry. The URL selects a lab with ?lab=<id>;
@@ -60,7 +62,9 @@ export const LAB_PRESETS: readonly LabPackageSpec[] = [
   WINDOWS_NETWORK_LAB,
   WINDOWS_SMB_LAB,
   WINDOWS_SHARE_NTFS_LAB,
-  WINDOWS_RPC_LAB
+  WINDOWS_RPC_LAB,
+  WINDOWS_RDP_LAB,
+  WINDOWS_WINRM_LAB
 ];
 
 export const DEFAULT_LAB_PRESET: LabPackageSpec = WINDOWS_USERS_GROUPS_LAB;

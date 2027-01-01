@@ -48,6 +48,14 @@ export interface MachineEventMap {
   'volatile:cleared': {
     machineId: string;
   };
+  /** Cross-machine remote request (RDP/WinRM/SMB) delivered by the host
+   * protocol handler to the target machine's guest, which authenticates
+   * and executes it under a real target logon token. */
+  'remote:request': {
+    machineId: string;
+    request: unknown;
+    respond: (result: unknown) => void;
+  };
   'persisted:dirty': {
     machineId: string;
     domain: MachinePersistenceDomain;
