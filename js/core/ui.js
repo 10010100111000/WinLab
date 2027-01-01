@@ -374,14 +374,29 @@
     const el = h('div.menubar');
     const bar = { el, openIndex: -1, menus };
     const titles = menus.map((m, i) => {
-      const lbl = mnemonicLabel(m.label, englishContext());
-      const t = h('div.mb-item', lbl.frag);
-      t.dataset.key = lbl.key || '';
+      const t = h('div.mb-item');
       t.addEventListener('pointerdown', e => { e.preventDefault(); if (bar.openIndex === i) close(); else open(i); });
       t.addEventListener('pointerenter', () => { if (bar.openIndex >= 0 && bar.openIndex !== i) open(i); });
       el.appendChild(t);
       return t;
     });
+    // Menu-bar titles are mnemonic fragments (unbound text nodes), so a
+    // guest language switch must rebuild them or the bar keeps the
+    // language it was created in (Chinese bar in an English guest).
+    const renderTitles = () => menus.forEach((m, i) => {
+      const lbl = mnemonicLabel(m.label, englishContext());
+      titles[i].textContent = '';
+      titles[i].appendChild(lbl.frag);
+      titles[i].dataset.key = lbl.key || '';
+    });
+    renderTitles();
+    if (WS.i18n && WS.i18n.onChange) {
+      let wasConnected = false;
+      const off = WS.i18n.onChange(() => {
+        if (el.isConnected) { wasConnected = true; renderTitles(); }
+        else if (wasConnected) off();
+      });
+    }
     function open(i, keyboard) {
       titles.forEach((t, j) => t.classList.toggle('open', j === i));
       bar.openIndex = i;
