@@ -997,6 +997,19 @@
           State: 'Established', OwningProcess: 4
         });
       }
+      if (WS.rpcLab) {
+        for (const r of WS.rpcLab.listeningPorts()) {
+          if (!rows.some(row => row.LocalPort === r.localPort && row.State === r.state)) {
+            rows.push({ LocalAddress: r.localAddress, LocalPort: r.localPort,
+              RemoteAddress: '0.0.0.0', RemotePort: 0, State: r.state,
+              OwningProcess: r.owningProcess });
+          }
+        }
+        WS.rpcLab.record('get-nettcpconnection',
+          'State=' + ([].concat(p.State || '*').join(',')) + ' LocalPort=' + ([].concat(p.LocalPort || '*').join(',')), true,
+          ctx.session.identity || WS.session,
+          { ports: rows.map(r => r.LocalPort) });
+      }
       const filtered = rows.filter(row =>
         (!p.LocalPort || p.LocalPort.includes(row.LocalPort))
         && (!p.RemotePort || p.RemotePort.includes(row.RemotePort))
@@ -1009,7 +1022,14 @@
           row, { str: `${row.LocalAddress}:${row.LocalPort}` }));
       }
       record(ctx, 'get-nettcpconnection',
-        `local=${(p.LocalPort || []).join(',')} remote=${(p.RemotePort || []).join(',')} state=${(p.State || []).join(',')}`);
+        `local=${[].concat(p.LocalPort || []).join(',')} remote=${[].concat(p.RemotePort || []).join(',')} state=${[].concat(p.State || []).join(',')}`);
+      if (WS.remote && WS.remote.record) {
+        for (const row of filtered) {
+          WS.remote.record('get-nettcpconnection', String(row.LocalPort), true,
+            ctx.session.identity || WS.session,
+            { owningProcess: row.OwningProcess });
+        }
+      }
     } });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetUDPEndpoint', { table: { columns: [
     { label: 'LocalAddress', width: 22, value: 'LocalAddress' }, { label: 'LocalPort', width: 10, align: 'right', value: 'LocalPort' },
@@ -1944,6 +1964,17 @@
           Path: file.path, ShareRelativePath: file.path, Access: file.access
         }));
       }
+      const handleRows = (WS.fs.listOpenHandles ? WS.fs.listOpenHandles() : []).filter(h => h.smb);
+      for (const h of handleRows) {
+        if ((view.openFiles || []).some(file => String(file.fileId) === String(h.id))) continue;
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbOpenFile', {
+          FileId: h.id, SessionId: h.smb.sessionId, Path: h.path,
+          ShareRelativePath: h.path.replace(/^\\\\[^\\]+\\[^\\]+\\?/, ''),
+          ClientUserName: h.smb.userName, ClientComputerName: WS.sys.name }));
+      }
+      if (WS.smbLab) WS.smbLab.record('get-smb-open-file', 'Get-SmbOpenFile', true,
+        ctx.session.identity || WS.session,
+        { openFiles: handleRows.map(h => ({ fileId: h.id, sessionId: h.smb.sessionId, path: h.path })) });
       record(ctx, 'get-smbopenfile', (view.openFiles || []).map(x => x.path).join(','));
     } });
   view('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbServerConfiguration', { list: ['EnableSMB1Protocol', 'EnableSMB2Protocol', 'RequireSecuritySignature', 'EncryptData'] });
@@ -1982,38 +2013,5 @@
       record(ctx, 'set-smbclientconfiguration', `requireSignature=${p.RequireSecuritySignature ?? ''}`);
     } });
 
-  cmdlet({ name: 'Get-SmbOpenFile', module: SMB, version: '2.0.0.0',
-    synopsis: 'Retrieves information about files that are open on the SMB server.',
-    process(ctx) {
-      const rows = (WS.fs.listOpenHandles ? WS.fs.listOpenHandles() : [])
-        .filter(h => h.smb);
-      if (WS.smbLab) WS.smbLab.record('get-smb-open-file', 'Get-SmbOpenFile', true,
-        ctx.session.identity || WS.session,
-        { openFiles: rows.map(h => ({ fileId: h.id, sessionId: h.smb.sessionId, path: h.path })) });
-      for (const h of rows) ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/Microsoft/Windows/SMB/MSFT_SmbOpenFile', {
-        FileId: h.id, SessionId: h.smb.sessionId, Path: h.path,
-        ShareRelativePath: h.path.replace(/^\\\\[^\\]+\\[^\\]+\\?/, ''),
-        ClientUserName: h.smb.userName, ClientComputerName: WS.sys.name }));
-    } });
-  cmdlet({ name: 'Get-NetTCPConnection', module: 'NetTCPIP',
-    synopsis: 'Gets TCP connections.',
-    params: { State: { type: 'enum', values: ['Listen', 'Established', 'Bound', 'CloseWait', 'TimeWait'] },
-      LocalPort: { type: 'int[]' }, OwningProcess: { type: 'int[]' } },
-    process(ctx, p) {
-      const rows = WS.rpcLab ? WS.rpcLab.listeningPorts() : [];
-      if (WS.rpcLab) WS.rpcLab.record('get-nettcpconnection',
-        'State=' + (p.State || '*') + ' LocalPort=' + ((p.LocalPort || ['*']).join(',')), true,
-        ctx.session.identity || WS.session,
-        { ports: rows.map(r => r.localPort) });
-      for (const r of rows) {
-        if (p.State && r.state.toLowerCase() !== String(p.State).toLowerCase()) continue;
-        if (p.LocalPort && !p.LocalPort.includes(r.localPort)) continue;
-        if (p.OwningProcess && !p.OwningProcess.includes(r.owningProcess)) continue;
-        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetTCPConnection', {
-          LocalAddress: r.localAddress, LocalPort: r.localPort,
-          RemoteAddress: '0.0.0.0', RemotePort: 0, State: r.state,
-          OwningProcess: r.owningProcess }));
-      }
-    } });
   PS.helpers.accountExists = accountExists;
 })();

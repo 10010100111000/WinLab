@@ -22,7 +22,9 @@ const windows: RegisteredServicePlugin[] = [
     { name: 'RpcEptMapper', displayName: 'RPC Endpoint Mapper', defaultStartupType: 'auto',
       logonAccount: 'Network Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k RPCSS -p',
       serviceType: 'share', unstoppable: true,
-      description: 'Resolves RPC interface identifiers to transport endpoints.' },
+      description: 'Resolves RPC interface identifiers to transport endpoints.',
+      ports: [{ protocol: 'tcp', port: 135, description: 'RPC Endpoint Mapper',
+        handler: () => ({ service: 'RpcEptMapper', protocol: 'epm' }) }] },
     { name: 'DcomLaunch', displayName: 'DCOM Server Process Launcher', defaultStartupType: 'auto',
       logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k DcomLaunch -p',
       serviceType: 'share', unstoppable: true,
@@ -30,7 +32,9 @@ const windows: RegisteredServicePlugin[] = [
     { name: 'LanmanServer', displayName: 'Server', defaultStartupType: 'auto',
       logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k smbsvcs -p',
       serviceType: 'share',
-      description: 'Supports file, print, and named-pipe sharing over the network for this computer.' },
+      description: 'Supports file, print, and named-pipe sharing over the network for this computer.',
+      ports: [{ protocol: 'tcp', port: 445, description: 'SMB listener',
+        handler: () => ({ service: 'LanmanServer', protocol: 'smb' }) }] },
     { name: 'LanmanWorkstation', displayName: 'Workstation', defaultStartupType: 'auto',
       logonAccount: 'Network Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k NetworkService -p',
       serviceType: 'share',
@@ -38,15 +42,17 @@ const windows: RegisteredServicePlugin[] = [
     { name: 'WinRM', displayName: 'Windows Remote Management (WS-Management)', defaultStartupType: 'manual',
       logonAccount: 'Network Service', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k NetworkService -p',
       serviceType: 'share',
-      description: 'Windows Remote Management (WinRM) service implements the WS-Management protocol for remote management.' },
+      description: 'Windows Remote Management (WinRM) service implements the WS-Management protocol for remote management.',
+      ports: [
+        { protocol: 'tcp', port: 5985, description: 'WinRM HTTP listener',
+          handler: () => ({ service: 'WinRM', protocol: 'wsman-http' }) },
+        { protocol: 'tcp', port: 5986, description: 'WinRM HTTPS listener',
+          handler: () => ({ service: 'WinRM', protocol: 'wsman-https' }) }
+      ] },
     { name: 'Schedule', displayName: 'Task Scheduler', defaultStartupType: 'auto',
       logonAccount: 'Local System', binaryPath: 'C:\\Windows\\system32\\svchost.exe -k netsvcs -p',
       serviceType: 'share',
       description: 'Enables a user to configure and schedule automated tasks on this computer.' },
-    { name: 'LanmanWorkstation', displayName: 'Workstation', defaultStartupType: 'auto',
-      logonAccount: 'Local System', binaryPath: 'C:\\Windows\\System32\\svchost.exe -k NetworkService -p',
-      serviceType: 'share', dependsOn: ['EventLog'],
-      description: 'Creates and maintains client network connections to remote servers using the SMB protocol. If this service is stopped, these connections will be unavailable.' }
 ];
 
 const optional: RegisteredServicePlugin[] = [
@@ -105,25 +111,7 @@ const optional: RegisteredServicePlugin[] = [
       serviceType: 'share',
       description: 'Allows users to connect interactively to a remote computer.',
       ports: [{ protocol: 'tcp', port: 3389, description: 'Remote Desktop listener',
-        handler: () => ({ service: 'TermService', protocol: 'rdp' }) }] },
-    { name: 'WinRM', displayName: 'Windows Remote Management (WS-Management)',
-      defaultStartupType: 'auto', logonAccount: 'Network Service',
-      binaryPath: 'C:\\Windows\\system32\\svchost.exe -k NetworkService -p',
-      serviceType: 'share',
-      description: 'Windows Remote Management (WinRM) service implements the WS-Management protocol for remote management.',
-      ports: [
-        { protocol: 'tcp', port: 5985, description: 'WinRM HTTP listener',
-          handler: () => ({ service: 'WinRM', protocol: 'wsman-http' }) },
-        { protocol: 'tcp', port: 5986, description: 'WinRM HTTPS listener',
-          handler: () => ({ service: 'WinRM', protocol: 'wsman-https' }) }
-      ] },
-    { name: 'LanmanServer', displayName: 'Server', defaultStartupType: 'auto',
-      logonAccount: 'Local System',
-      binaryPath: 'C:\\Windows\\system32\\svchost.exe -k smbsvcs -p',
-      serviceType: 'share',
-      description: 'Supports file, print, and named-pipe sharing over the network.',
-      ports: [{ protocol: 'tcp', port: 445, description: 'SMB listener',
-        handler: () => ({ service: 'LanmanServer', protocol: 'smb' }) }] }
+        handler: () => ({ service: 'TermService', protocol: 'rdp' }) }] }
 ];
 
 export function registerWindowsServices(registry: HostPluginRegistry) {

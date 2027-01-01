@@ -308,30 +308,6 @@
     { label: 'Permission', width: 44, value: 'Permission' },
     { label: 'RunAsUser', value: 'RunAsUser' }] } });
 
-  cmdlet({ name: 'Get-NetTCPConnection', module: 'NetTCPIP',
-    synopsis: 'Gets TCP connections.',
-    params: { State: { type: 'string[]' }, LocalPort: { type: 'int[]' },
-      LocalAddress: { type: 'string[]' }, RemotePort: { type: 'int[]' },
-      OwningProcess: { type: 'int[]' } },
-    process(ctx, p) {
-      const machine = WS.kvm.machine();
-      const bindings = machine && machine.ports ? machine.ports.list()
-        .filter(b => b.protocol === 'tcp') : [];
-      const states = p.State ? p.State.map(s => s.toLowerCase()) : null;
-      for (const b of bindings) {
-        if (states && !states.includes('listen')) continue;
-        if (p.LocalPort && !p.LocalPort.includes(b.port)) continue;
-        const pid = WS.proc && WS.proc.pidOfService
-          ? WS.proc.pidOfService(b.serviceName) : 0;
-        if (p.OwningProcess && !p.OwningProcess.includes(pid)) continue;
-        record('get-nettcpconnection', String(b.port), true, ctx,
-          { serviceName: b.serviceName, owningProcess: pid });
-        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetTCPConnection', {
-          LocalAddress: b.address, LocalPort: b.port,
-          RemoteAddress: '0.0.0.0', RemotePort: 0, State: 'Listen',
-          OwningProcess: pid, CreationTime: new Date(b.boundAt) }));
-      }
-    } });
   view('Microsoft.Management.Infrastructure.CimInstance#ROOT/StandardCimv2/MSFT_NetTCPConnection',
     { table: { columns: [
       { label: 'LocalAddress', width: 16, value: 'LocalAddress' },

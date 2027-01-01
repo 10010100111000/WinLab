@@ -174,7 +174,8 @@
         const uncText = drive ? drive.remote + (mapped[2] ? '\\' + mapped[2] : '')
           : /^\\\\/.test(raw) ? raw : null;
         const unc = uncText ? WS.netuse.uncParts(uncText) : null;
-        if (unc && !WS.netuse.isLocalServer(unc.server)) {
+        if (unc && !WS.netuse.isLocalServer(unc.server)
+          && !(WS.remote && WS.remote.isRemoteLab && WS.remote.isRemoteLab())) {
           const identity = (ctx.session && ctx.session.identity) || WS.session;
           const result = await WS.smbClient.listDir(unc.server, unc.share, unc.rest.join('\\'), { identity });
           if (!result.ok) {
