@@ -1,34 +1,4 @@
 import { registerWindowsServices } from './windowsServices';
-import { AGDLP_CHECK, checkAgdlp } from '../validation/AgdlpCheck';
-import { LOCAL_SAM_CHECK, checkLocalSam } from '../validation/LocalSamCheck';
-import { SID_LAB_CHECK, checkSidLab } from '../validation/SidLabCheck';
-import { FILESYSTEM_LAB_CHECK, checkFilesystemLab } from '../validation/FilesystemLabCheck';
-import { ACCESS_LAB_CHECK, checkAccessLab } from '../validation/AccessLabCheck';
-import { PROCESS_LAB_CHECK, checkProcessLab } from '../validation/ProcessLabCheck';
-import { UAC_LAB_CHECK, checkUacLab } from '../validation/UacLabCheck';
-import { SERVICE_LAB_CHECK, checkServiceLab } from '../validation/ServiceLabCheck';
-import { REGISTRY_LAB_CHECK, checkRegistryLab } from '../validation/RegistryLabCheck';
-import { SCHEDULED_TASK_LAB_CHECK, checkScheduledTaskLab } from '../validation/ScheduledTaskLabCheck';
-import { ENVIRONMENT_LAB_CHECK, checkEnvironmentLab } from '../validation/EnvironmentLabCheck';
-import { SYSTEM_INFO_LAB_CHECK, checkSystemInfoLab } from '../validation/SystemInfoLabCheck';
-import { TOKEN_LAB_CHECK, checkTokenLab } from '../validation/TokenLabCheck';
-import { PRIVILEGE_LAB_CHECK, checkPrivilegeLab } from '../validation/PrivilegeLabCheck';
-import { SECURITY_DESCRIPTOR_LAB_CHECK, checkSecurityDescriptorLab } from '../validation/SecurityDescriptorLabCheck';
-import { DACL_LAB_CHECK, checkDaclLab } from '../validation/DaclLabCheck';
-import { SACL_LAB_CHECK, checkSaclLab } from '../validation/SaclLabCheck';
-import { INHERIT_LAB_CHECK, checkInheritLab } from '../validation/InheritLabCheck';
-import { MIC_LAB_CHECK, checkMicLab } from '../validation/MicLabCheck';
-import { SAM_LAB_CHECK, checkSamLab } from '../validation/SamLabCheck';
-import { LSA_LAB_CHECK, checkLsaLab } from '../validation/LsaLabCheck';
-import { LOGON_TYPES_LAB_CHECK, checkLogonTypesLab } from '../validation/LogonTypesLabCheck';
-import { LOGON_SESSION_LAB_CHECK, checkLogonSessionLab } from '../validation/LogonSessionLabCheck';
-import { IMPERSONATION_LAB_CHECK, checkImpersonationLab } from '../validation/ImpersonationLabCheck';
-import { NETWORK_LAB_CHECK, checkNetworkLab } from '../validation/NetworkLabCheck';
-import { SMB_LAB_CHECK, checkSmbLab } from '../validation/SmbLabCheck';
-import { SHARE_NTFS_LAB_CHECK, checkShareNtfsLab } from '../validation/ShareNtfsLabCheck';
-import { RPC_LAB_CHECK, checkRpcLab } from '../validation/RpcLabCheck';
-import { RDP_LAB_CHECK, checkRdpLab } from '../validation/RdpLabCheck';
-import { WINRM_LAB_CHECK, checkWinrmLab } from '../validation/WinrmLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import { ipInCidr, ipv4ToUint32, isValidIpv4 } from '../machine/MachineNetworkStack';
@@ -39,8 +9,55 @@ import type {
   NetworkPluginDefinition,
   RegisteredRolePlugin,
   UnifiedProvisionContext,
-  UnifiedProvisionStep
+  UnifiedProvisionStep,
+  CustomCheckHandler
 } from './PluginRegistry';
+
+/**
+ * Lab checkers are lazy: registering a handler must not pull every
+ * LabCheck module into the first-screen bundle. Each entry dynamic-
+ * imports its checker chunk on first use and caches it.
+ */
+const LAZY_CHECKERS: Array<[string, string, () => Promise<CustomCheckHandler>]> = [
+  ['directory.agdlp', 'ad', () => import('../validation/AgdlpCheck').then(m => m.checkAgdlp)],
+  ['machine.localSam', 'local-sam', () => import('../validation/LocalSamCheck').then(m => m.checkLocalSam)],
+  ['machine.sidLab', 'local-sam', () => import('../validation/SidLabCheck').then(m => m.checkSidLab)],
+  ['machine.filesystemLab', 'filesystem', () => import('../validation/FilesystemLabCheck').then(m => m.checkFilesystemLab)],
+  ['machine.accessLab', 'filesystem', () => import('../validation/AccessLabCheck').then(m => m.checkAccessLab)],
+  ['machine.processLab', 'local-sam', () => import('../validation/ProcessLabCheck').then(m => m.checkProcessLab)],
+  ['machine.uacLab', 'local-sam', () => import('../validation/UacLabCheck').then(m => m.checkUacLab)],
+  ['machine.serviceLab', 'local-sam', () => import('../validation/ServiceLabCheck').then(m => m.checkServiceLab)],
+  ['machine.registryLab', 'local-sam', () => import('../validation/RegistryLabCheck').then(m => m.checkRegistryLab)],
+  ['machine.scheduledTaskLab', 'local-sam', () => import('../validation/ScheduledTaskLabCheck').then(m => m.checkScheduledTaskLab)],
+  ['machine.environmentLab', 'local-sam', () => import('../validation/EnvironmentLabCheck').then(m => m.checkEnvironmentLab)],
+  ['machine.systemInfoLab', 'local-sam', () => import('../validation/SystemInfoLabCheck').then(m => m.checkSystemInfoLab)],
+  ['machine.tokenLab', 'local-sam', () => import('../validation/TokenLabCheck').then(m => m.checkTokenLab)],
+  ['machine.privilegeLab', 'local-sam', () => import('../validation/PrivilegeLabCheck').then(m => m.checkPrivilegeLab)],
+  ['machine.securityDescriptorLab', 'local-sam', () => import('../validation/SecurityDescriptorLabCheck').then(m => m.checkSecurityDescriptorLab)],
+  ['machine.daclLab', 'local-sam', () => import('../validation/DaclLabCheck').then(m => m.checkDaclLab)],
+  ['machine.saclLab', 'local-sam', () => import('../validation/SaclLabCheck').then(m => m.checkSaclLab)],
+  ['machine.inheritLab', 'local-sam', () => import('../validation/InheritLabCheck').then(m => m.checkInheritLab)],
+  ['machine.micLab', 'local-sam', () => import('../validation/MicLabCheck').then(m => m.checkMicLab)],
+  ['machine.samLab', 'local-sam', () => import('../validation/SamLabCheck').then(m => m.checkSamLab)],
+  ['machine.lsaLab', 'local-sam', () => import('../validation/LsaLabCheck').then(m => m.checkLsaLab)],
+  ['machine.logonTypesLab', 'local-sam', () => import('../validation/LogonTypesLabCheck').then(m => m.checkLogonTypesLab)],
+  ['machine.logonSessionLab', 'local-sam', () => import('../validation/LogonSessionLabCheck').then(m => m.checkLogonSessionLab)],
+  ['machine.impersonationLab', 'local-sam', () => import('../validation/ImpersonationLabCheck').then(m => m.checkImpersonationLab)],
+  ['machine.networkLab', 'local-sam', () => import('../validation/NetworkLabCheck').then(m => m.checkNetworkLab)],
+  ['machine.smbLab', 'local-sam', () => import('../validation/SmbLabCheck').then(m => m.checkSmbLab)],
+  ['machine.shareNtfsLab', 'local-sam', () => import('../validation/ShareNtfsLabCheck').then(m => m.checkShareNtfsLab)],
+  ['machine.rpcLab', 'local-sam', () => import('../validation/RpcLabCheck').then(m => m.checkRpcLab)],
+  ['machine.rdpLab', 'local-sam', () => import('../validation/RdpLabCheck').then(m => m.checkRdpLab)],
+  ['machine.winrmLab', 'local-sam', () => import('../validation/WinrmLabCheck').then(m => m.checkWinrmLab)],
+];
+function lazyCheckHandler(load: () => Promise<CustomCheckHandler>): CustomCheckHandler {
+  let cached: Promise<CustomCheckHandler> | null = null;
+  return async (input, ctx) => {
+    cached ??= load();
+    const handler = await cached;
+    return handler(input, ctx);
+  };
+}
 
 export interface FirewallRule {
   readonly id: string;
@@ -558,36 +575,9 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
     }
   }
 
-  if (!registry.getCheckHandler(AGDLP_CHECK)) registry.registerCheckHandler(AGDLP_CHECK, checkAgdlp, 'ad');
-  if (!registry.getCheckHandler(LOCAL_SAM_CHECK)) registry.registerCheckHandler(LOCAL_SAM_CHECK, checkLocalSam, 'local-sam');
-  if (!registry.getCheckHandler(SID_LAB_CHECK)) registry.registerCheckHandler(SID_LAB_CHECK, checkSidLab, 'local-sam');
-  if (!registry.getCheckHandler(FILESYSTEM_LAB_CHECK)) registry.registerCheckHandler(FILESYSTEM_LAB_CHECK, checkFilesystemLab, 'filesystem');
-  if (!registry.getCheckHandler(ACCESS_LAB_CHECK)) registry.registerCheckHandler(ACCESS_LAB_CHECK, checkAccessLab, 'filesystem');
-  if (!registry.getCheckHandler(PROCESS_LAB_CHECK)) registry.registerCheckHandler(PROCESS_LAB_CHECK, checkProcessLab, 'local-sam');
-  if (!registry.getCheckHandler(UAC_LAB_CHECK)) registry.registerCheckHandler(UAC_LAB_CHECK, checkUacLab, 'local-sam');
-  if (!registry.getCheckHandler(SERVICE_LAB_CHECK)) registry.registerCheckHandler(SERVICE_LAB_CHECK, checkServiceLab, 'local-sam');
-  if (!registry.getCheckHandler(REGISTRY_LAB_CHECK)) registry.registerCheckHandler(REGISTRY_LAB_CHECK, checkRegistryLab, 'local-sam');
-  if (!registry.getCheckHandler(SCHEDULED_TASK_LAB_CHECK)) registry.registerCheckHandler(SCHEDULED_TASK_LAB_CHECK, checkScheduledTaskLab, 'local-sam');
-  if (!registry.getCheckHandler(ENVIRONMENT_LAB_CHECK)) registry.registerCheckHandler(ENVIRONMENT_LAB_CHECK, checkEnvironmentLab, 'local-sam');
-  if (!registry.getCheckHandler(SYSTEM_INFO_LAB_CHECK)) registry.registerCheckHandler(SYSTEM_INFO_LAB_CHECK, checkSystemInfoLab, 'local-sam');
-  if (!registry.getCheckHandler(TOKEN_LAB_CHECK)) registry.registerCheckHandler(TOKEN_LAB_CHECK, checkTokenLab, 'local-sam');
-  if (!registry.getCheckHandler(PRIVILEGE_LAB_CHECK)) registry.registerCheckHandler(PRIVILEGE_LAB_CHECK, checkPrivilegeLab, 'local-sam');
-  if (!registry.getCheckHandler(SECURITY_DESCRIPTOR_LAB_CHECK)) registry.registerCheckHandler(SECURITY_DESCRIPTOR_LAB_CHECK, checkSecurityDescriptorLab, 'local-sam');
-  if (!registry.getCheckHandler(DACL_LAB_CHECK)) registry.registerCheckHandler(DACL_LAB_CHECK, checkDaclLab, 'local-sam');
-  if (!registry.getCheckHandler(SACL_LAB_CHECK)) registry.registerCheckHandler(SACL_LAB_CHECK, checkSaclLab, 'local-sam');
-  if (!registry.getCheckHandler(INHERIT_LAB_CHECK)) registry.registerCheckHandler(INHERIT_LAB_CHECK, checkInheritLab, 'local-sam');
-  if (!registry.getCheckHandler(MIC_LAB_CHECK)) registry.registerCheckHandler(MIC_LAB_CHECK, checkMicLab, 'local-sam');
-  if (!registry.getCheckHandler(SAM_LAB_CHECK)) registry.registerCheckHandler(SAM_LAB_CHECK, checkSamLab, 'local-sam');
-  if (!registry.getCheckHandler(LSA_LAB_CHECK)) registry.registerCheckHandler(LSA_LAB_CHECK, checkLsaLab, 'local-sam');
-  if (!registry.getCheckHandler(LOGON_TYPES_LAB_CHECK)) registry.registerCheckHandler(LOGON_TYPES_LAB_CHECK, checkLogonTypesLab, 'local-sam');
-  if (!registry.getCheckHandler(LOGON_SESSION_LAB_CHECK)) registry.registerCheckHandler(LOGON_SESSION_LAB_CHECK, checkLogonSessionLab, 'local-sam');
-  if (!registry.getCheckHandler(IMPERSONATION_LAB_CHECK)) registry.registerCheckHandler(IMPERSONATION_LAB_CHECK, checkImpersonationLab, 'local-sam');
-  if (!registry.getCheckHandler(NETWORK_LAB_CHECK)) registry.registerCheckHandler(NETWORK_LAB_CHECK, checkNetworkLab, 'local-sam');
-  if (!registry.getCheckHandler(SMB_LAB_CHECK)) registry.registerCheckHandler(SMB_LAB_CHECK, checkSmbLab, 'local-sam');
-  if (!registry.getCheckHandler(SHARE_NTFS_LAB_CHECK)) registry.registerCheckHandler(SHARE_NTFS_LAB_CHECK, checkShareNtfsLab, 'local-sam');
-  if (!registry.getCheckHandler(RPC_LAB_CHECK)) registry.registerCheckHandler(RPC_LAB_CHECK, checkRpcLab, 'local-sam');
-  if (!registry.getCheckHandler(RDP_LAB_CHECK)) registry.registerCheckHandler(RDP_LAB_CHECK, checkRdpLab, 'local-sam');
-  if (!registry.getCheckHandler(WINRM_LAB_CHECK)) registry.registerCheckHandler(WINRM_LAB_CHECK, checkWinrmLab, 'local-sam');
+  for (const [ruleType, capability, load] of LAZY_CHECKERS) {
+    if (!registry.getCheckHandler(ruleType)) registry.registerCheckHandler(ruleType, lazyCheckHandler(load), capability);
+  }
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

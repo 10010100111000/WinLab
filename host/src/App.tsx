@@ -20,7 +20,8 @@ import {
   type LabMode,
   type LabProgressState
 } from './labs/labPresentation';
-import { LAB_PRESETS, labPresetIdFromUrl, resolveLabPreset } from './labs/presets';
+import { LAB_CATALOG, labPresetIdFromUrl, loadLabPreset, resolveLabCatalogEntry } from './labs/presets';
+import type { LabPackageSpec } from './labs/schema';
 import { LabTitleBar } from './components/lab/LabTitleBar';
 import { VmTabs, type MachineMenuAction } from './components/lab/VmTabs';
 import { TaskPanel, type TaskPanelView } from './components/lab/TaskPanel';
@@ -81,10 +82,31 @@ function loadSavedProgress(labId: string): LabProgressState {
 }
 
 export default function App() {
-  const spec = useMemo(
-    () => resolveLabPreset(labPresetIdFromUrl(window.location.search)),
+  const entry = useMemo(
+    () => resolveLabCatalogEntry(labPresetIdFromUrl(window.location.search)),
     []
   );
+  const [spec, setSpec] = useState<LabPackageSpec | null>(null);
+  const [loadError, setLoadError] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    loadLabPreset(entry.id)
+      .then(loaded => { if (!cancelled) setSpec(loaded); })
+      .catch(error => { if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error)); });
+    return () => { cancelled = true; };
+  }, [entry.id]);
+  if (!spec) {
+    return (
+      <div style={{ padding: 24, fontFamily: 'system-ui, sans-serif' }}>
+        <h1 style={{ fontSize: 18 }}>{entry.title}</h1>
+        <p>{loadError || '正在加载实验…'}</p>
+      </div>
+    );
+  }
+  return <LabApp spec={spec} />;
+}
+
+function LabApp({ spec }: { spec: LabPackageSpec }) {
   const persistenceDriver = useMemo(
     () => new IndexedDbPersistenceDriver<WorldConfiguration>('winlab-world-v1'),
     []
@@ -476,7 +498,7 @@ export default function App() {
 
       <LabTitleBar
         title={spec.title}
-        labs={LAB_PRESETS.map(preset => ({ id: preset.id, title: preset.title }))}
+        labs={LAB_CATALOG.map(entry => ({ id: entry.id, title: entry.title }))}
         currentLabId={spec.id}
         onSelectLab={labId => {
           if (labId === spec.id) return;
