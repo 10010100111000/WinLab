@@ -41,6 +41,8 @@
     'Microsoft-Windows-PowerShell/Operational': oper('PowerShell', 'Operational', 15360),
     'Microsoft-Windows-TaskScheduler/Operational': oper('TaskScheduler', 'Operational', 10240, { enabled: false }),
     'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational': oper('TerminalServices-LocalSessionManager', 'Operational', 1028),
+    'Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational': oper('TerminalServices-RemoteConnectionManager', 'Operational', 1028),
+    'Microsoft-Windows-WinRM/Operational': oper('Windows Remote Management', 'Operational', 1028),
     'Microsoft-Windows-Windows Defender/Operational': oper('Windows Defender', 'Operational', 16384),
     'Microsoft-Windows-Windows Firewall With Advanced Security/Firewall': oper('Windows Firewall With Advanced Security', 'Firewall', 1028),
     'Microsoft-Windows-WindowsUpdateClient/Operational': oper('WindowsUpdateClient', 'Operational', 1028)

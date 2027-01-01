@@ -565,6 +565,11 @@
       if (k) return obj[k];
       if (obj.__hidden) { const hk = Object.keys(obj.__hidden).find(x => x.toLowerCase() === n); if (hk) return obj.__hidden[hk]; }
       if (n === 'pstypenames') return [typeName(obj)];
+      if (n === 'psobject') return psobj('System.Management.Automation.PSObject', {
+        TypeNames: [typeName(obj)],
+        Properties: Object.keys(obj).filter(k => !k.startsWith('__'))
+          .map(k => psobj('System.Management.Automation.PSProperty', { Name: k, Value: obj[k] }))
+      });
     }
     return null;
   }

@@ -987,12 +987,23 @@
           logonTime: new Date(r.logonTime).toLocaleString() });
       }
     }
+    if (WS.remote && WS.remote.rdpSessions) {
+      for (const r of WS.remote.rdpSessions()) {
+        if (rows.some(x => x.id === String(r.sessionId)
+          && x.user.toLowerCase() === String(r.userName).toLowerCase())) continue;
+        rows.push({ user: r.userName, sessionName: 'rdp-tcp#' + r.sessionId,
+          id: String(r.sessionId),
+          state: r.state === 'Active' ? 'Active' : 'Disc', idle: '.',
+          logonTime: r.logonTime ? new Date(r.logonTime).toLocaleString() : '' });
+      }
+    }
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('query-user', 'quser', true,
       (io.session && io.session.identity) || WS.session,
       { sessions: rows.map(r => ({ user: r.user, sessionName: r.sessionName, id: r.id, state: r.state })) });
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('query-user', 'quser', true,
       (io.session && io.session.identity) || WS.session,
       { sessions: rows.map(r => ({ user: r.user, sessionName: r.sessionName, id: r.id, state: r.state })) });
+    if (WS.remote) WS.remote.record('query-user', 'quser', true, (io.session && io.session.identity) || WS.session, { sessions: rows.map(r => ({ user: r.user, sessionName: r.sessionName, id: r.id, state: r.state })) });
     if (!rows.length) {
       io.writeLine('No User exists for *');
       return 1;
@@ -1029,17 +1040,22 @@
     if (WS.sec && WS.sec.rdpSessions) for (const r of WS.sec.rdpSessions())
       io.writeLine(' ' + r.sessionName.padEnd(18) + ' ' + String(r.userName).padEnd(24) + ' '
         + String(r.sessionId).padEnd(3) + ' ' + (r.state === 'Active' ? 'Active' : 'Disc'));
+    if (WS.remote && WS.remote.rdpSessions) for (const r of WS.remote.rdpSessions())
+      io.writeLine(' ' + ('rdp-tcp#' + r.sessionId).padEnd(18) + ' '
+        + String(r.userName).padEnd(24) + ' '
+        + String(r.sessionId).padEnd(3) + ' ' + (r.state === 'Active' ? 'Active' : 'Disc'));
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('query-session', 'query session', true,
       (io.session && io.session.identity) || WS.session, {});
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('query-session', 'query session', true,
       (io.session && io.session.identity) || WS.session, {});
+    if (WS.remote) WS.remote.record('query-session', 'query session', true, (io.session && io.session.identity) || WS.session, {});
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('query-session', 'query session',
       (io.session && io.session.identity) || WS.session);
     return 0;
   });
 
   /* ================================================================ hostname / whoami / systeminfo */
-  defineNative('hostname', (argv, io) => { const id = (io.session && io.session.identity) || WS.session; if (WS.sys.recordQuery) WS.sys.recordQuery('hostname', WS.sys.name, id); if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('hostname', WS.sys.name, true, id, {}); io.writeLine(WS.sys.name); return 0; });
+  defineNative('hostname', (argv, io) => { const id = (io.session && io.session.identity) || WS.session; if (WS.remote) WS.remote.record('hostname', WS.sys.name, true, id, {}); if (WS.sys.recordQuery) WS.sys.recordQuery('hostname', WS.sys.name, id); if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('hostname', WS.sys.name, true, id, {}); io.writeLine(WS.sys.name); return 0; });
   const logonGroupNames = new Map([
     ['S-1-1-0', 'Everyone'],
     ['S-1-2-0', 'LOCAL'],
@@ -1072,6 +1088,7 @@
       { logonType: identity.logonType || 2, logonTypeName: identity.logonTypeName || 'Interactive',
         outboundUserName: identity.outboundUserName || null });
     if (WS.sec && WS.sec.recordImpersonation) WS.sec.recordImpersonation('whoami', argv.join(' ') || '(none)', true, identity);
+    if (WS.remote) WS.remote.record('whoami', argv.join(' ') || '(none)', true, identity, { logonType: identity.logonType || 2, sessionId: identity.sessionId ?? null });
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('whoami', argv.join(' ') || '(none)', true, identity,
       { logonType: identity.logonType || 2, logonTypeName: identity.logonTypeName || 'Interactive',
         outboundUserName: identity.outboundUserName || null, pid: io.session && io.session.pid || null });
@@ -3219,7 +3236,98 @@ MOUNTVOL drive: /S
     if (WS.sec && WS.sec.recordPrivilegeQuery)
       WS.sec.recordPrivilegeQuery('secedit-export', cfg, identity, true);
     if (WS.sec.recordLsa) WS.sec.recordLsa('secedit-export', cfg, true, identity);
+    if (WS.remote) WS.remote.record('secedit-export', cfg, true, identity, {});
     return 0;
+  });
+
+
+  /* ================================================================ winrm */
+  // winrm enumerate/get/set/delete over the machine remote.config
+  // listener + service-auth state (the same state the host protocol
+  // handler gates WinRM connections on).
+  defineNative('winrm', async (argv, io) => {
+    const identity = (io.session && io.session.identity) || WS.session;
+    const elevated = !!(identity && identity.uac && identity.uac.currentToken
+      && identity.uac.currentToken.isElevated);
+    const args = argv.slice();
+    const verb = (args.shift() || '').toLowerCase();
+    const resource = (args.shift() || '').toLowerCase();
+    const cfg = WS.remote ? WS.remote.config() : null;
+    if (!cfg) { io.writeLine('WinRM is not available.'); return 1; }
+    const listeners = cfg.winrm.listeners || [];
+    const printListener = l => {
+      io.writeLine('Listener');
+      io.writeLine('    Address = ' + (l.address || '*'));
+      io.writeLine('    Transport = ' + l.transport);
+      io.writeLine('    Port = ' + l.port);
+      io.writeLine('    Hostname = ' + (l.hostname || ''));
+      io.writeLine('    Enabled = ' + (l.enabled ? 'true' : 'false'));
+      io.writeLine('    URLPrefix = wsman');
+      io.writeLine('    CertificateThumbprint = ' + (l.thumbprint || ''));
+      io.writeLine('    ListeningOn = ' + (l.enabled && WS.svc.isRunning('WinRM')
+        ? (WS.net.primaryIp() || '127.0.0.1') : 'null'));
+      io.writeLine('');
+    };
+    if (verb === 'enumerate' && resource.startsWith('winrm/config/listener')) {
+      listeners.forEach(printListener);
+      if (WS.remote) WS.remote.record('winrm-enumerate', 'listener', true, identity,
+        { listeners: listeners.map(l => ({ transport: l.transport, port: l.port, enabled: !!l.enabled, hostname: l.hostname || '' })) });
+      return 0;
+    }
+    if (verb === 'get' && resource.startsWith('winrm/config/service')) {
+      io.writeLine('Service');
+      io.writeLine('    AllowUnencrypted = ' + (cfg.winrm.allowUnencrypted ? 'true' : 'false'));
+      io.writeLine('    Auth');
+      for (const [k, v] of Object.entries(cfg.winrm.auth || {}))
+        io.writeLine('        ' + k + ' = ' + (v ? 'true' : 'false'));
+      if (WS.remote) WS.remote.record('winrm-get', 'service', true, identity, {});
+      return 0;
+    }
+    if (verb === 'get' && resource.startsWith('winrm/config/client')) {
+      io.writeLine('Client');
+      io.writeLine('    TrustedHosts = ' + (cfg.winrm.trustedHosts || ''));
+      io.writeLine('    Auth');
+      for (const [k, v] of Object.entries(cfg.winrm.auth || {}))
+        io.writeLine('        ' + k + ' = ' + (v ? 'true' : 'false'));
+      if (WS.remote) WS.remote.record('winrm-get', 'client', true, identity, {});
+      return 0;
+    }
+    if ((verb === 'set' || verb === 'delete')
+      && resource.startsWith('winrm/config/listener')) {
+      if (!elevated) {
+        io.writeLine('Error: Access is denied. Run winrm from an elevated prompt.');
+        return 1;
+      }
+      const text = resource + ' ' + args.join(' ');
+      const transport = /transport\s*=\s*(https|http)/i.exec(text);
+      const enabled = /enabled\s*=\s*\"?(true|false)/i.exec(text);
+      const want = transport ? transport[1].toUpperCase() : 'HTTPS';
+      const next = listeners.map(l => l.transport === want
+        ? { ...l, enabled: verb === 'delete' ? false
+            : enabled ? enabled[1].toLowerCase() === 'true' : l.enabled }
+        : l);
+      WS.remote.updateConfig({ winrm: { ...cfg.winrm, listeners: next } });
+      if (WS.remote) WS.remote.record('winrm-' + verb, want, true, identity,
+        { enabled: next.find(l => l.transport === want)?.enabled ?? false });
+      next.filter(l => l.transport === want).forEach(printListener);
+      return 0;
+    }
+    if (verb === 'quickconfig') {
+      if (!elevated) { io.writeLine('Error: Access is denied.'); return 1; }
+      await WS.svc.start('WinRM');
+      const next = listeners.map(l => l.transport === 'HTTP'
+        ? { ...l, enabled: true } : l);
+      WS.remote.updateConfig({ winrm: { ...cfg.winrm, listeners: next } });
+      if (WS.fw) WS.fw.setGroupEnabled('Windows Remote Management', true);
+      io.writeLine('WinRM is already set up to receive requests on this computer.');
+      io.writeLine('WinRM is already set up for remote management on this computer.');
+      if (WS.remote) WS.remote.record('winrm-quickconfig', WS.sys.name, true, identity, {});
+      return 0;
+    }
+    io.writeLine('NotSupported: winrm ' + verb + ' ' + resource
+      + ' is not modelled. Supported: enumerate winrm/config/listener, '
+      + 'get winrm/config/service|client, set/delete listener, quickconfig.');
+    return 1;
   });
 
   /* ================================================================ auditpol */

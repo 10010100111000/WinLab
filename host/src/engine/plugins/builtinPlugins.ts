@@ -23,6 +23,8 @@ import { LSA_LAB_CHECK, checkLsaLab } from '../validation/LsaLabCheck';
 import { LOGON_TYPES_LAB_CHECK, checkLogonTypesLab } from '../validation/LogonTypesLabCheck';
 import { LOGON_SESSION_LAB_CHECK, checkLogonSessionLab } from '../validation/LogonSessionLabCheck';
 import { IMPERSONATION_LAB_CHECK, checkImpersonationLab } from '../validation/ImpersonationLabCheck';
+import { RDP_LAB_CHECK, checkRdpLab } from '../validation/RdpLabCheck';
+import { WINRM_LAB_CHECK, checkWinrmLab } from '../validation/WinrmLabCheck';
 import { NETLOGON_RPC_PORT } from '../protocol/NetlogonRpcEngine';
 import type { MachineKernel } from '../machine/MachineKernel';
 import type { NetworkHookPlugin } from '../machine/MachineNetworkStack';
@@ -504,6 +506,8 @@ export function registerBuiltinPlugins(registry: HostPluginRegistry): void {
   if (!registry.getCheckHandler(LOGON_TYPES_LAB_CHECK)) registry.registerCheckHandler(LOGON_TYPES_LAB_CHECK, checkLogonTypesLab, 'local-sam');
   if (!registry.getCheckHandler(LOGON_SESSION_LAB_CHECK)) registry.registerCheckHandler(LOGON_SESSION_LAB_CHECK, checkLogonSessionLab, 'local-sam');
   if (!registry.getCheckHandler(IMPERSONATION_LAB_CHECK)) registry.registerCheckHandler(IMPERSONATION_LAB_CHECK, checkImpersonationLab, 'local-sam');
+  if (!registry.getCheckHandler(RDP_LAB_CHECK)) registry.registerCheckHandler(RDP_LAB_CHECK, checkRdpLab, 'local-sam');
+  if (!registry.getCheckHandler(WINRM_LAB_CHECK)) registry.registerCheckHandler(WINRM_LAB_CHECK, checkWinrmLab, 'local-sam');
 
   const builtinActions: Array<[string, (step: UnifiedProvisionStep, ctx: UnifiedProvisionContext) => Promise<void> | void]> = [
     ['machine.setIdentity', handleSetIdentity],

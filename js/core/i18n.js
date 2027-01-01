@@ -3675,6 +3675,18 @@
     'No active session to disconnect.': '没有可断开连接的活动会话。',
     'Logged off. The Remote Desktop session has ended.': '已注销。远程桌面会话已结束。',
     'No session to log off.': '没有可注销的会话。',
+    'Lock session': '锁定会话',
+    'Start Notepad on target': '在目标上启动记事本',
+    'Copy \\\\tsclient\\T\\hello.txt': '复制 \\\\tsclient\\T\\hello.txt',
+    'Redirect local drive T: (C:\\WinLab-Redirect)': '重定向本地驱动器 T:（C:\\WinLab-Redirect）',
+    'Redirect clipboard': '重定向剪贴板',
+    ' Redirect local drive T: (C:\\WinLab-Redirect)': ' 重定向本地驱动器 T:（C:\\WinLab-Redirect）',
+    ' Redirect clipboard': ' 重定向剪贴板',
+    'Remote session console (commands run on the target)': '远程会话控制台（命令在目标上运行）',
+    'Run on target': '在目标上运行',
+    'Not connected. Enter the target computer, user name and password, then Connect.': '未连接。输入目标计算机、用户名和密码，然后连接。',
+    'Not connected.': '未连接。',
+    'Session locked. Locking is neither disconnect nor logoff; reconnect and sign in to unlock.': '会话已锁定。锁定既不是断开连接也不是注销；重新连接并登录以解锁。',
     'The requested logon type is not granted (0xC000015B).': '未授予请求的登录类型 (0xC000015B)。',
     'System Properties': '系统属性',
     'Computer Name': '计算机名',
@@ -4119,6 +4131,21 @@
     const forTitle = (prefix, suffix) => (s.startsWith(prefix) && s.length > prefix.length
       ? seg(s.slice(prefix.length)) + suffix : null);
     let m;
+    // --- mstsc peer session (Lab 29) dynamic status lines ---
+    if ((m = s.match(/^Connected to (\S+) as (\S+) \(session (\d+), RemoteInteractive type 10, NLA (required|not required)\)\.$/)))
+      return `已连接到 ${m[1]}（用户 ${m[2]}，会话 ${m[3]}，RemoteInteractive 类型 10，NLA ${m[4] === 'required' ? '必需' : '不必需'}）。`;
+    if ((m = s.match(/^Commands below run on (\S+), not on (\S+)\.$/)))
+      return `以下命令在 ${m[1]} 上运行，不在 ${m[2]} 上运行。`;
+    if ((m = s.match(/^Connected: (\S+) session (\d+) \(RemoteInteractive, type 10\)\.$/)))
+      return `已连接：${m[1]} 会话 ${m[2]}（RemoteInteractive，类型 10）。`;
+    if ((m = s.match(/^Reconnected to session (\d+) \(same logon session, programs retained\)\.$/)))
+      return `已重新连接到会话 ${m[1]}（同一登录会话，程序保留）。`;
+    if ((m = s.match(/^Connection failed: (.+)$/))) return `连接失败：${seg(m[1])}`;
+    if ((m = s.match(/^Notepad is running on (\S+) \(PID (\d+)\)\.$/)))
+      return `记事本正在 ${m[1]} 上运行（PID ${m[2]}）。`;
+    if ((m = s.match(/^Redirected drive T: hello\.txt copied to (.+) on (\S+)\.$/)))
+      return `重定向驱动器 T: hello.txt 已复制到 ${m[2]} 的 ${m[1]}。`;
+    if ((m = s.match(/^Redirection copy failed: (.+)$/))) return `重定向复制失败：${seg(m[1])}`;
     // --- taskmgr confirmations / dialogs ---
     if ((m = s.match(/^Do you want to end the system process '(.+)'\?$/))) return `是否结束系统进程“${m[1]}”？`;
     if ((m = s.match(/^Do you want to end the process tree of (.+)\?$/))) return `是否结束 ${m[1]} 的进程树？`;

@@ -14,12 +14,14 @@ function parseUnsigned64(value: unknown): bigint {
   throw new Error('A DRSUAPI USN or hyper value must be an unsigned 64-bit integer.');
 }
 import type { RuntimeEngineRequest, RuntimeHandlerContext } from "./RuntimeHandlerContext";
+import { handleRemoteEngineRequest } from "./remoteHandler";
 
 export async function handleProtocolEngineRequest(
   ctx: RuntimeHandlerContext,
   req: RuntimeEngineRequest
 ): Promise<boolean> {
   const { requestCorrelationId } = ctx;
+    if (await handleRemoteEngineRequest(ctx, req)) return true;
     if (req.engine === 'network') {
       const result = await ctx.networkEngine.execute(
         ctx.identity.labId,

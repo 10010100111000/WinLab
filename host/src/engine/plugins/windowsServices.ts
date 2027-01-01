@@ -41,7 +41,35 @@ const optional: RegisteredServicePlugin[] = [
     { name: 'WinLabDocService', displayName: 'WinLab Document Service', defaultStartupType: 'manual',
       logonAccount: 'WS01\\DocService', binaryPath: 'C:\\WinLab-Impersonation\\WinLabDocService.exe',
       serviceType: 'own',
-      description: 'WinLab Lab 24 teaching document service (fixed report requests only).' }
+      description: 'WinLab Lab 24 teaching document service (fixed report requests only).' },
+    // Lab 29/30 remote services: installed only when a preset requests
+    // them via initialServices; running binds the real listener ports
+    // so TCP probes and Get-NetTCPConnection read the same state.
+    { name: 'TermService', displayName: 'Remote Desktop Services', defaultStartupType: 'manual',
+      logonAccount: 'Network Service',
+      binaryPath: 'C:\\Windows\\system32\\svchost.exe -k NetworkService -p',
+      serviceType: 'share',
+      description: 'Allows users to connect interactively to a remote computer.',
+      ports: [{ protocol: 'tcp', port: 3389, description: 'Remote Desktop listener',
+        handler: () => ({ service: 'TermService', protocol: 'rdp' }) }] },
+    { name: 'WinRM', displayName: 'Windows Remote Management (WS-Management)',
+      defaultStartupType: 'auto', logonAccount: 'Network Service',
+      binaryPath: 'C:\\Windows\\system32\\svchost.exe -k NetworkService -p',
+      serviceType: 'share',
+      description: 'Windows Remote Management (WinRM) service implements the WS-Management protocol for remote management.',
+      ports: [
+        { protocol: 'tcp', port: 5985, description: 'WinRM HTTP listener',
+          handler: () => ({ service: 'WinRM', protocol: 'wsman-http' }) },
+        { protocol: 'tcp', port: 5986, description: 'WinRM HTTPS listener',
+          handler: () => ({ service: 'WinRM', protocol: 'wsman-https' }) }
+      ] },
+    { name: 'LanmanServer', displayName: 'Server', defaultStartupType: 'auto',
+      logonAccount: 'Local System',
+      binaryPath: 'C:\\Windows\\system32\\svchost.exe -k smbsvcs -p',
+      serviceType: 'share',
+      description: 'Supports file, print, and named-pipe sharing over the network.',
+      ports: [{ protocol: 'tcp', port: 445, description: 'SMB listener',
+        handler: () => ({ service: 'LanmanServer', protocol: 'smb' }) }] }
 ];
 
 export function registerWindowsServices(registry: HostPluginRegistry) {

@@ -129,6 +129,94 @@
     if (WS.evt && WS.evt.setAuditSubcategory) WS.evt.setAuditSubcategory('File System', 3);
   }
 
+  /** Lab 29/30: per-machine remote-access fixtures. WS01 is the client,
+   * SERVER01 the RDP/WinRM target, FILE01 (Lab 30) the second-hop share.
+   * Config lives in the machine 'remote.config' extension shared with
+   * the host protocol handler; services/firewall/groups are the real
+   * machine state the student inspects and changes. */
+  function seedRemote() {
+    const name = WS.sys.name.toUpperCase();
+    if (WS.evt && WS.evt.setAuditSubcategory) {
+      WS.evt.setAuditSubcategory('Logon', 3);
+      WS.evt.setAuditSubcategory('Logoff', 1);
+    }
+    if (WS.fw && WS.fw.setNetworkCategory) WS.fw.setNetworkCategory('Private');
+    const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
+    const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
+    const user = n => WS.sam && WS.sam.users
+      ? WS.sam.users().find(u => u.name.toLowerCase() === n) : null;
+    if (name === 'WS01') {
+      WS.fs.withIdentitySync(system(), () => {
+        WS.fs.mkdir('C:\\WinLab-Redirect', null, { existOk: true });
+        if (!WS.fs.exists('C:\\WinLab-Redirect\\hello.txt'))
+          WS.fs.writeFile('C:\\WinLab-Redirect\\hello.txt',
+            'WinLab redirection teaching file from WS01 drive T:\\r\\n');
+      });
+      if (WS.remote) WS.remote.updateConfig({
+        winrm: { ...WS.remote.config().winrm, trustedHosts: '' } });
+      return;
+    }
+    if (name === 'FILE01') {
+      const shareUser = user('shareuser');
+      if (!shareUser) throw new Error('Missing SAM principals for ' + WS.context.labId);
+      WS.fs.withIdentitySync(system(), () => {
+        WS.fs.mkdir('C:\\Share\\Public', null, { existOk: true });
+        if (!WS.fs.exists('C:\\Share\\Public\\hello.txt'))
+          WS.fs.writeFile('C:\\Share\\Public\\hello.txt',
+            'WinLab FILE01 public teaching file.\\r\\n');
+        WS.fs.setSecurity('C:\\Share', null,
+          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true,
+            aces: [...mgmt, ace(shareUser.sid, 'RX')] });
+        WS.fs.setSecurity('C:\\Share\\Public', null,
+          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true,
+            aces: [...mgmt, ace(shareUser.sid, 'RX')] });
+        WS.fs.setSecurity('C:\\Share\\Public\\hello.txt', null,
+          { owner: BUILTIN_ADMINISTRATORS_SID, protected: true,
+            aces: [...mgmt, ace(shareUser.sid, 'R')] });
+      });
+      if (WS.smb && !WS.smb.get('Public')) {
+        WS.smb.newShare({ name: 'Public', path: 'C:\\Share\\Public',
+          description: 'WinLab Lab 30 second-hop teaching share',
+          access: [{ account: 'FILE01\\shareuser', right: 'Read', type: 'Allow' },
+            { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }] });
+      }
+      if (WS.fw) WS.fw.setGroupEnabled('File and Printer Sharing', true);
+      return;
+    }
+    // SERVER01
+    const alice = user('alice');
+    if (!alice) throw new Error('Missing SAM principals for ' + WS.context.labId);
+    WS.fs.withIdentitySync(system(), () => {
+      WS.fs.mkdir('C:\\WinLab-Remote', null, { existOk: true });
+      WS.fs.mkdir('C:\\Users\\alice', null, { existOk: true });
+      WS.fs.setSecurity('C:\\Users\\alice', null,
+        { owner: alice.sid, protected: true, aces: [...mgmt, ace(alice.sid, 'M')] });
+      WS.fs.setSecurity('C:\\WinLab-Remote', null,
+        { owner: BUILTIN_ADMINISTRATORS_SID, protected: true,
+          aces: [...mgmt, ace('S-1-5-32-545', 'RX')] });
+    });
+    if (WS.context.labId === 'windows-rdp') {
+      if (WS.sys.setRemoteDesktop) WS.sys.setRemoteDesktop(true, true);
+      if (WS.remote) WS.remote.updateConfig({
+        rdp: { enabled: true, nla: true, redirectionAllowed: true, securityLayer: 2 } });
+    } else {
+      if (WS.fw && !WS.fw.find('WINRM-HTTPS-In-TCP').length) {
+        WS.fw.newRule({ name: 'WINRM-HTTPS-In-TCP',
+          displayName: 'Windows Remote Management (HTTPS-In)',
+          group: 'Windows Remote Management', direction: 'Inbound',
+          protocol: 'TCP', localPort: '5986', profile: 'Any', enabled: true });
+      }
+      if (WS.remote) {
+        const cfg = WS.remote.config();
+        WS.remote.updateConfig({ winrm: { ...cfg.winrm,
+          listeners: cfg.winrm.listeners.map(l => ({ ...l,
+            hostname: l.transport === 'HTTPS' ? 'SERVER01' : l.hostname,
+            enabled: l.transport === 'HTTPS' })) } });
+      }
+    }
+    if (WS.remote) WS.remote.publish();
+  }
+
   function bindLogonScope(auth, previousAuth) {
     const sec = WS.store.machineDomain('security');
     if (sec.logonScopeBound && !previousAuth) return;
@@ -168,7 +256,9 @@
     ['windows-privileges', seedPrivileges],
     ['windows-logon-types', seedLogonTypes],
     ['windows-logon-session', seedLogonSession],
-    ['windows-impersonation', seedImpersonation]
+    ['windows-impersonation', seedImpersonation],
+    ['windows-rdp', seedRemote],
+    ['windows-winrm', seedRemote]
   ]);
 
   function initialize(context) {
