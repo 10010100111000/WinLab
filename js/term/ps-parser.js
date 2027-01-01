@@ -584,7 +584,7 @@
       const c = this.peek();
       if (c === '_' && !isIdent(this.peek(1))) { this.i++; return '_'; }
       if (c === '?' || c === '$' || c === '^') { this.i++; return c; }
-      const m = this.rest().match(/^(?:(global|script|local|private|env|variable|function|alias):)?[\w]+/i);
+      const m = this.rest().match(/^(?:(global|script|local|private|env|variable|function|alias|using):)?[\w]+/i);
       if (!m) this.err("Variable reference is not valid. '$' was not followed by a valid variable name character. Consider using ${} to delimit the name.", 'InvalidVariableReference');
       this.i += m[0].length;
       return m[0];

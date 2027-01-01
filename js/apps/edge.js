@@ -50,8 +50,22 @@
     catch (cause) { return error(cause.code || 'DNS_PROBE_FINISHED_BAD_CONFIG', host, 'Name resolution failed', [esc(cause.message)]); }
     if (!resolved.ok) return error('DNS_PROBE_FINISHED_NXDOMAIN', host, 'Name resolution failed', [esc(host)]);
 
-    if (u.protocol !== 'http:' || (u.port && u.port !== '80')) {
-      return error('NotSupported', host, 'Connection unavailable', ['Remote HTTP is supported on TCP port 80.']);
+    if (u.protocol !== 'http:') {
+      return error('NotSupported', host, 'Connection unavailable', ['HTTPS is not supported by the lab network.']);
+    }
+    if (u.port && u.port !== '80') {
+      const response = await WS.runtime.requestEngine({
+        engine: 'protocol', operation: 'http.fetch',
+        target: { machineId: WS.kvm.machine().id },
+        arguments: { serverAddress: resolved.ip, port: +u.port, method: 'GET', path: u.pathname + u.search }
+      }).catch(cause => ({ ok: false, error: { message: cause.message } }));
+      const result = response?.result;
+      if (!response?.ok || !result?.ok) {
+        return error(result?.code || 'ERR_CONNECTION_REFUSED', host, 'Hmm\u2026 can\u2019t reach this page',
+          [esc(result?.error || response?.error?.message || 'Connection failed.')]);
+      }
+      const raw = { status: result.statusCode || 200, body: result.body || '', contentType: 'text/plain' };
+      return { kind: 'text', title: host, status: raw.status, text: raw.body, raw };
     }
     const payload = new TextEncoder().encode('GET ' + u.pathname + u.search + ' HTTP/1.1\r\nHost: ' + host + '\r\n\r\n');
     const reply = await WS.protocol.http.request(resolved.ip, payload);

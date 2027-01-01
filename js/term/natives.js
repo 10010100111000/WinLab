@@ -102,13 +102,20 @@
         out.push(dots('DHCP Enabled') + (config.dhcp.enabled ? 'Yes' : 'No'));
         out.push(dots('Autoconfiguration Enabled') + 'Yes');
       }
+      const kernelAdapter = WS.net.adapter(definition.id) || WS.net.adapters().find(a => a.name === definition.name);
       for (const assignment of addresses) {
-        if (assignment.origin !== 'static' && assignment.origin !== 'dhcp') continue;
-        out.push(dots('IPv4 Address') + assignment.address + (all ? '(Preferred)' : ''));
+        if (assignment.origin === 'link-local') {
+          out.push(dots('Autoconfiguration IPv4 Address') + assignment.address + (all ? '(Preferred)' : ''));
+        } else if (assignment.origin === 'static' || assignment.origin === 'dhcp') {
+          out.push(dots('IPv4 Address') + assignment.address + (all ? '(Preferred)' : ''));
+        } else continue;
         out.push(dots('Subnet Mask') + U.prefixToMask(assignment.prefixLength));
       }
-      out.push(dots('Default Gateway') + (defaultRoute ? defaultRoute.nextHop || '' : ''));
+      out.push(dots('Default Gateway') + (defaultRoute ? defaultRoute.nextHop || '' : (kernelAdapter?.gateway || '')));
       if (all) {
+        if (kernelAdapter?.dhcpServer) out.push(dots('DHCP Server') + kernelAdapter.dhcpServer);
+        if (kernelAdapter?.leaseObtained) out.push(dots('Lease Obtained') + new Date(kernelAdapter.leaseObtained).toLocaleString('en-US'));
+        if (kernelAdapter?.leaseExpires) out.push(dots('Lease Expires') + new Date(kernelAdapter.leaseExpires).toLocaleString('en-US'));
         if (config.dnsServers.length) {
           out.push(dots('DNS Servers') + config.dnsServers[0]);
           for (const server of config.dnsServers.slice(1)) out.push(' '.repeat(39) + server);
@@ -307,11 +314,13 @@
     if (!flag || flag === '/all' || flag === '-all') {
       const lines = (await hostedIpconfigText(flag != null));
       lines.forEach(line => io.writeLine(line));
+      recordQuery(io, 'ipconfig', flag ? '/all' : '');
       return 0;
     }
     if (flag === '/?' || flag === '-?') { io.writeLine('\nUSAGE:\n    ipconfig [/allcompartments] [/? | /all |\n                                 /renew [adapter] | /release [adapter] |\n                                 /renew6 [adapter] | /release6 [adapter] |\n                                 /flushdns | /displaydns | /registerdns |\n                                 /showclassid adapter |\n                                 /setclassid adapter [classid] |\n                                 /showclassid6 adapter |\n                                 /setclassid6 adapter [classid] ]\n'); return 0; }
     if (flag === '/flushdns') {
       WS.kvm?.machine()?.net?.clearDnsCache?.();
+      recordQuery(io, 'ipconfig', '/flushdns');
       io.writeLine('\nWindows IP Configuration\n\nSuccessfully flushed the DNS Resolver Cache.');
       return 0;
     }
@@ -320,14 +329,14 @@
       return 1;
     }
     if (flag === '/displaydns') {
-      const net = WS.kvm?.machine()?.net;
-      const entries = typeof net?.getDnsCache === 'function' ? net.getDnsCache() : [];
+      const entries = WS.net.dnsCacheEntries();
+      recordQuery(io, 'ipconfig', '/displaydns');
       io.writeLine('\nWindows IP Configuration\n');
       if (!entries.length) {
         io.writeLine('    Could not display the DNS Resolver Cache (cache is empty).');
       } else {
         for (const e of entries) {
-          io.writeLine(`    ${e.name || e.Entry || ''}\n    ----------------------------------------\n    Record Name . . . . . : ${e.name || e.Entry || ''}\n    Record Type . . . . . : ${e.type || e.Type || 1}\n    Time To Live  . . . . : ${e.ttl ?? e.TimeToLive ?? 0}\n    A (Host) Record . . . : ${e.data || e.Data || ''}\n`);
+          io.writeLine(`    ${e.name}\n    ----------------------------------------\n    Record Name . . . . . : ${e.name}\n    Record Type . . . . . : 1\n    Time To Live  . . . . : ${e.ttl}\n    Data Length . . . . . : 4\n    Section . . . . . . . : Answer\n    A (Host) Record . . . : ${e.data}\n`);
         }
       }
       return 0;
@@ -335,6 +344,7 @@
     if (flag === '/release' || flag === '/renew') {
       const adapterName = argv.find(x => !/^[/-]/.test(x));
       const res = await (flag === '/renew' ? WS.net.renew(adapterName) : WS.net.release(adapterName));
+      recordQuery(io, 'ipconfig', `${flag} ${adapterName || ''}`.trim(), !!(res && res.ok));
       if (!res || !res.ok) {
         io.writeLine('\nWindows IP Configuration\n\n' + (res?.error || `DHCP ${flag.slice(1)} failed.`));
         return 1;
@@ -368,13 +378,13 @@
     {
       let destIp = target;
       if (!U.isValidIp(target)) {
-        const dnsRes = WS.protocol?.dns?.resolve ? await WS.protocol.dns.resolve(target, 'A') : null;
-        const addr = dnsRes?.ok && dnsRes.result?.answers?.find(a => a.type === 'A' && U.isValidIp(a.data))?.data;
-        if (!addr) {
+        const resolved = await WS.net.resolve(target).catch(() => null);
+        if (!resolved?.ok || !resolved.ip) {
+          recordQuery(io, 'ping', `${target} resolve-failed`, false);
           io.writeLine(`Ping request could not find host ${target}. Please check the name and try again.`);
           return 1;
         }
-        destIp = addr;
+        destIp = resolved.ip;
       }
       io.writeLine('');
       io.writeLine(`Pinging ${target}${destIp !== target ? ` [${destIp}]` : ''} with ${size} bytes of data:`);
@@ -415,6 +425,7 @@
         io.writeLine(`    Minimum = ${Math.min(...times)}ms, Maximum = ${Math.max(...times)}ms, Average = ${Math.round(times.reduce((a, b) => a + b, 0) / times.length)}ms`);
       }
       if (stopped) io.writeLine('Control-C');
+      recordQuery(io, 'ping', `${target} ${destIp} recv=${recv}`, recv > 0);
       return times.length ? 0 : 1;
     }
   });
@@ -526,7 +537,9 @@
   }
 
   defineNative('nslookup', async (argv, io) => {
-    return hostedNslookup(argv, io);
+    const code = await hostedNslookup(argv, io);
+    recordQuery(io, 'nslookup', argv.join(' '), code === 0);
+    return code;
   });
 
   /* ================================================================ dnscmd (DNS Server command-line tool) */
@@ -697,10 +710,67 @@
   }
 
   defineNative('tracert', async (argv, io) => {
-    {
-      io.writeLine('Traceroute is not supported: Network Engine v1 does not implement TTL expiry, ICMP Time Exceeded or routed forwarding.');
+    let target = null, noResolve = false, maxHops = 30;
+    for (let i = 0; i < argv.length; i++) {
+      const a = lc(argv[i]);
+      if (a === '-d') noResolve = true;
+      else if (a === '-h') maxHops = +argv[++i] || 30;
+      else if (a === '/?' || a === '-?') { io.writeLine('\nUsage: tracert [-d] [-h maximum_hops] [-j host-list] [-w timeout] target_name\n'); return 0; }
+      else if (/^-/.test(a)) { io.writeLine(`Bad option ${argv[i]}.`); return 1; }
+      else target = argv[i];
+    }
+    if (!target) { io.writeLine('IP address must be specified.'); return 1; }
+    let destIp = target;
+    if (!U.isValidIp(target)) {
+      const resolved = await WS.net.resolve(target).catch(() => null);
+      if (!resolved?.ok || !resolved.ip) {
+        io.writeLine(`Unable to resolve target system name ${target}.`);
+        recordQuery(io, 'tracert', `${target} resolve-failed`, false);
+        return 1;
+      }
+      destIp = resolved.ip;
+    }
+    io.writeLine('');
+    io.writeLine(`Tracing route to ${target}${destIp !== target ? ` [${destIp}]` : ''}`);
+    io.writeLine(`over a maximum of ${maxHops} hops:`);
+    io.writeLine('');
+    const route = WS.net.resolveRoute(destIp);
+    if (!route) {
+      io.writeLine('  1     *        *        *     Request timed out.');
+      io.writeLine('');
+      io.writeLine('Trace complete.');
+      recordQuery(io, 'tracert', `${target} ${destIp} no-route`, false);
       return 1;
     }
+    // Hop list follows the forwarding decision: the gateway (when the
+    // destination is routed) then the destination itself. Each hop is
+    // probed with a real ICMP echo; a silent hop shows * but does not
+    // by itself prove the path is broken.
+    const hops = [];
+    if (route.kind === 'gateway') hops.push(route.nextHopIp);
+    if (route.kind !== 'loopback' && route.kind !== 'local') hops.push(destIp);
+    else hops.push(destIp);
+    let reached = false;
+    for (let i = 0; i < Math.min(hops.length, maxHops); i++) {
+      const hop = hops[i];
+      let reply = null;
+      try {
+        const result = await WS.net.shared.ping(hop, 1);
+        reply = result.replies && result.replies[0];
+      } catch (e) { reply = null; }
+      const n = String(i + 1).padStart(3);
+      if (reply) {
+        io.writeLine(` ${n}    <1 ms    <1 ms    <1 ms  ${hop}`);
+        if (hop === destIp) reached = true;
+      } else {
+        io.writeLine(` ${n}     *        *        *     Request timed out.`);
+      }
+      await io.wait(50);
+    }
+    io.writeLine('');
+    io.writeLine('Trace complete.');
+    recordQuery(io, 'tracert', `${target} ${destIp} hops=${hops.join(',')}`, reached);
+    return reached ? 0 : 1;
   });
 
   defineNative('arp', async (argv, io) => {
@@ -769,6 +839,7 @@
           }
         }
         io.writeLine('');
+        recordQuery(io, 'arp', argv.join(' '));
         return 0;
       } catch (error) {
         io.writeLine(error instanceof Error ? error.message : String(error));
@@ -795,7 +866,9 @@
   });
 
   defineNative('route', async (argv, io) => {
-    return hostedRouteCommand(argv, io);
+    const code = await hostedRouteCommand(argv, io);
+    recordQuery(io, 'route', argv.join(' '), code === 0);
+    return code;
   });
 
   /* ================================================================ Kerberos ticket cache */
@@ -987,12 +1060,23 @@
           logonTime: new Date(r.logonTime).toLocaleString() });
       }
     }
+    if (WS.remote && WS.remote.rdpSessions) {
+      for (const r of WS.remote.rdpSessions()) {
+        if (rows.some(x => x.id === String(r.sessionId)
+          && x.user.toLowerCase() === String(r.userName).toLowerCase())) continue;
+        rows.push({ user: r.userName, sessionName: 'rdp-tcp#' + r.sessionId,
+          id: String(r.sessionId),
+          state: r.state === 'Active' ? 'Active' : 'Disc', idle: '.',
+          logonTime: r.logonTime ? new Date(r.logonTime).toLocaleString() : '' });
+      }
+    }
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('query-user', 'quser', true,
       (io.session && io.session.identity) || WS.session,
       { sessions: rows.map(r => ({ user: r.user, sessionName: r.sessionName, id: r.id, state: r.state })) });
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('query-user', 'quser', true,
       (io.session && io.session.identity) || WS.session,
       { sessions: rows.map(r => ({ user: r.user, sessionName: r.sessionName, id: r.id, state: r.state })) });
+    if (WS.remote) WS.remote.record('query-user', 'quser', true, (io.session && io.session.identity) || WS.session, { sessions: rows.map(r => ({ user: r.user, sessionName: r.sessionName, id: r.id, state: r.state })) });
     if (!rows.length) {
       io.writeLine('No User exists for *');
       return 1;
@@ -1029,17 +1113,22 @@
     if (WS.sec && WS.sec.rdpSessions) for (const r of WS.sec.rdpSessions())
       io.writeLine(' ' + r.sessionName.padEnd(18) + ' ' + String(r.userName).padEnd(24) + ' '
         + String(r.sessionId).padEnd(3) + ' ' + (r.state === 'Active' ? 'Active' : 'Disc'));
+    if (WS.remote && WS.remote.rdpSessions) for (const r of WS.remote.rdpSessions())
+      io.writeLine(' ' + ('rdp-tcp#' + r.sessionId).padEnd(18) + ' '
+        + String(r.userName).padEnd(24) + ' '
+        + String(r.sessionId).padEnd(3) + ' ' + (r.state === 'Active' ? 'Active' : 'Disc'));
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('query-session', 'query session', true,
       (io.session && io.session.identity) || WS.session, {});
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('query-session', 'query session', true,
       (io.session && io.session.identity) || WS.session, {});
+    if (WS.remote) WS.remote.record('query-session', 'query session', true, (io.session && io.session.identity) || WS.session, {});
     if (WS.sec && WS.sec.recordTokenQuery) WS.sec.recordTokenQuery('query-session', 'query session',
       (io.session && io.session.identity) || WS.session);
     return 0;
   });
 
   /* ================================================================ hostname / whoami / systeminfo */
-  defineNative('hostname', (argv, io) => { const id = (io.session && io.session.identity) || WS.session; if (WS.sys.recordQuery) WS.sys.recordQuery('hostname', WS.sys.name, id); if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('hostname', WS.sys.name, true, id, {}); io.writeLine(WS.sys.name); return 0; });
+  defineNative('hostname', (argv, io) => { const id = (io.session && io.session.identity) || WS.session; if (WS.remote) WS.remote.record('hostname', WS.sys.name, true, id, {}); if (WS.sys.recordQuery) WS.sys.recordQuery('hostname', WS.sys.name, id); if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('hostname', WS.sys.name, true, id, {}); io.writeLine(WS.sys.name); return 0; });
   const logonGroupNames = new Map([
     ['S-1-1-0', 'Everyone'],
     ['S-1-2-0', 'LOCAL'],
@@ -1072,6 +1161,7 @@
       { logonType: identity.logonType || 2, logonTypeName: identity.logonTypeName || 'Interactive',
         outboundUserName: identity.outboundUserName || null });
     if (WS.sec && WS.sec.recordImpersonation) WS.sec.recordImpersonation('whoami', argv.join(' ') || '(none)', true, identity);
+    if (WS.remote) WS.remote.record('whoami', argv.join(' ') || '(none)', true, identity, { logonType: identity.logonType || 2, sessionId: identity.sessionId ?? null });
     if (WS.sec && WS.sec.recordLogonSession) WS.sec.recordLogonSession('whoami', argv.join(' ') || '(none)', true, identity,
       { logonType: identity.logonType || 2, logonTypeName: identity.logonTypeName || 'Interactive',
         outboundUserName: identity.outboundUserName || null, pid: io.session && io.session.pid || null });
@@ -1949,6 +2039,7 @@
     const s = WS.svc.get(name);
     if (!s) return netErr(io, 'The service name is invalid.', 2185);
     if (start) {
+      if (!WS.svc.accessCheck(s.name, 'start')) { io.writeLine('System error 5 has occurred.\n\nAccess is denied.\n'); return 2; }
       if (s.status === 'Running') return netErr(io, 'The requested service has already been started.', 2182);
       const r = await WS.svc.start(s.name);
       if (!r.ok) { io.writeLine(`System error ${r.code === 1058 ? 1058 : 1068} has occurred.\n\n${r.detail || r.error}\n`); return 2; }
@@ -1957,6 +2048,7 @@
       io.writeLine(`The ${s.display} service was started successfully.\n`);
       return 0;
     }
+    if (!WS.svc.accessCheck(s.name, 'stop')) { io.writeLine('System error 5 has occurred.\n\nAccess is denied.\n'); return 2; }
     if (s.status !== 'Running') return netErr(io, `The ${s.display} service is not started.`, 3521);
     if (!s.canStop) return netErr(io, 'The requested pause, continue, or stop is not valid for this service.', 2191);
     const deps = WS.svc.dependents(s.name).filter(d => d.status === 'Running');
@@ -1970,7 +2062,8 @@
     }
     io.writeLine(`The ${s.display} service is stopping.`);
     await io.wait(400);
-    await WS.svc.stop(s.name, { force: true });
+    const r = await WS.svc.stop(s.name, { force: true });
+    if (!r.ok) { io.writeLine(`System error ${typeof r.code === 'number' ? r.code : 5} has occurred.\n\n${r.detail || r.error}\n`); return 2; }
     io.writeLine(`The ${s.display} service was stopped successfully.\n`);
     return 0;
   }
@@ -2036,28 +2129,52 @@
     return netOk(io);
   }
   /** net use: mapped network drives (WS.netuse; Group Policy Drive Maps and New-SmbMapping make the same connections). */
-  async function connectRemoteShare(unc, io, connect, dev, persistent) {
+  async function connectRemoteShare(unc, io, connect, dev, persistent, o = {}) {
     const parts = /^\\\\([^\\/\s]+)(?:\\([^\\/\s]+))?$/.exec(unc || '');
     if (!parts || Boolean(parts[2]) !== connect) return netErr(io, 'Invalid network path.', 67);
-    const domain = WS.sys.view().domain;
-    const host = !parts[1].includes('.') && domain ? parts[1] + '.' + domain : parts[1];
-    try {
-      const dns = await WS.protocol.dns.resolve(host, 'A');
-      const address = dns.answers.find(answer => answer.type === 'A')?.data.address;
-      if (!address || dns.responseCode !== 0) return netErr(io, 'Host lookup failed.', 53);
-      const result = await WS.protocol.smb.accessShares(address, host, parts[2]);
-      if (!connect) {
-        for (const share of result.shares) io.writeLine(share.name + '\t' + share.type);
-        return netOk(io);
+    const identity = (io.session && io.session.identity) || WS.session;
+    if (!connect) {
+      // net view \\SERVER: authenticate, then enumerate visible shares.
+      let result = await WS.smbClient.listShares(parts[1], { identity, username: o.username, password: o.password });
+      if (!result.ok && result.needCredential) {
+        const cred = await promptSmbCredential(io, parts[1], o.username);
+        if (!cred) return 1;
+        result = await WS.smbClient.listShares(parts[1], { identity, ...cred });
       }
-      if (dev) {
-        const letter = dev === '*' ? null : dev.replace(/:$/, '');
-        const mapped = WS.netuse.connect(letter, unc, { persistent: !!persistent });
-        if (!mapped.ok) return netErr(io, mapped.error, mapped.sys || 53);
-        if (mapped.drive) io.writeLine(`Drive ${mapped.drive.letter}: is now connected to ${unc}.`);
+      if (!result.ok) return netErr(io, result.error, result.code || 53);
+      io.writeLine(`Shared resources at \\\\${parts[1]}\n\nShare name   Type  Used as  Comment\n\n-------------------------------------------------------------------------------`);
+      for (const share of result.shares || []) {
+        io.writeLine(`${share.name.padEnd(13)}Disk           ${share.description || ''}`.replace(/\s+$/, ''));
       }
+      recordQuery(io, 'net-view', unc);
       return netOk(io);
-    } catch (cause) { return netErr(io, cause.message, 53); }
+    }
+    let result = await WS.smbClient.connectShare(parts[1], parts[2],
+      { identity, username: o.username, password: o.password });
+    if (!result.ok && result.needCredential) {
+      const cred = await promptSmbCredential(io, parts[1], o.username);
+      if (!cred) return 1;
+      result = await WS.smbClient.connectShare(parts[1], parts[2], { identity, ...cred });
+    }
+    if (!result.ok) {
+      recordQuery(io, 'net-use', `${unc} ${o.username || ''}`.trim(), false);
+      return netErr(io, result.error, result.code || 53);
+    }
+    if (dev) {
+      const letter = dev === '*' ? '*' : dev.replace(/:$/, '');
+      const mapped = WS.netuse.connect(letter, unc, { persistent: !!persistent, remoteShare: true });
+      if (!mapped.ok) return netErr(io, mapped.error, mapped.sys || 53);
+      if (mapped.drive) io.writeLine(`Drive ${mapped.drive.letter}: is now connected to ${unc}.`);
+    }
+    recordQuery(io, 'net-use', `${unc} ${result.connection?.userName || o.username || ''}`.trim());
+    return netOk(io);
+  }
+  async function promptSmbCredential(io, server, username) {
+    const user = username || await io.readLine({ prompt: `Enter the user name for '${server}': ` });
+    if (user == null || !String(user).trim()) return null;
+    const password = await io.readLine({ prompt: `Enter the password for ${user}: `, password: true });
+    if (password == null) return null;
+    return { username: String(user).trim(), password };
   }
 
   async function netUse(argv, io) {
@@ -2086,7 +2203,7 @@
       // (Network logon, type 3) before any drive mapping is created.
       const parts = NU.uncParts(remote);
       if (parts && NU.isLocalServer(parts.server)
-        && WS.context && WS.context.labId === 'windows-logon-types' && WS.sec.connectSmbShare) {
+        && WS.context && ['windows-logon-types', 'windows-share-ntfs'].includes(WS.context.labId) && WS.sec.connectSmbShare) {
         const caller = (io.session && io.session.identity) || WS.session;
         const userFlag = flag(/^\/user:/i);
         const username = userFlag ? userFlag.slice(6)
@@ -2097,8 +2214,9 @@
         if (password == null) return 1;
         const r = await WS.sec.connectSmbShare({ caller, share: parts.share, username, password });
         if (!r.ok) return netErr(io, r.code === 'AccessDenied'
-          ? 'Access is denied.' : 'The user name or password is incorrect.',
-          r.code === 'AccessDenied' ? 5 : 1326);
+          ? 'Access is denied.' : r.code === 'CredentialConflict' ? r.error
+          : 'The user name or password is incorrect.',
+          r.code === 'AccessDenied' ? 5 : r.code === 'CredentialConflict' ? 1219 : 1326);
         if (dev) {
           const letter = dev === '*' ? '*' : dev.replace(/:$/, '');
           const mapped = NU.connect(letter, remote, { persistent: pers ? /yes$/i.test(pers) : NU.remember });
@@ -2107,7 +2225,14 @@
         }
         return netOk(io);
       }
-      return connectRemoteShare(remote, io, true, dev, pers ? /yes$/i.test(pers) : NU.remember);
+      const userFlag = flag(/^\/user:/i);
+      let password = args.find(a => a !== remote && a !== dev && !a.startsWith('/'));
+      if (password === '*') {
+        password = await io.readLine({ prompt: 'Type the password for ' + remote + ': ', password: true });
+        if (password == null) return 1;
+      }
+      return connectRemoteShare(remote, io, true, dev, pers ? /yes$/i.test(pers) : NU.remember,
+        { username: userFlag ? userFlag.slice(6) : undefined, password });
     }
     if (del) {
       if (dev === '*') {
@@ -2123,7 +2248,7 @@
       }
       const target = dev || remote;
       const d = dev ? NU.get(dev) : NU.list().find(x => x.remote.toLowerCase() === String(remote).toLowerCase());
-      if (remote && WS.context && WS.context.labId === 'windows-logon-types' && WS.sec.closeSmbShare) {
+      if (remote && WS.context && ['windows-logon-types', 'windows-share-ntfs'].includes(WS.context.labId) && WS.sec.closeSmbShare) {
         const parts = NU.uncParts(remote);
         const closed = parts ? WS.sec.closeSmbShare({ share: parts.share,
           caller: (io.session && io.session.identity) || WS.session }) : { ok: false };
@@ -2131,8 +2256,16 @@
         if (closed.ok || d) { io.writeLine(`${target} was deleted successfully.\n`); return 0; }
         return netErr(io, 'The network connection could not be found.', 2250);
       }
-      if (!target || !d) return netErr(io, 'The network connection could not be found.', 2250);
-      NU.disconnect(d.letter);
+      if (!target || (!d && !remote)) return netErr(io, 'The network connection could not be found.', 2250);
+      if (d) NU.disconnect(d.letter);
+      if (remote) {
+        const parts = NU.uncParts(remote);
+        if (parts && !NU.isLocalServer(parts.server)) {
+          await WS.smbClient.disconnect(parts.server, parts.share,
+            { identity: (io.session && io.session.identity) || WS.session });
+        }
+      }
+      recordQuery(io, 'net-use-delete', target);
       io.writeLine(`${target} was deleted successfully.\n`);
       return 0;
     }
@@ -2154,10 +2287,19 @@
       case 'group': return netGroup(rest, io, false, domainFlag);
       case 'start': return netStartStop(rest, io, true);
       case 'stop': return netStartStop(rest, io, false);
-      case 'share': return netShare(rest, io);
+      case 'share': { const code = netShare(rest, io); recordQuery(io, 'net-share', rest.join(' '), code === 0); return code; }
       case 'accounts': return netAccounts(rest, io, domainFlag);
       case 'use': return netUse(rest, io);
-      case 'session': return netErr(io, 'SMB session enumeration is not supported.', 50);
+      case 'session': {
+        const view = await WS.smbClient.view('server');
+        if (!view.sessions?.length) { io.writeLine('There are no entries in the list.\n'); return 0; }
+        io.writeLine('Computer               User name            Client Type     Opens Idle time\n\n-------------------------------------------------------------------------------');
+        for (const session of view.sessions) {
+          io.writeLine(`\\\\${session.clientComputerName}`.padEnd(23) + session.clientUserName.padEnd(21) + 'Windows'.padEnd(16) + session.numOpens);
+        }
+        recordQuery(io, 'net-session', '');
+        return netOk(io);
+      }
       case 'view': return connectRemoteShare(rest[0], io, false);
       case 'helpmsg': io.writeLine(`\n${{ 2221: 'The user name could not be found.', 2224: 'The account already exists.', 2245: 'The password does not meet the password policy requirements.', 2182: 'The requested service has already been started.', 3521: '*** service is not started.' }[argv[1]] || 'The message number is not valid.'}\n`); return 0;
       default:
@@ -2281,17 +2423,34 @@
     io.writeLine(showPid
       ? '  Proto  Local Address          Foreign Address        State           PID'
       : '  Proto  Local Address          Foreign Address        State');
-    const hostAddr = numeric ? '0.0.0.0' : (WS.sys?.name || '0.0.0.0');
-    const foreignAddr = numeric ? '0.0.0.0:0' : `${hostAddr}:0`;
+    const foreignAddr = '0.0.0.0:0';
     for (const item of sorted) {
       const proto = String(item.protocol).toUpperCase();
-      const local = `${hostAddr}:${item.port}`;
+      const local = `${item.address || '0.0.0.0'}:${item.port}`;
       const state = proto === 'TCP' ? 'LISTENING' : '';
       const pid = showPid ? String(pidForService(item.serviceName || '')) : '';
       io.writeLine(
         `  ${proto.padEnd(6)} ${local.padEnd(22)} ${foreignAddr.padEnd(22)} ${state.padEnd(15)}${showPid ? ' ' + pid : ''}`.replace(/\s+$/, '')
       );
     }
+    // Established SMB sessions/connections are real volatile state.
+    const machine = WS.kvm?.machine();
+    const ephemeral = sessionId => 49152 + (parseInt(String(sessionId).replace(/^0x/, ''), 16) % 16000 || 0);
+    const clientState = machine?.getVolatile?.('lab.smbClient');
+    for (const c of clientState?.connections || []) {
+      const localIp = WS.net.resolveRoute(c.serverAddress)?.srcIp || '0.0.0.0';
+      const local = `${localIp}:${ephemeral(c.sessionId)}`;
+      const foreign = `${c.serverAddress}:445`;
+      io.writeLine(`  TCP    ${local.padEnd(22)} ${foreign.padEnd(22)} ${'ESTABLISHED'.padEnd(15)}${showPid ? ' 4' : ''}`.replace(/\s+$/, ''));
+    }
+    const serverState = machine?.getVolatile?.('lab.smbServer');
+    for (const session of serverState?.sessions || []) {
+      const localIp = WS.net.primaryIp() || '0.0.0.0';
+      const local = `${localIp}:445`;
+      const foreign = `${session.clientAddress}:${ephemeral(session.sessionId)}`;
+      io.writeLine(`  TCP    ${local.padEnd(22)} ${foreign.padEnd(22)} ${'ESTABLISHED'.padEnd(15)}${showPid ? ' 4' : ''}`.replace(/\s+$/, ''));
+    }
+    recordQuery(io, 'netstat', argv.join(' '));
     return 0;
   });
 
@@ -2309,9 +2468,50 @@
   }
   defineNative('sc', async (argv, io) => {
     const a = argv.slice();
-    if (a[0] && /^\\\\/.test(a[0])) a.shift();
+    let remoteServer = null;
+    if (a[0] && /^\\\\/.test(a[0])) remoteServer = a.shift().replace(/^\\\\/, '');
     const cmd = lc(a[0] || '');
     const name = a[1];
+    if (remoteServer && (cmd === 'query' || cmd === 'queryex' || cmd === 'qc')) {
+      // Remote SCM access is an RPC call to the svcctl interface on
+      // the target: mapper -> endpoint -> bind -> authn -> authz.
+      const identity = (io.session && io.session.identity) || WS.session;
+      const r = WS.rpcLab ? WS.rpcLab.call({ target: remoteServer,
+        uuid: '367abb81-9844-35f1-ad32-98f038001003', version: '2.0',
+        protocol: 'ncacn_np',
+        operation: name && !/^(type|state|bufsize|ri|group)=$/i.test(name)
+          ? 'QueryServiceStatus' : 'EnumServicesStatus',
+        identity, args: { service: name } })
+        : { ok: false, code: 1722, message: 'The RPC server is unavailable.' };
+      if (WS.rpcLab) WS.rpcLab.record('sc-remote-' + cmd,
+        '\\\\' + remoteServer + ' ' + (name || ''), r.ok, identity,
+        { callId: r.trace && r.trace.id, code: r.ok ? 0 : r.code, stage: r.stage || null });
+      if (!r.ok) {
+        io.writeLine(`[SC] ${cmd === 'qc' ? 'OpenSCManager' : 'EnumQueryServicesStatus:OpenService'} FAILED ${r.code}:\n\n${r.message}\n`);
+        return r.code;
+      }
+      if (r.result.services) {
+        for (const svc of r.result.services.filter(x => x.status === 'Running'))
+          scState(io, WS.svc.get(svc.name), true);
+        return 0;
+      }
+      const svc = WS.svc.get(r.result.name);
+      recordQuery(io, 'sc-' + cmd, svc.name);
+      if (cmd === 'qc') {
+        io.writeLine('[SC] QueryServiceConfig SUCCESS\n');
+        io.writeLine(`SERVICE_NAME: ${svc.name}\n        TYPE               : ${scTypeLine(svc)}\n        START_TYPE         : ${SC_START[svc.startType]}\n        ERROR_CONTROL      : 1   NORMAL\n        BINARY_PATH_NAME   : ${svc.path || ''}\n        LOAD_ORDER_GROUP   :\n        TAG                : 0\n        DISPLAY_NAME       : ${svc.display}`);
+        io.writeLine(`        DEPENDENCIES       : ${svc.dependsOn.join('\n                           : ')}`);
+        io.writeLine(`        SERVICE_START_NAME : ${svc.logon === 'Local System' ? 'LocalSystem' : 'NT AUTHORITY\\' + svc.logon.replace(/ /g, '')}`);
+        return 0;
+      }
+      scState(io, svc, false);
+      if (cmd === 'queryex') io.writeLine(`        PID                : ${r.result.pid}\n        FLAGS              :`);
+      return 0;
+    }
+    if (remoteServer) {
+      io.writeLine(`[SC] OpenSCManager FAILED 1722:\n\nThe RPC server is unavailable.\n`);
+      return 1722;
+    }
     const notFound = op => { io.writeLine(`[SC] ${op} FAILED 1060:\n\nThe specified service does not exist as an installed service.\n`); return 1060; };
     if (cmd === 'query' || cmd === 'queryex') {
       if (!name || /^(type|state|bufsize|ri|group)=$/i.test(name)) {
@@ -2321,16 +2521,34 @@
         for (const s of WS.svc.list().filter(x => all || (inactive ? x.status !== 'Running' : x.status === 'Running'))) scState(io, s, true);
         return 0;
       }
-      const s = WS.svc.get(name);
-      if (!s) return notFound('EnumQueryServicesStatus:OpenService');
+      const found = WS.svc.get(name);
+      if (!found) {
+        if (WS.rpcLab) WS.rpcLab.record('sc-local-' + cmd, name, false,
+          (io.session && io.session.identity) || WS.session, { code: 1060 });
+        return notFound('EnumQueryServicesStatus:OpenService');
+      }
+      // Named query opens the service object with SERVICE_QUERY_STATUS.
+      const q = WS.svc.queryStatus(found.name);
+      if (!q.ok) {
+        if (WS.rpcLab) WS.rpcLab.record('sc-local-' + cmd, found.name, false,
+          (io.session && io.session.identity) || WS.session, { code: q.code || 5 });
+        io.writeLine(`[SC] EnumQueryServicesStatus:OpenService FAILED ${q.code || 5}:\n\n${q.error || 'Access is denied.'}\n`);
+        return q.code || 5;
+      }
+      const s = q.service;
       recordQuery(io, 'sc-' + cmd, s.name);
+      if (WS.rpcLab) WS.rpcLab.record('sc-local-' + cmd, s.name, true,
+        (io.session && io.session.identity) || WS.session, { code: 0 });
       scState(io, s, false);
       if (cmd === 'queryex') io.writeLine(`        PID                : ${s.status === 'Running' ? WS.proc.pidOfService(s.name) : 0}\n        FLAGS              :`);
       return 0;
     }
     if (cmd === 'qc') {
-      const s = WS.svc.get(name || '');
-      if (!s) return notFound('OpenService');
+      const found = WS.svc.get(name || '');
+      if (!found) return notFound('OpenService');
+      const q = WS.svc.queryConfig(found.name);
+      if (!q.ok) { io.writeLine(`[SC] OpenService FAILED ${q.code || 5}:\n\n${q.error || 'Access is denied.'}\n`); return q.code || 5; }
+      const s = q.service;
       recordQuery(io, 'sc-qc', s.name);
       io.writeLine('[SC] QueryServiceConfig SUCCESS\n');
       io.writeLine(`SERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        START_TYPE         : ${SC_START[s.startType]}\n        ERROR_CONTROL      : 1   NORMAL\n        BINARY_PATH_NAME   : ${s.path || ''}\n        LOAD_ORDER_GROUP   :\n        TAG                : 0\n        DISPLAY_NAME       : ${s.display}`);
@@ -2341,7 +2559,8 @@
     if (cmd === 'start') {
       const s = WS.svc.get(name || '');
       if (!s) return notFound('StartService: OpenService');
-      if (s.status === 'Running') { io.writeLine('[SC] StartService FAILED 1056:\n\nAn instance of the service is already running.\n'); return 1056; }
+      // SCM checks SERVICE_START before the already-running state
+      // error: no access means 5, not 1056.
       const r = await WS.svc.start(s.name);
       if (!r.ok) { const code = typeof r.code === 'number' ? r.code : 1068; io.writeLine(`[SC] StartService FAILED ${code}:\n\n${r.detail || r.error}\n`); return code; }
       io.writeLine(`\nSERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        STATE              : 2  START_PENDING\n                                (NOT_STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)\n        WIN32_EXIT_CODE    : 0  (0x0)\n        SERVICE_EXIT_CODE  : 0  (0x0)\n        CHECKPOINT         : 0x0\n        WAIT_HINT          : 0x7d0\n        PID                : ${1000 + U.hashStr(s.name) % 4000}\n        FLAGS              :`);
@@ -2350,9 +2569,7 @@
     if (cmd === 'stop') {
       const s = WS.svc.get(name || '');
       if (!s) return notFound('ControlService: OpenService');
-      if (s.status !== 'Running') { io.writeLine('[SC] ControlService FAILED 1062:\n\nThe service has not been started.\n'); return 1062; }
-      if (!s.canStop) { io.writeLine('[SC] ControlService FAILED 1052:\n\nThe requested control is not valid for this service.\n'); return 1052; }
-      if (WS.svc.dependents(s.name).some(d => d.status === 'Running')) { io.writeLine('[SC] ControlService FAILED 1051:\n\nA stop control has been sent to a service that other running services are dependent on.\n'); return 1051; }
+      // SCM checks SERVICE_STOP before state errors (1062/1052/1051).
       const r = await WS.svc.stop(s.name);
       if (!r.ok) { const code = typeof r.code === 'number' ? r.code : 5; io.writeLine(`[SC] ControlService FAILED ${code}:\n\n${r.detail || r.error}\n`); return code; }
       io.writeLine(`\nSERVICE_NAME: ${s.name}\n        TYPE               : ${scTypeLine(s)}\n        STATE              : 3  STOP_PENDING\n                                (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)\n        WIN32_EXIT_CODE    : 0  (0x0)\n        SERVICE_EXIT_CODE  : 0  (0x0)\n        CHECKPOINT         : 0x0\n        WAIT_HINT          : 0x0`);
@@ -2366,6 +2583,7 @@
         io.writeLine('DESCRIPTION:\n        Modifies a service entry in the registry and Service Database.\nUSAGE:\n        sc <server> config [service name] <option1> <option2>...\n\nOPTIONS:\nNOTE: The option name includes the equal sign.\n      A space is required between the equal sign and the value.\n      To remove the dependency, use a single / as dependency value.\n type= <own|share|interact|kernel|filesys|rec|adapt|userown|usershare>\n start= <boot|system|auto|demand|disabled|delayed-auto>');
         return 1639;
       }
+      if (!WS.svc.accessCheck(s.name, 'changeConfig')) { io.writeLine('[SC] OpenService FAILED 5:\n\nAccess is denied.\n'); return 5; }
       const map = { auto: 'Automatic', demand: 'Manual', disabled: 'Disabled', 'delayed-auto': 'AutomaticDelayedStart' };
       const v = map[lc(a[i + 1])];
       if (!v) { io.writeLine('[SC] ChangeServiceConfig FAILED 87:\n\nThe parameter is incorrect.\n'); return 87; }
@@ -2382,10 +2600,26 @@
       if (WS.fs.recordDacl) WS.fs.recordDacl('sdshow', s.name, true);
       if (WS.fs.recordSd) WS.fs.recordSd('sdshow', s.name, true);
       recordQuery(io, 'sc-sdshow', s.name);
+      io.writeLine('[SC] QueryServiceObjectSecurity SUCCESS\n');
       io.writeLine(r.sddl + '\n');
       return 0;
     }
-    io.writeLine('DESCRIPTION:\n        SC is a command line program used for communicating with the\n        Service Control Manager and services.\nUSAGE:\n        sc <server> [command] [service name] <option1> <option2>...\n\n        Commands:\n          query-----------Queries the status for a service, or\n                          enumerates the status for types of services.\n          queryex---------Queries the extended status for a service.\n          start-----------Starts a service.\n          stop------------Sends a STOP request to a service.\n          config----------Changes the configuration of a service (persistent).\n          qc--------------Queries the configuration information for a service.');
+    if (cmd === 'sdset') {
+      const s = WS.svc.get(name || '');
+      if (!s) return notFound('OpenService');
+      if (!a[2]) {
+        io.writeLine('DESCRIPTION:\n        Sets the security descriptor of a service object.\nUSAGE:\n        sc <server> sdset [service name] [service security descriptor in SDDL form]');
+        return 1639;
+      }
+      const r = WS.svc.sdset(s.name, a[2]);
+      if (!r || !r.ok) { io.writeLine(`[SC] SetServiceObjectSecurity FAILED ${r && r.code || 5}:\n\n${r && r.error || 'Access is denied.'}\n`); return r && r.code || 5; }
+      if (WS.fs.recordDacl) WS.fs.recordDacl('sdset', s.name, true);
+      if (WS.fs.recordSd) WS.fs.recordSd('sdset', s.name, true);
+      recordQuery(io, 'sc-sdset', s.name);
+      io.writeLine('[SC] SetServiceObjectSecurity SUCCESS');
+      return 0;
+    }
+    io.writeLine('DESCRIPTION:\n        SC is a command line program used for communicating with the\n        Service Control Manager and services.\nUSAGE:\n        sc <server> [command] [service name] <option1> <option2>...\n\n        Commands:\n          query-----------Queries the status for a service, or\n                          enumerates the status for types of services.\n          queryex---------Queries the extended status for a service.\n          start-----------Starts a service.\n          stop------------Sends a STOP request to a service.\n          config----------Changes the configuration of a service (persistent).\n          qc--------------Queries the configuration information for a service.\n          sdshow----------Displays the security descriptor of a service.\n          sdset-----------Sets the security descriptor of a service.');
     return 0;
   });
 
@@ -2584,6 +2818,14 @@
   }
   async function netshRun(args, io) {
     const ctx = lc(args[0] || '');
+    if ((ctx === 'int' || ctx === 'interface')
+      && lc(args[1] || '') === 'ipv4' && lc(args[2] || '') === 'show'
+      && lc(args[3] || '') === 'dynamicport') {
+      io.writeLine(`\nProtocol ${lc(args[4] || 'tcp')} Dynamic Port Range\n---------------------------------\nStart Port      : 49152\nNumber of Ports : 16384\n`);
+      if (WS.rpcLab) WS.rpcLab.record('netsh-dynamicport', args.join(' '), true,
+        (io.session && io.session.identity) || WS.session);
+      return 0;
+    }
     if ((((ctx === 'interface' || ctx === 'int')))) {
       io.writeLine('netsh interface is not supported in Hosted mode yet. Use the migrated NetTCPIP cmdlets for shared Lab network configuration.');
       return 1;
@@ -3219,7 +3461,98 @@ MOUNTVOL drive: /S
     if (WS.sec && WS.sec.recordPrivilegeQuery)
       WS.sec.recordPrivilegeQuery('secedit-export', cfg, identity, true);
     if (WS.sec.recordLsa) WS.sec.recordLsa('secedit-export', cfg, true, identity);
+    if (WS.remote) WS.remote.record('secedit-export', cfg, true, identity, {});
     return 0;
+  });
+
+
+  /* ================================================================ winrm */
+  // winrm enumerate/get/set/delete over the machine remote.config
+  // listener + service-auth state (the same state the host protocol
+  // handler gates WinRM connections on).
+  defineNative('winrm', async (argv, io) => {
+    const identity = (io.session && io.session.identity) || WS.session;
+    const elevated = !!(identity && identity.uac && identity.uac.currentToken
+      && identity.uac.currentToken.isElevated);
+    const args = argv.slice();
+    const verb = (args.shift() || '').toLowerCase();
+    const resource = (args.shift() || '').toLowerCase();
+    const cfg = WS.remote ? WS.remote.config() : null;
+    if (!cfg) { io.writeLine('WinRM is not available.'); return 1; }
+    const listeners = cfg.winrm.listeners || [];
+    const printListener = l => {
+      io.writeLine('Listener');
+      io.writeLine('    Address = ' + (l.address || '*'));
+      io.writeLine('    Transport = ' + l.transport);
+      io.writeLine('    Port = ' + l.port);
+      io.writeLine('    Hostname = ' + (l.hostname || ''));
+      io.writeLine('    Enabled = ' + (l.enabled ? 'true' : 'false'));
+      io.writeLine('    URLPrefix = wsman');
+      io.writeLine('    CertificateThumbprint = ' + (l.thumbprint || ''));
+      io.writeLine('    ListeningOn = ' + (l.enabled && WS.svc.isRunning('WinRM')
+        ? (WS.net.primaryIp() || '127.0.0.1') : 'null'));
+      io.writeLine('');
+    };
+    if (verb === 'enumerate' && resource.startsWith('winrm/config/listener')) {
+      listeners.forEach(printListener);
+      if (WS.remote) WS.remote.record('winrm-enumerate', 'listener', true, identity,
+        { listeners: listeners.map(l => ({ transport: l.transport, port: l.port, enabled: !!l.enabled, hostname: l.hostname || '' })) });
+      return 0;
+    }
+    if (verb === 'get' && resource.startsWith('winrm/config/service')) {
+      io.writeLine('Service');
+      io.writeLine('    AllowUnencrypted = ' + (cfg.winrm.allowUnencrypted ? 'true' : 'false'));
+      io.writeLine('    Auth');
+      for (const [k, v] of Object.entries(cfg.winrm.auth || {}))
+        io.writeLine('        ' + k + ' = ' + (v ? 'true' : 'false'));
+      if (WS.remote) WS.remote.record('winrm-get', 'service', true, identity, {});
+      return 0;
+    }
+    if (verb === 'get' && resource.startsWith('winrm/config/client')) {
+      io.writeLine('Client');
+      io.writeLine('    TrustedHosts = ' + (cfg.winrm.trustedHosts || ''));
+      io.writeLine('    Auth');
+      for (const [k, v] of Object.entries(cfg.winrm.auth || {}))
+        io.writeLine('        ' + k + ' = ' + (v ? 'true' : 'false'));
+      if (WS.remote) WS.remote.record('winrm-get', 'client', true, identity, {});
+      return 0;
+    }
+    if ((verb === 'set' || verb === 'delete')
+      && resource.startsWith('winrm/config/listener')) {
+      if (!elevated) {
+        io.writeLine('Error: Access is denied. Run winrm from an elevated prompt.');
+        return 1;
+      }
+      const text = resource + ' ' + args.join(' ');
+      const transport = /transport\s*=\s*(https|http)/i.exec(text);
+      const enabled = /enabled\s*=\s*\"?(true|false)/i.exec(text);
+      const want = transport ? transport[1].toUpperCase() : 'HTTPS';
+      const next = listeners.map(l => l.transport === want
+        ? { ...l, enabled: verb === 'delete' ? false
+            : enabled ? enabled[1].toLowerCase() === 'true' : l.enabled }
+        : l);
+      WS.remote.updateConfig({ winrm: { ...cfg.winrm, listeners: next } });
+      if (WS.remote) WS.remote.record('winrm-' + verb, want, true, identity,
+        { enabled: next.find(l => l.transport === want)?.enabled ?? false });
+      next.filter(l => l.transport === want).forEach(printListener);
+      return 0;
+    }
+    if (verb === 'quickconfig') {
+      if (!elevated) { io.writeLine('Error: Access is denied.'); return 1; }
+      await WS.svc.start('WinRM');
+      const next = listeners.map(l => l.transport === 'HTTP'
+        ? { ...l, enabled: true } : l);
+      WS.remote.updateConfig({ winrm: { ...cfg.winrm, listeners: next } });
+      if (WS.fw) WS.fw.setGroupEnabled('Windows Remote Management', true);
+      io.writeLine('WinRM is already set up to receive requests on this computer.');
+      io.writeLine('WinRM is already set up for remote management on this computer.');
+      if (WS.remote) WS.remote.record('winrm-quickconfig', WS.sys.name, true, identity, {});
+      return 0;
+    }
+    io.writeLine('NotSupported: winrm ' + verb + ' ' + resource
+      + ' is not modelled. Supported: enumerate winrm/config/listener, '
+      + 'get winrm/config/service|client, set/delete listener, quickconfig.');
+    return 1;
   });
 
   /* ================================================================ auditpol */
@@ -3455,7 +3788,7 @@ MOUNTVOL drive: /S
     ['dnsmgmt.msc', 'dnsmgmt', 'DNS Manager'], ['dhcpmgmt.msc', 'dhcpmgmt', 'DHCP'], ['eventvwr', 'eventvwr', 'Event Viewer'], ['eventvwr.msc', 'eventvwr', 'Event Viewer'],
     ['compmgmt.msc', 'compmgmt', 'Computer Management'], ['diskmgmt.msc', 'diskmgmt', 'Disk Management'], ['gpmc.msc', 'gpmc', 'Group Policy Management'], ['wf.msc', 'wf', 'Windows Defender Firewall with Advanced Security'],
     ['firewall.cpl', 'firewall', 'Windows Defender Firewall'], ['lusrmgr.msc', 'lusrmgr', 'Local Users and Groups'], ['taskmgr', 'taskmgr', 'Task Manager'], ['explorer', 'explorer', 'File Explorer'],
-    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['lsa-inspector', 'lsainspector', 'LSA Inspector'], ['logon-inspector', 'logoninspector', 'Logon Inspector'], ['session-inspector', 'sessioninspector', 'Session Inspector'], ['impersonation-inspector', 'impersonationinspector', 'Impersonation Inspector'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
+    ['msinfo32', 'msinfo32', 'System Information'], ['token-inspector', 'tokeninspector', 'Token Inspector'], ['privilege-inspector', 'privilegeinspector', 'Privilege Inspector'], ['sd-inspector', 'sdinspector', 'Security Descriptor Inspector'], ['dacl-inspector', 'daclinpector', 'Access Check Observer'], ['sacl-inspector', 'saclinspector', 'Audit Observer'], ['inherit-inspector', 'inheritinspector', 'Inheritance Observer'], ['mic-probe', 'micprobe', 'MIC Probe'], ['sam-inspector', 'saminspector', 'SAM Inspector'], ['lsa-inspector', 'lsainspector', 'LSA Inspector'], ['logon-inspector', 'logoninspector', 'Logon Inspector'], ['session-inspector', 'sessioninspector', 'Session Inspector'], ['impersonation-inspector', 'impersonationinspector', 'Impersonation Inspector'], ['share-inspector', 'shareinspector', 'SMB Permission Observer'], ['rpc-inspector', 'rpcinspector', 'RPC Observer'], ['regedit', 'regedit', 'Registry Editor'], ['mstsc', 'mstsc', 'Remote Desktop Connection'], ['mmc', 'mmc', 'Microsoft Management Console'],
     ['dsac', 'dsac', 'Active Directory Administrative Center'], ['gpedit.msc', 'gpedit', 'Local Group Policy Editor'], ['secpol.msc', 'secpol', 'Local Security Policy'], ['inetmgr', 'inetmgr', 'Internet Information Services (IIS) Manager'],
     ['perfmon', 'perfmon', 'Performance Monitor'], ['resmon', 'resmon', 'Resource Monitor'], ['msconfig', 'msconfig', 'System Configuration'],
     ['appwiz.cpl', 'appwiz', 'Programs and Features'], ['powershell_ise', 'ise', 'Windows PowerShell ISE'], ['taskschd.msc', 'taskschd', 'Task Scheduler'], ['certlm.msc', 'certlm', 'Certificates - Local Computer'],

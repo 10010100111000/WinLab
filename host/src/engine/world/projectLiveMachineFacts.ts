@@ -72,9 +72,14 @@ function projectNics(machine: MachineKernel, lab: LabRecord): void {
           ...entry.addresses.slice(1).filter(address => address.address !== nic.ip)]
         : [];
       entry.dhcp = { enabled: false, state: 'disabled' };
-    } else if (!entry.dhcp.enabled || primary?.origin === 'static') {
-      entry.addresses = [];
-      entry.dhcp = { enabled: true, state: 'discovering' };
+    } else {
+      // The kernel NIC is the lease authority: project its DHCP/APIPA
+      // address so blueprint consumers (ipconfig, DNS delivery) agree.
+      entry.addresses = nic.ip
+        ? [{ address: nic.ip, prefixLength: nic.prefixLength,
+            origin: nic.ip.startsWith('169.254.') ? 'link-local' : 'dhcp' }]
+        : [];
+      entry.dhcp = { enabled: true, state: nic.ip && !nic.ip.startsWith('169.254.') ? 'bound' : 'discovering' };
     }
     const routeId = 'kernel-gateway-' + entry.interfaceId;
     network.routes = network.routes.filter(route => route.id !== routeId);

@@ -191,6 +191,44 @@
           }
         },
         {
+          // Read-only view of the service-object security descriptor:
+          // the same descriptor sc.exe sdshow/sdset and PowerShell
+          // read, fetched through the READ_CONTROL-checked path.
+          // (Real services.msc has no Security tab; permissions are
+          // changed with sc.exe sdset or Group Policy.)
+          label: 'Security',
+          render: () => {
+            const r = WS.svc.sdshow(name);
+            if (!r || !r.ok)
+              return h('div', F().note('Access is denied.'));
+            const RIGHT_NAMES = { queryConfig: 'SERVICE_QUERY_CONFIG', changeConfig: 'SERVICE_CHANGE_CONFIG',
+              queryStatus: 'SERVICE_QUERY_STATUS', enumerateDependents: 'SERVICE_ENUMERATE_DEPENDENTS',
+              start: 'SERVICE_START', stop: 'SERVICE_STOP', pauseContinue: 'SERVICE_PAUSE_CONTINUE',
+              interrogate: 'SERVICE_INTERROGATE', userDefinedControl: 'SERVICE_USER_DEFINED_CONTROL',
+              delete: 'DELETE', readSecurity: 'READ_CONTROL', writeDac: 'WRITE_DAC', writeOwner: 'WRITE_OWNER' };
+            const SID_NAMES = { 'S-1-1-0': 'Everyone', 'S-1-5-4': 'NT AUTHORITY\\INTERACTIVE',
+              'S-1-5-6': 'NT AUTHORITY\\SERVICE', 'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
+              'S-1-5-18': 'NT AUTHORITY\\SYSTEM', 'S-1-5-19': 'NT AUTHORITY\\LOCAL SERVICE',
+              'S-1-5-20': 'NT AUTHORITY\\NETWORK SERVICE',
+              'S-1-5-32-544': 'BUILTIN\\Administrators', 'S-1-5-32-545': 'BUILTIN\\Users' };
+            const who = sid => SID_NAMES[sid] ? `${SID_NAMES[sid]} (${sid})` : sid;
+            const d = r.descriptor;
+            const aceRows = d.dacl.map(ace => h('div',
+              { style: 'font-family:Consolas,monospace;font-size:11px;margin:2px 0;word-break:break-all' },
+              `${ace.type === 'deny' ? 'Deny' : 'Allow'}  ${who(ace.sid)}: `
+              + ace.rights.map(right => RIGHT_NAMES[right] || right).join(', ')));
+            return h('div',
+              F().row('Owner:', F().value(who(d.ownerSid)), { labelWidth: 100 }),
+              F().row('Group:', F().value(who(d.groupSid)), { labelWidth: 100 }),
+              F().sep(),
+              h('div', 'Service object permissions:'),
+              h('div', { style: 'height:150px;overflow:auto;border:1px solid #828790;padding:4px;margin:4px 0' },
+                ...(aceRows.length ? aceRows : [h('div', '(empty DACL)')])),
+              F().stack('Security descriptor (SDDL):',
+                F().textarea({ value: r.sddl, readOnly: true, rows: 3 })));
+          }
+        },
+        {
           label: 'Dependencies',
           render: () => {
             const nodeFor = (svc, dir, seen = new Set()) => {

@@ -22,6 +22,7 @@ import { DrsuapiClientService } from '../protocol/DrsuapiClientService';
 import { HttpServiceEngine } from '../protocol/HttpServiceEngine';
 import { SmbServiceEngine } from '../protocol/SmbServiceEngine';
 import { DhcpServiceEngine } from '../protocol/DhcpServiceEngine';
+import { WorkgroupSmbEngine } from '../protocol/WorkgroupSmbEngine';
 import { LsassSessionEngine, type LsassAuthPackage } from '../security/LsassSessionEngine';
 import { AppInfoService } from '../security/AppInfoService';
 import { UacPolicyAuthority } from '../security/UacPolicy';
@@ -79,6 +80,7 @@ export class LabServices {
   readonly httpServiceEngine: HttpServiceEngine;
   readonly smbServiceEngine: SmbServiceEngine;
   readonly dhcpServiceEngine: DhcpServiceEngine;
+  readonly workgroupSmbEngine: WorkgroupSmbEngine;
   readonly uacPolicyAuthority: UacPolicyAuthority;
   readonly appInfo: AppInfoService;
 
@@ -204,10 +206,27 @@ export class LabServices {
       this.directoryEngine
     );
     this.dhcpServiceEngine = new DhcpServiceEngine(world);
+    this.workgroupSmbEngine = new WorkgroupSmbEngine(
+      world, world.id, this.machineSamEngine, this.lsassSessionEngine
+    );
 
     const bindings = new Map<string, () => void>();
     const bind = (machine: MachineKernel) => {
-      bindings.set(machine.id, machine.events.on('volatile:cleared', () => this.clearRuntime(machine.id)));
+      const offVolatile = machine.events.on('volatile:cleared', () => this.clearRuntime(machine.id));
+      // Protocol engines own the real port handlers for role services
+      // whose plugin declaration is only a listener placeholder: when
+      // DHCPServer runs, the DHCP engine answers UDP/67 itself.
+      const attachProtocolHandlers = () => {
+        if (machine.services.get('DHCPServer')?.status === 'running') {
+          this.dhcpServiceEngine.attachServer(machine);
+        }
+        if (machine.services.get('LanmanServer')?.status === 'running') {
+          this.workgroupSmbEngine.attachServer(machine);
+        }
+      };
+      const offServices = machine.events.on('services:changed', attachProtocolHandlers);
+      attachProtocolHandlers();
+      bindings.set(machine.id, () => { offVolatile(); offServices(); });
     };
     world.listMachines().forEach(bind);
     world.on('machine:added', ({ machineId }) => bind(world.requireMachine(machineId)));
@@ -398,6 +417,7 @@ export class LabServices {
         await this.repository.getLab(this.world.id), this.lsassSessionEngine, args),
       mountedMachineDisplayName: machine?.identity.computerName || machine?.displayName || machineId,
       machine,
+      world: this.world,
       requestId,
       requestCorrelationId: requestId,
       repository: this.repository,
@@ -422,6 +442,22 @@ export class LabServices {
       rpcEngine: this.rpcEngine,
       smbServiceEngine: this.smbServiceEngine,
       dhcpServiceEngine: this.dhcpServiceEngine,
+      workgroupSmbEngine: this.workgroupSmbEngine,
+      httpFetch: async (args) => {
+        const sent = await this.world.network.send(
+          machine.id, args.serverAddress, 'tcp', args.port,
+          { method: args.method ?? 'GET', path: args.path ?? '/' }
+        );
+        if (!sent.accepted) {
+          return { ok: false, code: sent.code, error: sent.error ?? 'Connection failed.' };
+        }
+        const response = sent.response as { statusCode?: number; body?: string } | undefined;
+        return {
+          ok: true,
+          statusCode: response?.statusCode ?? 200,
+          body: response?.body ?? ''
+        };
+      },
       sendResponse: payload => {
         responsePayload = payload as Record<string, unknown>;
       },

@@ -85,10 +85,15 @@
     const nics = WS.kvm.machine()?.net.listNics() || [];
     return { peers: [], lan: {}, adapters: nics.map((nic, i) => ({
       interfaceId: nic.id, id: nic.id, name: nic.name, ifIndex: i + 1,
-      mac: nic.macAddress, description: 'Ethernet adapter', enabled: nic.enabled,
+      mac: nic.macAddress, description: 'WinLab Virtual Ethernet Adapter', enabled: nic.enabled,
       connected: Boolean(nic.segmentId), dhcp: nic.dhcp, ip: nic.ip, prefix: nic.prefixLength,
       gateway: nic.gateway, dnsServers: [...nic.dnsServers], dnsDhcp: nic.dhcp && !nic.dnsServers.length,
-      dnsSuffix: nic.searchSuffixes[0] || '', ipv6: false, registerDns: true
+      dnsSuffix: nic.searchSuffixes[0] || '', ipv6: false, registerDns: true,
+      interfaceMetric: nic.interfaceMetric ?? 15,
+      dhcpServer: nic.dhcpServer || null,
+      leaseObtained: nic.leaseObtained || null,
+      leaseExpires: nic.leaseExpires || null,
+      segmentId: nic.segmentId
     })) };
   }
 
@@ -121,7 +126,13 @@
   function setDhcp(which) {
     const a = adapter(which);
     if (!a) return { ok: false, error: `No MSFT_NetAdapter objects found with property 'Name' equal to '${which}'.` };
-    return configure(a, { dhcp: true, ip: null, gateway: null });
+    const applied = configure(a, { dhcp: true, ip: null, gateway: null, dhcpServer: null, leaseObtained: null, leaseExpires: null });
+    if (applied.ok) {
+      // Selecting "Obtain an IP address automatically" starts DORA;
+      // the lease (or APIPA fallback) lands when the request returns.
+      renew(a.interfaceId).catch(() => {});
+    }
+    return applied;
   }
   /** servers: array of IPs, or null to get DNS servers from DHCP again (Set-DnsClientServerAddress -ResetServerAddresses). */
   function setDnsServers(which, servers) {
@@ -201,12 +212,41 @@
     return matches.length ? { ip: matches[0].ip, addresses: matches.map(entry => entry.ip), name: raw } : null;
   }
 
-  async function resolve(name) {
-    const local = localAddress(name);
-    if (local) return { ok: true, ...local };
-    const result = await WS.protocol.dns.resolve(name);
-    const addresses = (result.answers || []).filter(record => record.type === 'A').map(record => record.data.address);
-    return { ok: result.responseCode === 0 && addresses.length > 0, name, ip: addresses[0], addresses };
+  function cacheDns(name, addresses, ttlSeconds) {
+    const netStack = WS.kvm.machine()?.net;
+    if (!netStack?.setDnsCacheEntry || !addresses.length) return;
+    netStack.setDnsCacheEntry({
+      name: String(name).replace(/\.$/, ''), type: 'A',
+      value: addresses.join(','),
+      expiresAt: Date.now() + (ttlSeconds || 3600) * 1000
+    });
+  }
+  async function resolve(name, o = {}) {
+    if (!o.dnsOnly) {
+      const local = localAddress(name);
+      if (local) {
+        if (!U.isValidIp(name) && String(name).toLowerCase() !== 'localhost') cacheDns(name, local.addresses, 3600);
+        return { ok: true, ...local, source: 'hosts' };
+      }
+      const cached = WS.kvm.machine()?.net?.getDnsCacheEntry?.(String(name).replace(/\.$/, ''), 'A');
+      if (cached) {
+        const addresses = cached.value.split(',').filter(Boolean);
+        return { ok: addresses.length > 0, name, ip: addresses[0], addresses, source: 'cache' };
+      }
+    }
+    // Single-label names search the connection-specific DNS suffix.
+    let queryName = String(name);
+    if (!queryName.includes('.') && !U.isValidIp(queryName)) {
+      const suffix = net().adapters.map(a => a.dnsSuffix).find(Boolean);
+      if (suffix) queryName = `${queryName}.${suffix}`;
+    }
+    let result;
+    try { result = await WS.protocol.dns.resolve(queryName, 'A', o.server); }
+    catch (e) { return { ok: false, name, addresses: [], source: 'dns', error: e.message, code: e.code }; }
+    const answers = (result.answers || []).filter(record => record.type === 'A');
+    const addresses = answers.map(record => record.data.address);
+    if (result.responseCode === 0 && addresses.length) cacheDns(name, addresses, answers[0].ttl);
+    return { ok: result.responseCode === 0 && addresses.length > 0, name, ip: addresses[0], addresses, source: 'dns', responseCode: result.responseCode };
   }
 
   function isLocalHost(name) {
@@ -273,6 +313,86 @@
     if (!applied.ok) throw Object.assign(new Error(applied.error), { code: applied.code });
   }
 
+  /** Route table from the kernel stack: connected routes, NIC default
+   *  gateways and explicit static routes, with effective metrics.
+   *  This is the same table resolveRoute() forwards with. */
+  function routes() {
+    const machine = WS.kvm.machine();
+    if (!machine) return [];
+    const out = [];
+    for (const a of net().adapters) {
+      if (!a.enabled || !a.ip) continue;
+      out.push({
+        destination: U.networkOf(a.ip, a.prefix), prefixLength: a.prefix,
+        nextHop: '0.0.0.0', interfaceId: a.interfaceId, ifIndex: a.ifIndex,
+        interfaceAlias: a.name, routeMetric: 256, interfaceMetric: a.interfaceMetric,
+        metric: 256 + a.interfaceMetric, origin: 'connected'
+      });
+      out.push({
+        destination: a.ip, prefixLength: 32, nextHop: '0.0.0.0',
+        interfaceId: a.interfaceId, ifIndex: a.ifIndex, interfaceAlias: a.name,
+        routeMetric: 256, interfaceMetric: a.interfaceMetric,
+        metric: 256 + a.interfaceMetric, origin: 'connected'
+      });
+      if (a.gateway) out.push({
+        destination: '0.0.0.0', prefixLength: 0, nextHop: a.gateway,
+        interfaceId: a.interfaceId, ifIndex: a.ifIndex, interfaceAlias: a.name,
+        routeMetric: 10, interfaceMetric: a.interfaceMetric,
+        metric: 10 + a.interfaceMetric, origin: 'gateway'
+      });
+    }
+    for (const route of machine.net.listRoutes()) {
+      const a = adapter(route.interfaceId);
+      if (!a) continue;
+      out.push({
+        id: route.id, destination: route.destination, prefixLength: route.prefixLength,
+        nextHop: route.gateway || '0.0.0.0', interfaceId: route.interfaceId,
+        ifIndex: a.ifIndex, interfaceAlias: a.name, routeMetric: route.metric,
+        interfaceMetric: a.interfaceMetric, metric: route.metric + a.interfaceMetric,
+        origin: 'static'
+      });
+    }
+    return out.sort((x, y) => y.prefixLength - x.prefixLength || x.metric - y.metric);
+  }
+  function resolveRoute(ip) {
+    const machine = WS.kvm.machine();
+    const route = machine?.net.resolveRoute(ip);
+    if (!route) return null;
+    const a = route.interfaceId ? adapter(route.interfaceId) : null;
+    return { ...route, ifIndex: a ? a.ifIndex : 1, interfaceAlias: a ? a.name : 'Loopback Pseudo-Interface 1' };
+  }
+  function arpEntries() {
+    const machine = WS.kvm.machine();
+    if (!machine) return [];
+    return machine.net.listArpCache().map(entry => {
+      const a = adapter(entry.interfaceId);
+      return {
+        ip: entry.ip, mac: entry.macAddress, interfaceId: entry.interfaceId,
+        ifIndex: a ? a.ifIndex : 0, interfaceAlias: a ? a.name : '',
+        state: Date.now() - entry.updatedAt < 20000 ? 'Reachable' : 'Stale',
+        type: 'dynamic'
+      };
+    });
+  }
+  function dnsCacheEntries() {
+    const machine = WS.kvm.machine();
+    return (machine?.net.listDnsCache?.() || []).map(entry => ({
+      name: entry.name, type: entry.type, data: entry.value.split(',')[0],
+      addresses: entry.value.split(','),
+      ttl: Math.max(0, Math.round((entry.expiresAt - Date.now()) / 1000))
+    }));
+  }
+  /** Listening endpoints from kernel port bindings (real bind address). */
+  function listenEndpoints() {
+    const machine = WS.kvm.machine();
+    if (!machine) return [];
+    return machine.ports.list().map(binding => ({
+      protocol: binding.protocol.toUpperCase(),
+      localAddress: binding.address, localPort: binding.port,
+      serviceName: binding.serviceName
+    }));
+  }
+
   const shared = {
     available: () => !!((WS.runtime.status === 'ready')),
     listInterfaces: () => sharedRequest('interface.list'),
@@ -286,14 +406,44 @@
     setDns: (interfaceId, settings) => configureSharedNic(interfaceId, settings),
     addAddress: (interfaceId, address, prefixLength) => sharedRequest('address.add', { interfaceId, address, prefixLength }),
     removeAddress: (interfaceId, address) => sharedRequest('address.remove', { interfaceId, address }),
-    listRoutes: () => sharedRequest('route.list'),
-    addRoute: route => sharedRequest('route.add', route),
-    removeRoute: routeId => sharedRequest('route.remove', { routeId }),
+    listRoutes: async () => ({ routes: routes().map(r => ({
+      id: r.id || `kernel-${r.interfaceId}-${r.destination}/${r.prefixLength}`,
+      destination: `${r.destination}/${r.prefixLength}`,
+      nextHop: r.nextHop === '0.0.0.0' ? undefined : r.nextHop,
+      interface: { kind: 'machine-nic', interfaceId: r.interfaceId },
+      metric: r.metric, routeMetric: r.routeMetric, origin: r.origin === 'static' ? 'static' : 'connected'
+    })) }),
+    addRoute: async route => {
+      const machine = WS.kvm.machine();
+      const [destination, prefix] = String(route.destination).split('/');
+      const entry = machine.net.addRoute({
+        id: route.id || WS.util.uid('route'), destination,
+        prefixLength: Number(prefix ?? 32),
+        gateway: route.nextHop || null,
+        interfaceId: route.interface.interfaceId,
+        metric: route.metric ?? 256
+      });
+      changed(adapter(entry.interfaceId));
+      return { route: entry };
+    },
+    removeRoute: async routeId => {
+      const machine = WS.kvm.machine();
+      if (!machine.net.removeRoute(routeId)) {
+        throw Object.assign(new Error('The route specified was not found.'), { code: 'NotFound' });
+      }
+      changed(adapter());
+      return { removed: true };
+    },
     lookupRoute: destination => sharedRequest('route.lookup', { destination }),
     resolveArp: (interfaceId, address) => sharedRequest('arp.resolve', { interfaceId, address }),
-    listArp: interfaceId => sharedRequest('arp.list', interfaceId ? { interfaceId } : {}),
-    removeArp: (interfaceId, address) => sharedRequest('arp.remove', { interfaceId, address }),
-    clearArp: interfaceId => sharedRequest('arp.clear', interfaceId ? { interfaceId } : {}),
+    listArp: async interfaceId => ({ entries: arpEntries()
+      .filter(e => !interfaceId || e.interfaceId === interfaceId)
+      .map(e => ({ address: e.ip, macAddress: e.mac, interfaceId: e.interfaceId, type: e.type })) }),
+    removeArp: async (interfaceId, address) => {
+      const removed = WS.kvm.machine().net.removeArpEntry(address);
+      return { removed };
+    },
+    clearArp: async interfaceId => ({ removed: WS.kvm.machine().net.clearArpCache(interfaceId) }),
     ping: (destination, count = 4) => sharedRequest('icmp.echo', { destination, count }),
     validateTopology: () => sharedRequest('topology.validate')
   };
@@ -304,6 +454,7 @@
     adapter, adapters: () => net().adapters, status, setStatic, setDhcp, setDnsServers, setEnabled, rename: renameAdapter,
     bindings, setBinding, bound, setDnsClient, setAlternate, usable, checkStatic,
     renew, release, resolve, isLocalHost, dnsServers, ipconfig, ownIps,
+    routes, resolveRoute, arpEntries, dnsCacheEntries, listenEndpoints, hostsEntries, localAddress,
     shared,
     primaryIp: () => ownIps()[0] || null,
     isStatic: () => !adapter().dhcp,

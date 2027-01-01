@@ -105,6 +105,10 @@ export interface SrmOptions {
    *  (enabled or deny-only): a filtered administrator can still read
    *  the DACL of an Administrators-owned file. File checkpoint only. */
   ownerGroupReadControl?: boolean;
+  /** Bits an enabled token group that owns the object holds
+   *  implicitly (service objects are usually owned by the
+   *  Administrators group; a deny-only group does not qualify). */
+  ownerGroupImplicitMask?: number;
   /** Bits an enabled Administrators group holds when the DACL walk
    *  ends without a deny decision. File checkpoint only. */
   administratorsImplicitMask?: number;
@@ -302,6 +306,9 @@ export function srmAccessCheck(
     const ownerImplicit = options.ownerImplicitMask ?? (READ_CONTROL | WRITE_DAC);
     if (descriptor.ownerSid && fold(descriptor.ownerSid) === fold(subject.userSid))
       granted |= ownerImplicit & ~blocked;
+    if (options.ownerGroupImplicitMask && descriptor.ownerSid
+      && enabled.has(fold(descriptor.ownerSid)))
+      granted |= options.ownerGroupImplicitMask & ~blocked;
     // MAXIMUM_ALLOWED reports the whole granted set; specific bits
     // requested alongside it must be inside that set.
     const grantedMask = granted >>> 0;
@@ -329,6 +336,9 @@ export function srmAccessCheck(
   if (options.ownerGroupReadControl && descriptor.ownerSid
     && all.has(fold(descriptor.ownerSid)))
     remaining &= ~READ_CONTROL;
+  if (options.ownerGroupImplicitMask && descriptor.ownerSid
+    && enabled.has(fold(descriptor.ownerSid)))
+    remaining = (remaining & ~options.ownerGroupImplicitMask) >>> 0;
   remaining >>>= 0;
   if (!remaining) return finish({ granted: true, grantedMask: requested });
 

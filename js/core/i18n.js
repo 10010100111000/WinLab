@@ -62,6 +62,18 @@
     // explorer
     'Home': '主页', 'Desktop': '桌面', 'Documents': '文档', 'Downloads': '下载', 'Pictures': '图片',
     'Music': '音乐', 'Videos': '视频', 'Local Disk (C:)': '本地磁盘 (C:)', 'Network locations': '网络位置',
+    'Map network drive': '映射网络驱动器', 'Map Network Drive': '映射网络驱动器',
+    'Drive:': '驱动器：', 'Folder:': '文件夹：', 'Windows Security': 'Windows 安全',
+    'WinLab Teaching Controller': 'WinLab 教学控制器',
+    'No fault injected.': '未注入故障。',
+    'SMB observer (simulated stages, not a packet capture)': 'SMB 观察器（模拟阶段，非抓包）',
+    'No SMB stages yet on this machine.': '本机尚无 SMB 阶段记录。',
+    'Restore injected fault': '恢复注入的故障', 'Refresh observer': '刷新观察器',
+    'Inject random fault (Task 10)': '注入随机故障（Task 10）',
+    'Bind HTTP to 127.0.0.1': 'HTTP 绑定到 127.0.0.1', 'Bind HTTP to 0.0.0.0': 'HTTP 绑定到 0.0.0.0',
+    'Stop DHCP service': '停止 DHCP 服务', 'Start DHCP service': '启动 DHCP 服务',
+    'Inject: DNS record wrong': '注入：DNS 记录错误', 'Inject: service stopped': '注入：服务停止',
+    'Inject: ICMP blocked': '注入：阻断 ICMP',
     'Size': '大小', 'Date modified': '修改日期', 'Item type': '项目类型', 'Free space': '可用空间',
     'Delete File': '删除文件', 'Delete Folder': '删除文件夹', 'New folder': '新建文件夹',
     'Folder': '文件夹', 'Text Document': '文本文档', 'Shortcut': '快捷方式',
@@ -148,6 +160,9 @@
     'Startup type': '启动类型', 'Log On As': '登录为', 'Dependencies': '依存关系',
     'Recovery': '恢复', 'Service name': '服务名称', 'Display name:': '显示名称：',
     'Path to executable': '可执行文件的路径', 'Service status': '服务状态',
+    'Owner:': '所有者：', 'Group:': '组：',
+    'Service object permissions:': '服务对象权限：',
+    'Security descriptor (SDDL):': '安全描述符 (SDDL)：',
     // settings
     'Time & language': '时间和语言', 'Date & time': '日期和时间', 'Language & region': '语言和区域',
     'Language': '语言', 'Windows display language': 'Windows 显示语言',
@@ -3146,6 +3161,47 @@
     'Session Inspector (WinLab teaching tool)': '会话观察器（WinLab 教学工具）',
     'Impersonation Inspector': '模拟观察器',
     'Impersonation Inspector (WinLab teaching tool)': '模拟观察器（WinLab 教学工具）',
+    'SMB Permission Observer': 'SMB 权限观察器',
+    'SMB Permission Observer (WinLab teaching tool)': 'SMB 权限观察器（WinLab 教学工具）',
+    'RPC Observer': 'RPC 观察器',
+    'RPC Observer (WinLab teaching tool)': 'RPC 观察器（WinLab 教学工具）',
+    'Shares (share DACL):': '共享（共享 DACL）：',
+    'SMB sessions (server-side identity):': 'SMB 会话（服务端身份）：',
+    'Open files:': '打开的文件：',
+    'Recent accesses (layer that decided):': '最近访问（决定结果的层）：',
+    'NTFS DACL (Reports directory):': 'NTFS DACL（Reports 目录）：',
+    'Connect as alice': '以 alice 连接',
+    'Connect as bob': '以 bob 连接',
+    'Disconnect Reports': '断开 Reports',
+    'Read notice.txt (UNC)': '读取 notice.txt（UNC）',
+    'Create temp file (UNC)': '创建临时文件（UNC）',
+    'Create local-test.txt (local disk)': '创建 local-test.txt（本地磁盘）',
+    'Open notice handle (UNC)': '打开 notice 句柄（UNC）',
+    'Read open handle': '读取已打开句柄',
+    'Close handle': '关闭句柄',
+    'Probe CaseA/CaseB/CaseC': '探测 CaseA/CaseB/CaseC',
+    'Restore share baseline': '恢复共享基线',
+    'Registered interfaces (server side):': '已注册接口（服务端）：',
+    'Listening TCP endpoints:': '监听中的 TCP 端点：',
+    'Recent RPC calls (stage trace):': '最近 RPC 调用（阶段轨迹）：',
+    'Endpoint mapper query': '端点映射器查询',
+    'QueryReportStatus (TCP, v1.0)': 'QueryReportStatus（TCP，v1.0）',
+    'QueryReportStatus (named pipe)': 'QueryReportStatus（命名管道）',
+    'Unsupported version 2.0': '不支持的版本 2.0',
+    'Unregistered UUID': '未注册的 UUID',
+    'Diagnostics as LabAdmin': '以 LabAdmin 查诊断',
+    'Diagnostics with auth None': '以 auth None 查诊断',
+    'Alice: QueryReportStatus': 'Alice：QueryReportStatus',
+    'Alice: QueryServiceDiagnostics': 'Alice：QueryServiceDiagnostics',
+    'Network state A (endpoint allowed)': '网络状态 A（端点放行）',
+    'Network state B (endpoint blocked)': '网络状态 B（端点阻断）',
+    'Scenario: name resolution': '场景：名称解析',
+    'Scenario: endpoint blocked': '场景：端点阻断',
+    'Scenario: version mismatch': '场景：版本不匹配',
+    'Scenario: permission denied': '场景：权限不足',
+    'CIM session (DCOM)': 'CIM 会话（DCOM）',
+    'CIM query + remove session': 'CIM 查询并释放会话',
+    'Restore network state': '恢复网络状态',
     'Privilege adjust demo': '特权调整演示',
     'Impersonation demo': '模拟演示',
     'Adjust demo': '调整演示',
@@ -3675,6 +3731,18 @@
     'No active session to disconnect.': '没有可断开连接的活动会话。',
     'Logged off. The Remote Desktop session has ended.': '已注销。远程桌面会话已结束。',
     'No session to log off.': '没有可注销的会话。',
+    'Lock session': '锁定会话',
+    'Start Notepad on target': '在目标上启动记事本',
+    'Copy \\\\tsclient\\T\\hello.txt': '复制 \\\\tsclient\\T\\hello.txt',
+    'Redirect local drive T: (C:\\WinLab-Redirect)': '重定向本地驱动器 T:（C:\\WinLab-Redirect）',
+    'Redirect clipboard': '重定向剪贴板',
+    ' Redirect local drive T: (C:\\WinLab-Redirect)': ' 重定向本地驱动器 T:（C:\\WinLab-Redirect）',
+    ' Redirect clipboard': ' 重定向剪贴板',
+    'Remote session console (commands run on the target)': '远程会话控制台（命令在目标上运行）',
+    'Run on target': '在目标上运行',
+    'Not connected. Enter the target computer, user name and password, then Connect.': '未连接。输入目标计算机、用户名和密码，然后连接。',
+    'Not connected.': '未连接。',
+    'Session locked. Locking is neither disconnect nor logoff; reconnect and sign in to unlock.': '会话已锁定。锁定既不是断开连接也不是注销；重新连接并登录以解锁。',
     'The requested logon type is not granted (0xC000015B).': '未授予请求的登录类型 (0xC000015B)。',
     'System Properties': '系统属性',
     'Computer Name': '计算机名',
@@ -4119,6 +4187,21 @@
     const forTitle = (prefix, suffix) => (s.startsWith(prefix) && s.length > prefix.length
       ? seg(s.slice(prefix.length)) + suffix : null);
     let m;
+    // --- mstsc peer session (Lab 29) dynamic status lines ---
+    if ((m = s.match(/^Connected to (\S+) as (\S+) \(session (\d+), RemoteInteractive type 10, NLA (required|not required)\)\.$/)))
+      return `已连接到 ${m[1]}（用户 ${m[2]}，会话 ${m[3]}，RemoteInteractive 类型 10，NLA ${m[4] === 'required' ? '必需' : '不必需'}）。`;
+    if ((m = s.match(/^Commands below run on (\S+), not on (\S+)\.$/)))
+      return `以下命令在 ${m[1]} 上运行，不在 ${m[2]} 上运行。`;
+    if ((m = s.match(/^Connected: (\S+) session (\d+) \(RemoteInteractive, type 10\)\.$/)))
+      return `已连接：${m[1]} 会话 ${m[2]}（RemoteInteractive，类型 10）。`;
+    if ((m = s.match(/^Reconnected to session (\d+) \(same logon session, programs retained\)\.$/)))
+      return `已重新连接到会话 ${m[1]}（同一登录会话，程序保留）。`;
+    if ((m = s.match(/^Connection failed: (.+)$/))) return `连接失败：${seg(m[1])}`;
+    if ((m = s.match(/^Notepad is running on (\S+) \(PID (\d+)\)\.$/)))
+      return `记事本正在 ${m[1]} 上运行（PID ${m[2]}）。`;
+    if ((m = s.match(/^Redirected drive T: hello\.txt copied to (.+) on (\S+)\.$/)))
+      return `重定向驱动器 T: hello.txt 已复制到 ${m[2]} 的 ${m[1]}。`;
+    if ((m = s.match(/^Redirection copy failed: (.+)$/))) return `重定向复制失败：${seg(m[1])}`;
     // --- taskmgr confirmations / dialogs ---
     if ((m = s.match(/^Do you want to end the system process '(.+)'\?$/))) return `是否结束系统进程“${m[1]}”？`;
     if ((m = s.match(/^Do you want to end the process tree of (.+)\?$/))) return `是否结束 ${m[1]} 的进程树？`;

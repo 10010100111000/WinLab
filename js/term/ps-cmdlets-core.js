@@ -104,6 +104,17 @@
     if (o.terminating) ctx.throw(rec); else ctx.error(rec);
   }
   const resolve = (ctx, p) => ctx.resolvePath(String(p));
+  /** UNC parts when the path addresses another machine's share
+   *  (directly or through a mapped drive), else null. */
+  function remoteUncOf(raw) {
+    const text = String(raw || '');
+    const mapped = /^([a-z]):\\?(.*)$/i.exec(text);
+    const drive = mapped ? WS.netuse.get(mapped[1]) : null;
+    const uncText = drive ? drive.remote + (mapped[2] ? '\\' + mapped[2] : '')
+      : /^\\\\/.test(text) ? text : null;
+    const unc = uncText ? WS.netuse.uncParts(uncText) : null;
+    return unc && !WS.netuse.isLocalServer(unc.server) ? unc : null;
+  }
   /** Expand wildcards in a path argument to existing paths. A literal path (-LiteralPath) is never expanded:
    *  brackets in it name the file itself, they are not a character class. */
   function expandPaths(ctx, p, literal) {
@@ -153,10 +164,48 @@
 
   cmdlet({ name: 'Get-ChildItem', module: MGMT, aliases: [], synopsis: 'Gets the items and child items in one or more specified locations.',
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', alias: ['FullName'] }, LiteralPath: { type: 'string[]', alias: ['PSPath'] }, Filter: { pos: 1 }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' },
-      Recurse: { type: 'switch', alias: ['s'] }, Depth: { type: 'int' }, Force: { type: 'switch' }, Name: { type: 'switch' }, Directory: { type: 'switch', alias: ['ad', 'd'] }, File: { type: 'switch', alias: ['af'] }, Hidden: { type: 'switch', alias: ['ah', 'h'] } },
-    process(ctx, p) {
+      Recurse: { type: 'switch', alias: ['s'] }, Depth: { type: 'int' }, Force: { type: 'switch' }, Name: { type: 'switch' }, Directory: { type: 'switch', alias: ['ad', 'd'] }, File: { type: 'switch', alias: ['af'] }, Hidden: { type: 'switch', alias: ['ah', 'h'] }, Credential: { type: 'object' } },
+    async process(ctx, p) {
       const paths = p.Path ? p.Path.map(raw => ({ raw, literal: false })) : p.LiteralPath ? p.LiteralPath.map(raw => ({ raw, literal: true })) : [{ raw: '.', literal: false }];
       for (const { raw, literal } of paths) {
+        // UNC and mapped-drive paths to another machine go through SMB.
+        const mapped = /^([a-z]):\\?(.*)$/i.exec(raw);
+        const drive = mapped ? WS.netuse.get(mapped[1]) : null;
+        const uncText = drive ? drive.remote + (mapped[2] ? '\\' + mapped[2] : '')
+          : /^\\\\/.test(raw) ? raw : null;
+        const unc = uncText ? WS.netuse.uncParts(uncText) : null;
+        if (unc && !WS.netuse.isLocalServer(unc.server)
+          && !(WS.remote && WS.remote.isRemoteLab && WS.remote.isRemoteLab())) {
+          const identity = (ctx.session && ctx.session.identity) || WS.session;
+          const result = await WS.smbClient.listDir(unc.server, unc.share, unc.rest.join('\\'), { identity });
+          if (!result.ok) {
+            fsError(ctx, { code: result.code === 5 ? 'AccessDenied' : 'NotFound', message: result.error }, raw, { id: 'PathNotFound' });
+            continue;
+          }
+          if (result.entries) {
+            for (const entry of result.entries) {
+              const st = {
+                name: entry.name, type: entry.type, size: entry.size,
+                path: uncText.replace(/\\$/, '') + '\\' + entry.name,
+                modified: Date.now(), created: Date.now(), accessed: Date.now(),
+                extension: entry.name.includes('.') ? entry.name.slice(entry.name.lastIndexOf('.')) : '',
+                attrs: ''
+              };
+              if ((!p.Directory || st.type === 'dir') && (!p.File || st.type === 'file')) {
+                ctx.out(p.Name ? st.name : itemObj(st));
+              }
+            }
+          } else if (result.content != null) {
+            const name = unc.rest[unc.rest.length - 1] || unc.share;
+            const st = {
+              name, type: 'file', size: result.content.length, path: uncText,
+              modified: Date.now(), created: Date.now(), accessed: Date.now(),
+              extension: name.includes('.') ? name.slice(name.lastIndexOf('.')) : '', attrs: ''
+            };
+            ctx.out(p.Name ? st.name : itemObj(st));
+          }
+          continue;
+        }
         if (/^env:\\?\*?$/i.test(raw)) {
           const env = { ...ctx.session.environment() };
           Object.keys(env).filter(k => env[k] != null).sort((a, b) => a.localeCompare(b)).forEach(k => ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: env[k], Key: k })));
@@ -168,6 +217,31 @@
           const prov = (PS.providers || {})[raw.split(':')[0].toLowerCase()]; // other files add providers (cert: in ps-cmdlets-iis.js)
           if (prov) { prov.childItems(ctx, raw, p); continue; }
           ctx.error({ message: `The ${raw.split(':')[0].toUpperCase()} provider is not available in the lab simulator.`, category: 'NotImplemented', target: raw, exception: 'NotSupportedException', id: 'NotSupported,Microsoft.PowerShell.Commands.GetChildItemCommand' });
+          continue;
+        }
+        const uncRemote = /^\\\\([^\\]+)\\([^\\]+)/.exec(raw);
+        if (uncRemote && uncRemote[1].toLowerCase() !== WS.sys.name.toLowerCase()
+          && uncRemote[1].toLowerCase() !== 'tsclient' && WS.remote) {
+          let username = null, password = '';
+          if (p.Credential && typeof p.Credential === 'object') {
+            username = getProp(p.Credential, 'UserName');
+            try { password = p.Credential.__methods.GetNetworkCredential().Password; } catch (e) { password = ''; }
+          }
+          const r = await WS.remote.client.request({ kind: 'smb-list',
+            target: uncRemote[1], share: uncRemote[2], username, password });
+          if (WS.remote) WS.remote.record('smb-list', raw, !!r.ok,
+            ctx.session.identity || WS.session,
+            { code: r.code || null, stage: r.stage || null, explicitCredential: !!username });
+          if (!r.ok) { ctx.error({ message: r.message || 'Access is denied.',
+            category: 'PermissionDenied', target: raw,
+            exception: 'UnauthorizedAccessException',
+            id: 'DirUnauthorizedAccessError,Microsoft.PowerShell.Commands.GetChildItemCommand' }); continue; }
+          for (const name of r.entries || [])
+            ctx.out(psobj('System.IO.FileInfo', { Name: name, Mode: '-a----',
+              LastWriteTime: new Date(), Length: null,
+              FullName: raw.replace(/\\$/, '') + '\\' + name,
+              PSComputerName: uncRemote[1].toUpperCase() },
+              { str: name, hidden: { __parent: raw } }));
           continue;
         }
         let targets = !literal && hasWild(raw) ? null : [resolve(ctx, raw)];
@@ -200,6 +274,7 @@
   cmdlet({ name: 'Get-Item', module: MGMT, params: { ...PATH_PARAMS, Force: { type: 'switch' }, Stream: { type: 'string[]' } },
     process(ctx, p) {
       for (const { raw, literal } of pathArgs(p)) {
+        if (/^wsman:/i.test(raw)) { const prov = (PS.providers || {}).wsman; const items = prov && prov.item ? prov.item(ctx, raw) : null; if (!items) ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); else items.forEach(i => ctx.out(i)); continue; }
         if (/^env:/i.test(raw)) { const k = raw.slice(4).replace(/^\\/, ''); const v = ctx.session.getVar('env:' + k); if (v == null) ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); else ctx.out(psobj('System.Collections.DictionaryEntry', { Name: k, Value: v })); continue; }
         const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
         if (registryPath && WS.registry) {
@@ -259,6 +334,7 @@
     process(ctx, p) {
       for (const { raw, literal } of pathArgs(p)) {
         recordQuery(ctx, 'test-path', raw);
+        if (/^wsman:/i.test(raw)) { const prov = (PS.providers || {}).wsman; const items = prov && prov.item ? prov.item(ctx, raw) : null; if (!items) ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); else items.forEach(i => ctx.out(i)); continue; }
         if (/^env:/i.test(raw)) { ctx.out(ctx.session.getVar('env:' + raw.slice(4).replace(/^\\/, '')) != null); continue; }
         const registryPath = /^(HKLM|HKCU|HKU|HKCR|HKCC):\\?(.*)$/i.exec(String(raw));
         if (registryPath && WS.registry && !p.IsValid) {
@@ -314,6 +390,7 @@
     params: { ...PATH_PARAMS, Recurse: { type: 'switch' }, Force: { type: 'switch' }, Include: { type: 'string[]' }, Exclude: { type: 'string[]' }, Stream: { type: 'string[]' } },
     async process(ctx, p) {
       for (const { raw, literal } of pathArgs(p)) {
+        if (/^wsman:/i.test(raw)) { const prov = (PS.providers || {}).wsman; const items = prov && prov.item ? prov.item(ctx, raw) : null; if (!items) ctx.error({ message: `Cannot find path '${raw}' because it does not exist.`, category: 'ObjectNotFound', target: raw, exception: 'ItemNotFoundException', id: 'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand' }); else items.forEach(i => ctx.out(i)); continue; }
         if (/^env:/i.test(raw)) {
           const name = raw.slice(4).replace(/^\\/, '');
           if (ctx.session.getVar('env:' + name) == null && !p.Force) {
@@ -473,6 +550,20 @@
     params: { Path: { type: 'string[]', pos: 0, pipe: 'both', mandatory: true, set: 'Path', alias: ['FullName', 'PSPath'] }, LiteralPath: { type: 'string[]', set: 'LiteralPath' }, TotalCount: { type: 'long', alias: ['First', 'Head'] }, Tail: { type: 'int', alias: ['Last'] }, Raw: { type: 'switch' }, Encoding: {}, Stream: {} },
     async process(ctx, p) {
       for (const { raw, literal } of pathArgs(p)) {
+        const unc = remoteUncOf(raw);
+        if (unc) {
+          const identity = (ctx.session && ctx.session.identity) || WS.session;
+          const result = await WS.smbClient.readFile(unc.server, unc.share, unc.rest.join('\\'), { identity });
+          if (!result.ok) { fsError(ctx, { code: result.code === 5 ? 'AccessDenied' : 'NotFound', message: result.error }, raw); continue; }
+          const text = result.content || '';
+          if (p.Raw) { ctx.out(text); continue; }
+          let lines = text.split(/\r?\n/);
+          if (lines.length && lines[lines.length - 1] === '') lines.pop();
+          if (p.TotalCount != null) lines = lines.slice(0, p.TotalCount);
+          if (p.Tail != null) lines = lines.slice(-p.Tail);
+          ctx.outMany(lines);
+          continue;
+        }
         const paths = expandPaths(ctx, raw, literal);
         if (!paths.length) { fsError(ctx, { code: 'NotFound' }, resolve(ctx, raw)); continue; }
         for (const path of paths) {
@@ -517,6 +608,20 @@
       const vals = ctx.state.vals;
       const text = vals.map(toStr).join(p.NoNewline ? '' : '\r\n') + (p.NoNewline || !vals.length ? '' : '\r\n');
       for (const { raw, literal } of pathArgs(p)) {
+       const unc = remoteUncOf(raw);
+       if (unc) {
+         if (!(await ctx.confirm(append ? 'Add Content' : 'Set Content', `Path: ${raw}`))) continue;
+         const identity = (ctx.session && ctx.session.identity) || WS.session;
+         let content = text;
+         if (append) {
+           const existing = await WS.smbClient.readFile(unc.server, unc.share, unc.rest.join('\\'), { identity });
+           if (existing.ok) content = (existing.content || '') + text;
+         }
+         const result = await WS.smbClient.writeFile(unc.server, unc.share, unc.rest.join('\\'), content, { identity });
+         if (!result.ok) fsError(ctx, { code: result.code === 5 ? 'AccessDenied' : 'NotFound', message: result.error }, raw);
+         else if (p.PassThru) ctx.outMany(vals);
+         continue;
+       }
        for (const path of expandPaths(ctx, raw, literal)) {
         if (!(await ctx.confirm(append ? 'Add Content' : 'Set Content', `Path: ${path}`))) continue;
         try {
@@ -1405,7 +1510,10 @@
     return psobj('System.ServiceProcess.ServiceController', {
       Name: s.name, RequiredServices: s.dependsOn, CanPauseAndContinue: false, CanShutdown: s.status === 'Running' && s.canStop, CanStop: s.canStop, DisplayName: s.display,
       DependentServices: s.dependents, MachineName: '.', ServiceName: s.name, ServicesDependedOn: s.dependsOn, ServiceHandle: null, Status: s.status,
-      ServiceType: WS.services && /svchost/i.test(WS.services.pathOf(s.name)) ? 'Win32ShareProcess' : 'Win32OwnProcess', StartType: startTypeOf(s), Site: null, Container: null
+      ServiceType: WS.services && /svchost/i.test(WS.services.pathOf(s.name)) ? 'Win32ShareProcess' : 'Win32OwnProcess', StartType: startTypeOf(s), Site: null, Container: null,
+      // Same service-object descriptor sc.exe sdshow prints; null
+      // when the caller has no READ_CONTROL on the service object.
+      SecurityDescriptor: (() => { const r = WS.svc.sdshow(s.name); return r && r.ok ? r.sddl : null; })()
     }, { str: 'System.ServiceProcess.ServiceController', methods: {
       async Start() { const r = await WS.svc.start(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Start" with "0" argument(s): "Cannot start service ${s.name} on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
       async Stop() { const r = await WS.svc.stop(s.name); if (!r.ok) throw PS.rtError(`Exception calling "Stop" with "0" argument(s): "Cannot stop ${s.name} service on computer '.'."`, { category: 'NotSpecified', exception: 'MethodInvocationException', id: 'InvalidOperationException' }); },
@@ -1437,10 +1545,42 @@
   cmdlet({ name: 'Get-Service', module: MGMT, synopsis: 'Gets the services on a local or remote computer.',
     params: { Name: svcParams.Name, DisplayName: svcParams.DisplayName, InputObject: svcParams.InputObject, ComputerName: { type: 'string[]', alias: ['Cn'] }, DependentServices: { type: 'switch', alias: ['DS'] }, RequiredServices: { type: 'switch', alias: ['SDO', 'ServicesDependedOn'] }, Include: svcParams.Include, Exclude: svcParams.Exclude },
     process(ctx, p) {
+      if (p.ComputerName && p.ComputerName.length
+        && !p.ComputerName.every(c => c.toLowerCase() === WS.sys.name.toLowerCase() || c === '.')) {
+        // Remote service query goes through the svcctl RPC interface.
+        const target = p.ComputerName[0];
+        const identity = ctx.session.identity || WS.session;
+        const r = WS.rpcLab ? WS.rpcLab.call({ target,
+          uuid: '367abb81-9844-35f1-ad32-98f038001003', version: '2.0',
+          protocol: 'ncacn_np', operation: 'EnumServicesStatus', identity })
+          : { ok: false, code: 1722, message: 'The RPC server is unavailable.' };
+        if (WS.rpcLab) WS.rpcLab.record('get-service-remote', target, r.ok, identity,
+          { callId: r.trace && r.trace.id, code: r.ok ? 0 : r.code });
+        if (!r.ok) ctx.throw({ message: `Cannot open Service Control Manager on computer '${target}'. This operation might require other privileges. ${r.message}`,
+          category: 'PermissionDenied', exception: 'InvalidOperationException',
+          id: 'GetServiceError,Microsoft.PowerShell.Commands.GetServiceCommand' });
+      }
+      const explicitService = [...(p.Name || []), ...(p.DisplayName || [])]
+        .some(n => !hasWild(n)) || Boolean(p.InputObject);
       for (const s of findServices(ctx, p, 'GetService')) {
+        // Named lookup opens the service object with
+        // SERVICE_QUERY_STATUS; enumeration skips services the
+        // caller may not query.
+        const q = WS.svc.queryStatus(s.name);
+        if (!q.ok) {
+          if (explicitService) ctx.error({ message: `Cannot open service '${s.name}' on computer '.'. Access is denied.`,
+            category: 'PermissionDenied', target: s.name, targetType: 'String',
+            exception: 'ServiceCommandException',
+            id: 'GetServiceError,Microsoft.PowerShell.Commands.GetServiceCommand' });
+          continue;
+        }
+        if (WS.rpcLab) WS.rpcLab.record('get-service', s.name + '|' + s.status, true,
+          ctx.session.identity || WS.session);
         recordQuery(ctx, 'get-service', s.name
           + (p.DependentServices ? '|DependentServices' : '')
           + (p.RequiredServices ? '|RequiredServices' : ''));
+        if (WS.remote) WS.remote.record('get-service', s.name + '|' + s.status, true,
+          ctx.session.identity || WS.session, {});
         if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('get-service',
           s.name + '|' + s.status, true, ctx.session.identity || WS.session);
         if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-service',
@@ -1864,6 +2004,8 @@
     params: { LogName: { type: 'string[]', pos: 0 }, MaxEvents: { type: 'long' }, FilterHashtable: { type: 'hashtable' }, ListLog: { type: 'string[]' }, Oldest: { type: 'switch' }, ProviderName: { type: 'string[]' } },
     process(ctx, p) {
       if (p.ListLog) {
+        if (WS.remote) WS.remote.record('get-winevent', p.ListLog.join(','),
+          true, ctx.session.identity || WS.session, { listLog: true });
         for (const pat of p.ListLog) {
           const hits = WS.evt.logNames().filter(l => wild(pat, l)).map(WS.evt.logProps);
           if (!hits.length && !hasWild(pat)) ctx.error({ message: `There is not an event log on the localhost computer that matches "${pat}".`, category: 'ObjectNotFound', target: pat, exception: 'Exception', id: 'NoMatchingLogsFound,Microsoft.PowerShell.Commands.GetWinEventCommand' });
@@ -1894,6 +2036,9 @@
           out.push(winEventObj(e, log));
         }
       }
+      if (WS.remote) WS.remote.record('get-winevent', logs.join(','),
+        out.length > 0, ctx.session.identity || WS.session,
+        { eventIds: ids || [], count: out.length });
       if (WS.sys.recordQuery) WS.sys.recordQuery('get-winevent',
         (logs.join(',') || '') + '|' + (provider ? provider.join(',') : '') + '|' + (ids ? ids.join(',') : ''),
         ctx.session.identity || WS.session, out.length > 0);
@@ -1913,6 +2058,12 @@
         (ids ? ids.join(',') : 'all'), out.length > 0, ctx.session.identity || WS.session,
         { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId),
           eventData: WS.evt.list('Security').filter(e => (e.id === 4624 || e.id === 4625) && out.some(o => o.RecordId === e.record)).map(e => e.data || {}) });
+      if (WS.smbLab) WS.smbLab.record('get-winevent', (ids ? ids.join(',') : 'all'),
+        out.length > 0, ctx.session.identity || WS.session,
+        { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
+      if (WS.rpcLab) WS.rpcLab.record('get-winevent', (ids ? ids.join(',') : 'all'),
+        out.length > 0, ctx.session.identity || WS.session,
+        { eventIds: out.map(e => e.Id), eventRecords: out.map(e => e.RecordId) });
       out.sort((a, b) => b.TimeCreated - a.TimeCreated || b.RecordId - a.RecordId);
       if (p.Oldest) out.reverse();
       const sliced = p.MaxEvents ? out.slice(0, p.MaxEvents) : out;
@@ -2283,6 +2434,11 @@
         Antecedent: 'Win32_Account.Domain="' + WS.sys.name + '",Name="' + c.UserName + '"',
         Dependent: 'Win32_LogonSession.LogonId="' + c.LogonId + '"',
         UserName: c.UserName, UserSid: c.UserSid, LogonId: c.LogonId, LogonType: c.LogonType })),
+    win32_tsgeneralsetting: () => { const cfg = WS.remote ? WS.remote.config() : { rdp: {} };
+      if (WS.remote) WS.remote.record('get-ciminstance', 'Win32_TSGeneralSetting', true, WS.session, { userAuthenticationRequired: cfg.rdp.nla === false ? 0 : 1 });
+      return [psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/TerminalServices/Win32_TSGeneralSetting',
+        { TerminalName: 'RDP-tcp', UserAuthenticationRequired: cfg.rdp.nla === false ? 0 : 1,
+          SecurityLayer: cfg.rdp.securityLayer ?? 2, Caption: 'RDP-tcp' })]; },
     win32_share: () => WS.smb.shares().map(s => psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Share', { Name: s.name, Path: s.path, Description: s.description }))
   };
   const cimView = cols => ({ table: { columns: cols.map(c => (typeof c === 'string' ? { label: c, value: c } : c)) } });
@@ -2298,7 +2454,7 @@
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LogonSession', cimView(['LogonId', 'LogonType', 'StartTime', 'AuthenticationPackage']));
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_LoggedOnUser', cimView(['Antecedent', 'Dependent']));
   view('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_Processor', cimView(['DeviceID', 'Name', 'Caption', 'MaxClockSpeed', 'SocketDesignation', 'Manufacturer']));
-  const cimCmd = (name, module, cls) => cmdlet({ name, module, cls, params: { ClassName: { pos: 0, mandatory: true, alias: ['Class'] }, Filter: {}, Property: { type: 'string[]' }, ComputerName: { type: 'string[]' }, Namespace: {} },
+  const cimCmd = (name, module, cls) => cmdlet({ name, module, cls, params: { ClassName: { pos: 0, mandatory: true, alias: ['Class'] }, Filter: {}, Property: { type: 'string[]' }, ComputerName: { type: 'string[]' }, Namespace: {}, CimSession: { type: 'object' } },
     process(ctx, p) {
       if ((p.ClassName.toLowerCase() === 'win32_useraccount')
         && (WS.sys.isDC() || p.ComputerName != null)) {
@@ -2319,6 +2475,43 @@
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('get-ciminstance',
         p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
+      // Remote CIM/WMI: DCOM transport through the RPC registry, or
+      // an explicit CIM session (DCOM or WS-Man) created earlier.
+      const remoteComputer = p.ComputerName && p.ComputerName[0]
+        && p.ComputerName[0].toLowerCase() !== WS.sys.name.toLowerCase()
+        ? p.ComputerName[0] : (p.ComputerName && p.ComputerName[0] ? p.ComputerName[0] : null);
+      if (p.CimSession || remoteComputer) {
+        if (!/win32_operatingsystem/i.test(p.ClassName) || !WS.rpcLab) {
+          ctx.throw({ message: 'Remote CIM queries for this class are not implemented in WinLab.',
+            category: 'NotImplemented', exception: 'NotSupportedException',
+            id: 'NotSupported,' + cls });
+        }
+        const identity = ctx.session.identity || WS.session;
+        let result;
+        if (p.CimSession) {
+          const sid = p.CimSession.__cimSessionId != null ? p.CimSession.__cimSessionId : p.CimSession.Id;
+          const r = WS.rpcLab.cim.query(sid, identity);
+          if (!r.ok) ctx.throw({ message: r.message, category: 'InvalidOperation',
+            exception: 'CimException', id: 'HRESULT 0x800706ba,' + cls });
+          result = r.result;
+        } else {
+          const r = WS.rpcLab.call({ target: remoteComputer,
+            uuid: 'f309ad18-d86a-11d0-a075-00c04fb68820', version: '0.0',
+            operation: 'Win32_OperatingSystem', identity });
+          WS.rpcLab.record(name.toLowerCase() + '-remote', remoteComputer, r.ok, identity,
+            { callId: r.trace.id, code: r.ok ? 0 : r.code });
+          if (!r.ok) ctx.throw({ message: 'The RPC server is unavailable. (Exception from HRESULT: 0x800706BA)',
+            category: 'InvalidOperation', exception: 'COMException',
+            id: 'GetWMICOMException,' + cls });
+          result = r.result;
+        }
+        ctx.out(psobj('Microsoft.Management.Infrastructure.CimInstance#root/cimv2/Win32_OperatingSystem',
+          { CSName: result.CSName, Caption: result.Caption, Version: result.Version,
+            BuildNumber: result.BuildNumber || '' }));
+        return;
+      }
+      if (WS.remote) WS.remote.record('get-ciminstance',
+        p.ClassName + (p.Filter ? '|' + p.Filter : ''), true, ctx.session.identity || WS.session, {});
       let items = f();
       if (p.Filter) { const m = p.Filter.match(/^\s*(\w+)\s*=\s*['"]?([^'"]*)['"]?\s*$/); if (m) items = items.filter(o => toStr(getProp(o, m[1])).toLowerCase() === m[2].toLowerCase()); }
       ctx.outMany(items);
@@ -2327,6 +2520,38 @@
   cimCmd('Get-WmiObject', MGMT, 'Microsoft.PowerShell.Commands.GetWmiObjectCommand');
   PS.aliases.gwmi = 'Get-WmiObject';
   PS.aliases.gcim = 'Get-CimInstance';
+  cmdlet({ name: 'New-CimSessionOption', module: 'CimCmdlets',
+    params: { Protocol: { type: 'enum', values: ['Dcom', 'Wsman'] } },
+    process(ctx, p) {
+      ctx.out(psobj('Microsoft.Management.Infrastructure.Options.CimSessionOptions',
+        { Protocol: p.Protocol || 'Wsman', __cimProtocol: p.Protocol || 'Wsman' }));
+    } });
+  cmdlet({ name: 'New-CimSession', module: 'CimCmdlets',
+    params: { ComputerName: { pos: 0 }, SessionOption: { type: 'object' } },
+    process(ctx, p) {
+      const protocol = p.SessionOption && (p.SessionOption.__cimProtocol || p.SessionOption.Protocol) || 'Wsman';
+      const r = WS.rpcLab ? WS.rpcLab.cim.newSession({ computer: p.ComputerName || WS.sys.name,
+        protocol, identity: ctx.session.identity || WS.session })
+        : { ok: false, message: 'CIM sessions are not available.' };
+      if (!r.ok) ctx.throw({ message: r.message, category: 'InvalidOperation',
+        exception: 'CimException', id: 'HRESULT 0x800706ba,Microsoft.Management.Infrastructure.CimCmdlets.NewCimSessionCommand' });
+      ctx.out(psobj('Microsoft.Management.Infrastructure.CimSession',
+        { Id: r.session.id, ComputerName: r.session.computer, Protocol: r.session.protocol,
+          __cimSessionId: r.session.id }));
+    } });
+  cmdlet({ name: 'Remove-CimSession', module: 'CimCmdlets',
+    params: { CimSession: { pos: 0, type: 'object', pipe: 'value' } },
+    process(ctx, p) {
+      const sid = p.CimSession && (p.CimSession.__cimSessionId != null
+        ? p.CimSession.__cimSessionId : p.CimSession.Id);
+      if (WS.rpcLab) WS.rpcLab.cim.removeSession(sid, ctx.session.identity || WS.session);
+    } });
+  cmdlet({ name: 'Get-CimSession', module: 'CimCmdlets', params: {},
+    process(ctx) {
+      const rows = WS.rpcLab ? WS.rpcLab.cim.sessions().filter(x => x.state === 'Connected') : [];
+      ctx.outMany(rows.map(x => psobj('Microsoft.Management.Infrastructure.CimSession',
+        { Id: x.id, ComputerName: x.computer, Protocol: x.protocol, __cimSessionId: x.id })));
+    } });
   cmdlet({ name: 'Get-CimAssociatedInstance', module: 'CimCmdlets',
     params: { InputObject: { type: 'object', pipe: 'value', mandatory: true },
       Association: { type: 'string' }, ResultClassName: { type: 'string' } },
@@ -2370,10 +2595,38 @@
     process(ctx) {
       WS.svc.setStartup('WinRM', 'Automatic'); WS.svc.start('WinRM');
       WS.sys.update({ remoteMgmt: true }); WS.store.changed('system');
+      if (WS.remote) { const cfg = WS.remote.config(); WS.remote.updateConfig({ winrm: { ...cfg.winrm, listeners: cfg.winrm.listeners.map(l => l.transport === 'HTTP' ? { ...l, enabled: true } : l) } }); }
+      if (WS.fw) WS.fw.setGroupEnabled('Windows Remote Management', true);
+      if (WS.remote) WS.remote.record('enable-psremoting', WS.sys.name, true, ctx.session.identity || WS.session, {});
       ctx.host('WinRM is already set up to receive requests on this computer.\nWinRM is already set up for remote management on this computer.\n');
     } });
-  cmdlet({ name: 'Test-WSMan', module: 'Microsoft.WSMan.Management', params: { ComputerName: { pos: 0 } },
-    process(ctx) { if (!WS.svc.isRunning('WinRM')) ctx.throw({ message: 'The client cannot connect to the destination specified in the request. Verify that the service on the destination is running and is accepting requests.', category: 'InvalidOperation', exception: 'InvalidOperationException', id: 'WsManError,Microsoft.WSMan.Management.TestWSManCommand' }); ctx.out(psobj('System.Xml.XmlElement', { wsmid: 'http://schemas.dmtf.org/wbem/wsman/identity/1/wsmanidentity.xsd', ProtocolVersion: 'http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd', ProductVendor: 'Microsoft Corporation', ProductVersion: 'OS: 0.0.0 SP: 0.0 Stack: 3.0' })); } });
+  cmdlet({ name: 'Test-WSMan', module: 'Microsoft.WSMan.Management',
+    params: { ComputerName: { pos: 0 }, UseSSL: { type: 'switch' },
+      Authentication: {}, Credential: { type: 'object' }, Port: { type: 'int' } },
+    async process(ctx, p) {
+      const target = p.ComputerName || WS.sys.name;
+      const fail = message => ctx.throw({ message, category: 'InvalidOperation',
+        exception: 'InvalidOperationException',
+        id: 'WsManError,Microsoft.WSMan.Management.TestWSManCommand' });
+      if (target.toLowerCase() === WS.sys.name.toLowerCase()) {
+        if (!WS.svc.isRunning('WinRM')) return fail('The client cannot connect to the destination specified in the request. Verify that the service on the destination is running and is accepting requests.');
+        if (WS.remote) WS.remote.record('test-wsman', target, true, ctx.session.identity || WS.session, { authenticated: !!p.Credential });
+        ctx.out(psobj('System.Xml.XmlElement', { wsmid: 'http://schemas.dmtf.org/wbem/wsman/identity/1/wsmanidentity.xsd', ProtocolVersion: 'http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd', ProductVendor: 'Microsoft Corporation', ProductVersion: 'OS: 10.0.26100 SP: 0.0 Stack: 3.0' }));
+        return;
+      }
+      let username = null, password = '';
+      if (p.Credential && typeof p.Credential === 'object') {
+        username = getProp(p.Credential, 'UserName');
+        try { const net = p.Credential.__methods.GetNetworkCredential(); password = net.Password; } catch (e) { password = ''; }
+      }
+      const r = await WS.remote.client.request({ kind: 'winrm-identify', target,
+        username, password, useSsl: !!p.UseSSL });
+      if (WS.remote) WS.remote.record('test-wsman', target, !!r.ok,
+        ctx.session.identity || WS.session,
+        { authenticated: !!username, code: r.code || null, stage: r.stage || null });
+      if (!r.ok) return fail('The client cannot connect to the destination specified in the request. ' + (r.message || ''));
+      ctx.out(psobj('System.Xml.XmlElement', { wsmid: 'http://schemas.dmtf.org/wbem/wsman/identity/1/wsmanidentity.xsd', ProtocolVersion: r.protocolVersion, ProductVendor: r.productVendor, ProductVersion: r.productVersion }));
+    } });
 
   PS.helpers = Object.assign(PS.helpers || {}, { itemObj, svcObj, featObj, fsError, expandPaths, wild, hasWild, selectProps });
 })();

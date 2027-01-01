@@ -138,7 +138,33 @@
       { id: 'cm-wmi', label: 'WMI Control', icon: ICON.wmi, properties: () => wmiProperties(),
         view: info('WMI Control', 'Configures and controls the Windows Management Instrumentation (WMI) service.', 'To change the settings, right-click WMI Control and then click Properties.') }
     ];
-    const connect = () => WS.apps.notImplemented('Select Computer');
+    // Connect to another computer: an RPC call to the target's
+    // svcctl interface; the returned service list is the server's,
+    // not a transferred desktop.
+    const connect = async () => {
+      const target = await WS.ui.inputBox({ title: 'Select Computer',
+        prompt: 'Another computer:', value: WS.sys.name });
+      if (!target) return;
+      const identity = WS.session;
+      const r = WS.rpcLab ? WS.rpcLab.call({ target: target.trim(),
+        uuid: '367abb81-9844-35f1-ad32-98f038001003', version: '2.0',
+        protocol: 'ncacn_np', operation: 'EnumServicesStatus', identity })
+        : { ok: false, code: 1722, message: 'The RPC server is unavailable.' };
+      if (WS.rpcLab) WS.rpcLab.record('compmgmt-connect', target.trim(), r.ok, identity,
+        { callId: r.trace && r.trace.id, code: r.ok ? 0 : r.code });
+      if (!r.ok) {
+        await WS.ui.dialog({ title: 'Computer Management', width: 420,
+          content: h('div.w32', h('p', `Computer \\\\${target.trim()} cannot be managed. ${r.message} (${r.code})`)),
+          buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
+        return;
+      }
+      const lines = r.result.services
+        .map(svc => `${svc.name}\t${svc.status}\t${svc.display}`).join('\n');
+      await WS.ui.dialog({ title: `Computer Management (${target.trim()})`, width: 640,
+        content: h('div.w32', h('p', `Services on \\\\${target.trim()} (via RPC svcctl):`),
+          h('pre', { style: { maxHeight: '320px', overflow: 'auto', fontFamily: 'Consolas, monospace', fontSize: '12px' } }, lines)),
+        buttons: [{ label: 'OK', primary: true, value: 'ok' }] });
+    };
     const nodes = () => [{
       id: 'cm-root', label: 'Computer Management (Local)', icon: ICON.app, expanded: true,
       menu: () => [{ label: '&Connect to another computer...', action: connect }, SEP, { label: 'All Tas&ks', items: () => [{ label: '&Connect to another computer...', action: connect }] }],

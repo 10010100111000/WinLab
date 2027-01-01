@@ -21,6 +21,28 @@
     if (!/^https?:$/.test(parsed.protocol)) return { ok: false, error: { kind: 'protocol', scheme: parsed.protocol.replace(':', '') }, url: u };
     const port = +(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
     const host = parsed.hostname;
+    if (parsed.protocol === 'http:' && port !== 80) {
+      const resolved = await WS.net.resolve(host).catch(() => null);
+      if (!resolved?.ok) return { ok: false, error: { kind: 'resolve', host, port }, url: u };
+      const response = await WS.runtime.requestEngine({
+        engine: 'protocol', operation: 'http.fetch',
+        target: { machineId: WS.kvm.machine().id },
+        arguments: { serverAddress: resolved.ip, port, method: 'GET', path: parsed.pathname + parsed.search }
+      }).catch(cause => ({ ok: false, error: { message: cause.message } }));
+      const result = response?.result;
+      if (!response?.ok || !result?.ok) {
+        return { ok: false, error: { kind: 'refused', code: result?.code, host, port }, url: u };
+      }
+      const body = result.body || '';
+      const len = new TextEncoder().encode(body).length;
+      return {
+        ok: true, status: result.statusCode || 200,
+        reason: (result.statusCode || 200) === 200 ? 'OK' : 'Error',
+        headers: [['Content-Type', 'text/plain'], ['Content-Length', String(len)],
+          ['Server', 'WinLabHttp'], ['Date', new Date().toUTCString()]],
+        body, url: u, contentType: 'text/plain', length: len
+      };
+    }
     for (let hops = 0; hops < 10; hops++) {
       const r = await WS.edge.serve(u, { ignoreCert: true });
       const raw = r.raw;
@@ -99,6 +121,9 @@
       ctx.progress({ activity: 'Reading web response', status: 'Reading response stream... (Number of bytes read: 0)', percent: 30 });
       await ctx.sleep(200);
       const r = await fetchUrl(toStr(p.Uri), { follow: p.MaximumRedirection !== 0 });
+      if (WS.sys.recordQuery) WS.sys.recordQuery('invoke-webrequest',
+        `${toStr(p.Uri)} status=${r.ok ? r.status : 'failed'}`,
+        (ctx.session && ctx.session.identity) || WS.session, !!(r.ok && r.status < 400));
       if (!r.ok) {
         const e = r.error;
         return webErr(ctx, e.kind === 'resolve' ? `The remote name could not be resolved: '${e.host}'` : e.kind === 'refused' ? 'Unable to connect to the remote server' : e.kind === 'timeout' ? 'The operation has timed out.'

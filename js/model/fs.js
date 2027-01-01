@@ -452,6 +452,16 @@ loopback                 127
       administratorsImplicitMask: RIGHT_MASK.readControl | RIGHT_MASK.writeDac
     }).granted;
   }
+  function accessAllowedMask(node, mask, identity) {
+    const sec = node && node.security;
+    if (!sec) return true;
+    const id = identity || currentIdentity();
+    if (!id || !id.principalSid) return true;
+    return WS.sec.srmAccessCheck(id, srmDescriptor(sec), mask, {
+      ownerGroupReadControl: true,
+      administratorsImplicitMask: RIGHT_MASK.readControl | RIGHT_MASK.writeDac
+    }).granted;
+  }
   function requireAccess(node, right, p, opts) {
     if (!accessAllowed(node, right, null, opts)) throw new FsError('AccessDenied', `Access to the path '${fmt(p)}' is denied.`, fmt(p));
   }
@@ -1421,7 +1431,7 @@ loopback                 127
     try { const w = walk(path, cwd); return w.node ? info(w.node, full(path, cwd), w.entry) : null; }
     catch (e) { if (e instanceof FsError) return null; throw e; }
   }
-  function list(path, cwd, opts = {}) {
+  function listInner(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node || w.broken) throw notFound(w.p);
     try {
@@ -1443,7 +1453,7 @@ loopback                 127
     return rows;
   }
   /** mkdir creates missing parents (New-Item -ItemType Directory and cmd's md both do). */
-  function mkdir(path, cwd, opts = {}) {
+  function mkdirInner(path, cwd, opts = {}) {
     const p = parse(path, cwd);
     let node = root(p.drive);
     let created = false;
@@ -1492,7 +1502,7 @@ loopback                 127
         full(path, cwd));
     }
   }
-  function openHandle(path, cwd, opts = {}) {
+  function openHandleInner(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
@@ -1554,7 +1564,7 @@ loopback                 127
       recordSacl('handle-read', handle.path, value >= 0, { right: 'read', events: useEvent ? [useEvent] : [] });
     return value;
   }
-  function readFile(path, cwd, opts = {}) {
+  function readFileInner(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
@@ -1663,7 +1673,7 @@ loopback                 127
   }
   /** writeFile(path, text, cwd, { append, noClobber, size, stream }) - the parent folder must exist. Writing a
    *  named stream creates the file (empty default stream) when it does not exist yet, as Set-Content -Stream does. */
-  function writeFile(path, text, cwd, opts = {}) {
+  function writeFileInner(path, text, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (w.missingParent || !w.parent && !w.node) throw new FsError('PathNotFound', `Could not find a part of the path '${fmt(w.p)}'.`, fmt(w.p));
     if (w.node && w.node.type === 'dir') throw new FsError('IsADirectory', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
@@ -1741,10 +1751,12 @@ loopback                 127
   function requireDelete(w) {
     if (!w.node.security && !(w.parent && w.parent.security)) return;
     if (accessAllowed(w.node, 'delete')) return;
-    if (w.parent && accessAllowed(w.parent, 'delete')) return;
+    // FILE_DELETE_CHILD (0x40) on the parent is a distinct right from
+    // DELETE (0x10000) on the object; Modify/Full bundles carry both.
+    if (w.parent && accessAllowedMask(w.parent, 0x40)) return;
     throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
   }
-  function remove(path, cwd, opts = {}) {
+  function removeInner(path, cwd, opts = {}) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (w.p.stream) { removeStream(path, w.p.stream, cwd); return; } // del file.txt:training deletes the stream only
@@ -1799,7 +1811,7 @@ loopback                 127
     WS.store.machineDomain('fs').recycle = ids ? bin().filter(x => !ids.includes(x.id)) : [];
     changed();
   }
-  function rename(path, newName, cwd) {
+  function renameInner(path, newName, cwd) {
     const w = walk(path, cwd);
     if (!w.node) throw notFound(w.p, true);
     if (!w.p.parts.length || isProtected(w.p)) throw new FsError('AccessDenied', `Access to the path '${fmt(w.p)}' is denied.`, fmt(w.p));
@@ -1984,11 +1996,113 @@ loopback                 127
     return 'C:\\Users\\' + users.children[key].name;
   }
 
+  /* ---- SMB share layer (Lab 27): a UNC/mapped-drive operation is
+   * checked against the share DACL first, under the server-side SMB
+   * session identity when a session exists (its Network-logon token,
+   * captured at connect), and only then against the NTFS DACL of the
+   * target object under that same identity. Local disk paths skip
+   * the share layer entirely. Denials carry e.layer ('share'|'ntfs')
+   * for the teaching observer; the error text stays the Windows one. */
+  function uncContext(path, cwd) {
+    try {
+      const p = parse(path, cwd);
+      let unc = null;
+      if (p.drive.length > 1) unc = uncParts(p.drive);
+      else { const m = mappedDrive(p.drive); if (m) unc = uncParts(m.remote); }
+      if (!unc || !isLocalServer(unc.server)) return null;
+      const share = findShare(unc.share);
+      return share ? { share, unc, p } : null;
+    } catch (e) { return null; }
+  }
+  function withShareCheck(path, cwd, right, fn) {
+    const ctx = uncContext(path, cwd);
+    if (!ctx) {
+      // Local access evidence for the share lab (no share layer).
+      let localPath = null;
+      try { localPath = fmt(parse(path, cwd)); } catch (e) { /* unparseable */ }
+      const watch = localPath && /^C:\\WinLab\\ShareLab(\\|$)/i.test(localPath)
+        && WS.smbLab && WS.smbLab.onFileAccess;
+      try {
+        const r = fn();
+        if (watch) WS.smbLab.onFileAccess({ share: null, path: localPath, right,
+          ok: true, layer: 'local',
+          identityName: (currentIdentity() || {}).principalName || (currentIdentity() || {}).user || null,
+          identitySid: (currentIdentity() || {}).principalSid || null });
+        return r;
+      } catch (e) {
+        if (watch && e && e.code === 'AccessDenied')
+          WS.smbLab.onFileAccess({ share: null, path: localPath, right,
+            ok: false, layer: 'local',
+            identityName: (currentIdentity() || {}).principalName || (currentIdentity() || {}).user || null,
+            identitySid: (currentIdentity() || {}).principalSid || null });
+        throw e;
+      }
+    }
+    const session = WS.sec && WS.sec.smbSessionIdentity
+      ? WS.sec.smbSessionIdentity(ctx.share.name) : null;
+    const identity = (session && session.identity) || currentIdentity();
+    const level = WS.sec && WS.sec.shareAccessLevel
+      ? WS.sec.shareAccessLevel(ctx.share, identity) : null;
+    const detail = { share: ctx.share.name, path: fmt(ctx.p), right, shareRight: level,
+      identityName: identity && (identity.principalName || identity.user) || null,
+      identitySid: identity && identity.principalSid || null,
+      sessionId: session && session.connection.sessionId || null,
+      viaSession: !!session };
+    const need = right === 'read' ? ['Read', 'Change', 'Full'] : ['Change', 'Full'];
+    if (!need.includes(level)) {
+      const e = new FsError('AccessDenied',
+        `Access to the path '${fmt(ctx.p)}' is denied.`, fmt(ctx.p));
+      e.layer = 'share';
+      if (WS.smbLab && WS.smbLab.onFileAccess)
+        WS.smbLab.onFileAccess({ ...detail, ok: false, layer: 'share' });
+      throw e;
+    }
+    const prev = identityOverride;
+    if (session && session.identity) identityOverride = session.identity;
+    try {
+      const r = fn();
+      if (WS.smbLab && WS.smbLab.onFileAccess)
+        WS.smbLab.onFileAccess({ ...detail, ok: true, layer: 'both' });
+      return r;
+    } catch (e) {
+      if (e && e.code === 'AccessDenied') {
+        e.layer = e.layer || 'ntfs';
+        if (WS.smbLab && WS.smbLab.onFileAccess)
+          WS.smbLab.onFileAccess({ ...detail, ok: false, layer: e.layer });
+      }
+      throw e;
+    } finally { identityOverride = prev; }
+  }
+  const list = (path, cwd, opts) => withShareCheck(path, cwd, 'read', () => listInner(path, cwd, opts));
+  const readFile = (path, cwd, opts) => withShareCheck(path, cwd, 'read', () => readFileInner(path, cwd, opts));
+  const writeFile = (path, text, cwd, opts) => withShareCheck(path, cwd, 'write', () => writeFileInner(path, text, cwd, opts));
+  const mkdir = (path, cwd, opts) => withShareCheck(path, cwd, 'write', () => mkdirInner(path, cwd, opts));
+  const remove = (path, cwd, opts) => withShareCheck(path, cwd, 'delete', () => removeInner(path, cwd, opts));
+  const rename = (path, newName, cwd) => withShareCheck(path, cwd, 'delete', () => renameInner(path, newName, cwd));
+  const openHandle = (path, cwd, opts = {}) => {
+    const handle = withShareCheck(path, cwd, opts.access === 'write' ? 'write' : 'read',
+      () => openHandleInner(path, cwd, opts));
+    const ctx = uncContext(path, cwd);
+    if (ctx) {
+      const session = WS.sec && WS.sec.smbSessionIdentity
+        ? WS.sec.smbSessionIdentity(ctx.share.name) : null;
+      handle.smb = { share: ctx.share.name,
+        sessionId: session && session.connection.sessionId || null,
+        userName: session && session.connection.userName
+          || ((currentIdentity() || {}).principalName || null) };
+    }
+    return handle;
+  };
+  const listOpenHandles = () => [...openHandles.values()].flat()
+    .map(h => ({ id: h.id, path: h.path, access: h.access, share: h.share,
+      ownerPid: h.ownerPid, smb: h.smb || null }));
+
+
   WS.fs = {
     ensureProfile, ensureLabFixtures: fixtures.complete,
     Error: FsError, parse, full, format: fmt, expandEnv, env: ENV, stat, exists: (p, cwd) => !!stat(p, cwd), isDir: (p, cwd) => { const s = stat(p, cwd); return !!s && s.type === 'dir'; },
     list, mkdir, readFile, writeFile, remove, rename, copy: (s, d, cwd, o) => transfer(s, d, cwd, false, o), move: (s, d, cwd, o) => transfer(s, d, cwd, true, o),
-    setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction, openHandle, closeHandle, readHandleByte,
+    setAttrs, listStreams, removeStream, readBytes, createHardLink, createJunction, openHandle, closeHandle, readHandleByte, listOpenHandles, uncContext,
     /** All names of the file at a path (fsutil hardlink list); a file with one name lists just itself. */
     hardlinkList: (path, cwd) => {
       const w = walk(path, cwd);
@@ -2055,6 +2169,7 @@ loopback                 127
           if (isImpersonationPath(r.path) && WS.sec.recordImpersonation)
             WS.sec.recordImpersonation('get-acl', r.path, false, currentIdentity());
           recordTokenPrivPath(r.path, wantAudit ? 'get-acl-audit' : 'get-acl', false);
+          if (WS.smbLab && WS.smbLab.onQuery) WS.smbLab.onQuery('get-acl', r.path, false, currentIdentity());
         }
         throw e;
       }
@@ -2068,6 +2183,7 @@ loopback                 127
         if (isImpersonationPath(r.path) && WS.sec.recordImpersonation)
           WS.sec.recordImpersonation('get-acl', r.path, true, currentIdentity());
         recordTokenPrivPath(r.path, wantAudit ? 'get-acl-audit' : 'get-acl', true);
+        if (WS.smbLab && WS.smbLab.onQuery) WS.smbLab.onQuery('get-acl', r.path, true, currentIdentity());
       }
       const out = { path: r.path, ...r.security };
       if (!wantAudit) delete out.sacl;
@@ -2413,7 +2529,9 @@ loopback                 127
     if (!w.node || w.node.type !== 'dir') throw new FsError('NetName', NETERR.NetName.error, remote);
     return w.node;
   }
-  function mappedDrive(letter) { const st = WS.store.machineDomain('netuse'); return st ? st.drives.find(d => d.letter === letter) || null : null; }
+  const driveContext = () => (WS.smbClient ? WS.smbClient.clientContext() : null);
+  const driveVisible = d => !d.owner || !driveContext() || d.owner === driveContext();
+  function mappedDrive(letter) { const st = WS.store.machineDomain('netuse'); return st ? st.drives.find(d => d.letter === letter && driveVisible(d)) || null : null; }
   const letterTaken = l => !!WS.store.machineDomain('fs').drives[l] || (WS.storage && WS.storage.isCdrom(l)) || !!mappedDrive(l);
   /** connect(letter | '*' | null, remote, { persistent, label, hidden, source: 'user' | 'gpp', gpo, uid, from: first letter for '*' going up })
    *  '*' picks the highest free letter (net use *), or with o.from the first free one from that letter up (Drive Maps). */
@@ -2428,12 +2546,13 @@ loopback                 127
     }
     if (l != null && !/^[A-Z]$/.test(l)) return netFail('BadDevice');
     if (l && letterTaken(l)) return netFail('InUse');
-    const r = resolveUnc(remote);
+    const r = o.remoteShare ? { ok: true, share: { name: u.share } } : resolveUnc(remote);
     if (!r.ok) return r;
     const remoteText = `\\\\${u.server}\\${r.share.name}${u.rest.length ? '\\' + u.rest.join('\\') : ''}`;
     if (!l) return { ok: true, letter: null, remote: remoteText };   // a deviceless connection (net use \\server\share) checks the path only
     const d = { letter: l, remote: remoteText, label: o.label || '', persistent: o.persistent != null ? !!o.persistent : NU().remember, hidden: !!o.hidden,
-      source: o.source || 'user', gpo: o.gpo || null, uid: o.uid || null, psOnly: !!o.psOnly, created: WS.sys.instant().toISOString() };
+      source: o.source || 'user', gpo: o.gpo || null, uid: o.uid || null, psOnly: !!o.psOnly,
+      owner: o.owner || driveContext(), created: WS.sys.instant().toISOString() };
     NU().drives.push(d);
     NU().drives.sort((a, b) => a.letter.localeCompare(b.letter));
     WS.store.changed('netuse');
@@ -2455,7 +2574,14 @@ loopback                 127
     return { ok: true, drive: d };
   }
   /** 'OK' while the share answers, 'Unavailable' once it is gone (net use's Status column). */
-  const driveStatus = d => (resolveUnc(d.remote).ok ? 'OK' : 'Unavailable');
+  const driveStatus = d => {
+    const u = uncParts(d.remote);
+    if (u && !isLocalServer(u.server)) {
+      return (WS.smbClient?.localConnections() || []).some(c =>
+        c.shareName.toLowerCase() === u.share.toLowerCase()) ? 'OK' : 'Unavailable';
+    }
+    return resolveUnc(d.remote).ok ? 'OK' : 'Unavailable';
+  };
   /** Explorer's name for a mapped drive: "Sales (\\\\DC01) (S:)", or "<label> (S:)" when one was given. */
   function driveName(d) {
     const u = uncParts(d.remote);
@@ -2469,7 +2595,7 @@ loopback                 127
 
   WS.netuse = {
     /** Mapped drives; o.all includes New-PSDrive drives without -Persist (PowerShell sees them, net use and Explorer do not). */
-    list: (o = {}) => NU().drives.filter(d => o.all || !d.psOnly), get: l => mappedDrive(String(l || '').replace(/:$/, '').toUpperCase()), connect, disconnect, update: updateDrive,
+    list: (o = {}) => NU().drives.filter(d => (o.all || !d.psOnly) && (o.allContexts || driveVisible(d))), get: l => mappedDrive(String(l || '').replace(/:$/, '').toUpperCase()), connect, disconnect, update: updateDrive,
     status: driveStatus, displayName: driveName, onLogoff: dropSession, resolveUnc, uncParts, isLocalServer, errors: NETERR,
     get remember() { return NU().remember; }, setRemember(on) { NU().remember = !!on; WS.store.changed('netuse'); }
   };

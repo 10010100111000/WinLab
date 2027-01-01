@@ -41,7 +41,6 @@
       logon: service.logonAccount || cat(service.name)?.logon || 'Local System',
       path: service.binaryPath || pathOf(service.name),
       serviceType: service.serviceType || (/svchost/i.test(pathOf(service.name)) ? 'share' : 'own'),
-      securityDescriptor: service.securityDescriptor || [],
       canStop: service.status === 'running' && !service.unstoppable,
       dependsOn: service.dependsOn, dependents: service.dependents };
   }
@@ -77,6 +76,11 @@
         if (WS.registry) for (const v of WS.registry.listValues(key, { system: true })) values[v.name] = v.data;
         registry[name] = values;
       }
+      const security = {};
+      for (const name of ['WinLabDemo', 'WinLabReport']) {
+        try { security[name] = manager().getSecurityDescriptor(name).sddl; }
+        catch (e) { /* service may not be installed outside its lab */ }
+      }
       let fileAcl = null;
       try {
         const sec = WS.fs.getSecurity('C:\\WinLab\\Service\\WinLabDemo.exe');
@@ -88,7 +92,7 @@
         pids[name] = WS.proc && WS.proc.pidOfService ? WS.proc.pidOfService(name) : 0;
       machine.setVolatile('lab.services', {
         audit: manager().auditEntries ? manager().auditEntries() : [],
-        registry, fileAcl, pids,
+        registry, fileAcl, pids, security,
         aliceSid: sidOf('alice'), labadminSid: sidOf('labadmin')
       });
     } catch (e) { /* checker snapshot is best-effort */ }
@@ -114,9 +118,15 @@
     const key = name.toLowerCase();
     // Lab 22: a dedicated-account service start is a Service (type 5)
     // logon; a denied logon right fails the start with 1069.
+    if (action === 'start' && !opts.system) {
+      // Access check before the service-logon step and before any
+      // state error: no SERVICE_START means 5, whatever else is true.
+      try { manager().authorizeAccess(name, 'start', callerToken(), 'start'); }
+      catch (error) { publish(); return { ok: false, code: error.code, error: error.message, detail: error.message }; }
+    }
     if (action === 'start' && WS.sec && WS.sec.serviceLogonStart) {
       const current = manager().get(name);
-      if (current && current.status !== 'running') {
+      if (current && current.status !== 'running' && current.startupType !== 'disabled') {
         const logon = await WS.sec.serviceLogonStart({ name: current.name });
         if (!logon.ok) return { ok: false, code: logon.code, error: logon.error, detail: logon.error };
         identity = logon.identity || null;
@@ -184,19 +194,48 @@
     } catch (error) { publish(); return { ok: false, code: error.code, error: error.message, detail: error.message }; }
   }
 
-  /** sc.exe sdshow SDDL for the service-object DACL. Rights letters
-   * follow the service-object SDDL table (RP/WP/CC/DC/LC/SW/LO/CR). */
+  /** Service-object security descriptor via the host SCM: the same
+   *  descriptor sc.exe, services.msc and PowerShell read. sdshow
+   *  needs READ_CONTROL, sdset needs WRITE_DAC (D:) / WRITE_OWNER
+   *  (O:/G:); denials and malformed SDDL come back as real errors. */
   function sdshow(name) {
-    const service = manager().get(name);
-    if (!service) return null;
-    if (manager().accessCheck && !manager().accessCheck(name, 'readSecurity', callerToken()))
-      return { ok: false, code: 5, error: 'Access is denied.' };
-    const letters = { queryStatus: 'LC', queryConfig: 'CC', start: 'RP', stop: 'WP', changeConfig: 'DC', readSecurity: 'RC' };
-    const aliases = { 'S-1-5-18': 'SY', 'S-1-5-32-544': 'BA', 'S-1-5-32-545': 'BU', 'S-1-5-11': 'AU' };
-    const aces = (service.securityDescriptor || []).map(ace =>
-      `(${ace.type === 'deny' ? 'D' : 'A'};;${ace.rights.map(r => letters[r] || '').join('')};;;${aliases[ace.sid] || ace.sid})`).join('');
-    return { ok: true, sddl: `D:${aces}` };
+    if (!manager().has(name)) return null;
+    try {
+      const r = manager().getSecurityDescriptor(name, callerToken());
+      return { ok: true, sddl: r.sddl, descriptor: r.descriptor };
+    } catch (error) {
+      return { ok: false, code: error.code, error: error.message };
+    }
   }
+  function sdset(name, sddl) {
+    if (!manager().has(name)) return null;
+    try {
+      const r = manager().setSecurityDescriptor(name, sddl, callerToken());
+      publish();
+      WS.store.changed('services');
+      return { ok: true, sddl: r.sddl, descriptor: r.descriptor };
+    } catch (error) {
+      publish();
+      return { ok: false, code: error.code, error: error.message };
+    }
+  }
+  /** Named query with the service-object access check (sc query/qc,
+   *  Get-Service): queryStatus needs SERVICE_QUERY_STATUS,
+   *  queryConfig needs SERVICE_QUERY_CONFIG. */
+  function query(name, right) {
+    if (!manager().has(name)) return null;
+    try {
+      const service = manager()[right](name, callerToken());
+      return { ok: true, service: kernelView(service) };
+    } catch (error) {
+      publish();
+      return { ok: false, code: error.code, error: error.message };
+    }
+  }
+  const queryStatus = name => query(name, 'queryStatus');
+  const queryConfig = name => query(name, 'queryConfig');
+  const accessCheck = (name, right) =>
+    manager().has(name) && manager().accessCheck(name, right, callerToken());
 
   WS.svc = {
     list, find, pathOf, crash: unsupported, define: unsupported, configureLogonAccount: unsupported,
@@ -209,7 +248,7 @@
     /** How many times a service terminated unexpectedly since the last boot. */
     failures: () => 0,
     get: name => { const service = manager().get(name); return service ? kernelView(service) : null; },
-    sdshow, initialize,
+    sdshow, sdset, queryStatus, queryConfig, accessCheck, initialize,
     isRunning: name => { return manager()?.get(name)?.status === 'running'; },
     start, stop, restart, setStartup, dependents: name => (manager().get(name)?.dependents || []).map(key => WS.svc.get(key)).filter(Boolean),
     /** on('status', (name, status) => ...) fires when a service starts or stops outside a boot (boot uses WS.sys.on('boot')). */

@@ -16,8 +16,10 @@ import type { HttpServiceEngine } from "../../protocol/HttpServiceEngine";
 import type { RpcEngine } from "../../protocol/RpcEngine";
 import type { SmbServiceEngine } from "../../protocol/SmbServiceEngine";
 import type { DhcpServiceEngine } from "../../protocol/DhcpServiceEngine";
+import type { WorkgroupSmbEngine } from "../../protocol/WorkgroupSmbEngine";
 import type { LsassAuthPackage, LsassLogonSession, LsassSessionEngine } from "../../security/LsassSessionEngine";
 import type { MachineKernel } from "../../machine/MachineKernel";
+import type { LabWorld } from "../LabWorld";
 import type { MachineStateEngine } from "../../machine/MachineStateEngine";
 import type { MachineSamEngine } from "../../machine/MachineSamEngine";
 import type { InteractiveLogonEngine } from "../../security/InteractiveLogonEngine";
@@ -46,6 +48,8 @@ export interface RuntimeHandlerContext {
   readonly mountedMachineDisplayName: string;
   cachedInteractiveLogon(args: Record<string, unknown>): Promise<unknown>;
   readonly machine?: MachineKernel;
+  /** Whole lab topology, for cross-machine protocol clients (remote.*). */
+  readonly world?: LabWorld;
   readonly requestId: string | undefined;
   readonly requestCorrelationId: string;
   readonly repository: LabRepository;
@@ -70,6 +74,11 @@ export interface RuntimeHandlerContext {
   readonly rpcEngine: RpcEngine;
   readonly smbServiceEngine: SmbServiceEngine;
   readonly dhcpServiceEngine?: DhcpServiceEngine;
+  readonly workgroupSmbEngine?: WorkgroupSmbEngine;
+  /** Generic TCP HTTP fetch to a kernel port binding (teaching HTTP
+   *  service on a non-80 port); routing/firewall/listener all apply. */
+  httpFetch?(args: { serverAddress: string; port: number; method?: string; path?: string }):
+    Promise<{ ok: boolean; statusCode?: number; body?: string; code?: string; error?: string }>;
   sendResponse(payload: unknown): void;
   getAuthSessionId(): string | null;
   setAuthSessionId(id: string | null): void;

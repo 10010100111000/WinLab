@@ -53,6 +53,85 @@
   function launch(args = {}) {
     const win = WS.wm.create({ app: 'explorer', title: PC, icon: I.explorer, width: 1000, height: 600 });
     let cur = PC, list = null, filter = '';
+    const remoteCache = new Map(); // UNC/mapped path -> entries from the SMB server
+    const remoteOf = p => {
+      if (/^\\\\/.test(p)) return p;
+      const d = WS.netuse && /^[A-Z]:/i.test(p) ? WS.netuse.get(p[0].toUpperCase()) : null;
+      return d && d.remoteShare ? d.remote + p.slice(2) : null;
+    };
+    const isRemote = p => !!remoteOf(p);
+    async function promptCredentials(server) {
+      const user = await WS.ui.inputBox({ title: 'Windows Security', prompt: `Enter your credentials to connect to: ${server}`, value: `${server}\\` });
+      if (user === null) return null;
+      const password = await WS.ui.inputBox({ title: 'Windows Security', prompt: `Password for ${user}:`, password: true });
+      if (password === null) return null;
+      return { username: user, password };
+    }
+    async function connectRemote(unc) {
+      const parts = unc.replace(/^\\\\/, '').split('\\').filter(Boolean);
+      if (parts.length < 2) {
+        const r = await WS.smbClient.listShares(parts[0]);
+        if (!r.ok && r.needCredential) {
+          const cred = await promptCredentials(parts[0]);
+          if (!cred) return { ok: false, cancelled: true };
+          return WS.smbClient.listShares(parts[0], cred);
+        }
+        return r.ok ? { ok: true, shares: r.shares } : r;
+      }
+      let r = await WS.smbClient.connectShare(parts[0], parts[1]);
+      if (!r.ok && r.needCredential) {
+        const cred = await promptCredentials(parts[0]);
+        if (!cred) return { ok: false, cancelled: true };
+        r = await WS.smbClient.connectShare(parts[0], parts[1], cred);
+      }
+      return r;
+    }
+    async function goRemote(p, o = {}) {
+      const unc = remoteOf(p);
+      const parts = unc.replace(/^\\\\/, '').split('\\').filter(Boolean);
+      const conn = await connectRemote(unc);
+      if (!conn.ok) {
+        if (!conn.cancelled) err(`${p} is not accessible. You might not have permission to use this network resource. Contact the administrator of this server to find out if you have access permissions.\n\n${conn.error || 'Access is denied.'}`);
+        return false;
+      }
+      let entries;
+      if (conn.shares) {
+        entries = conn.shares.map(name => ({ name, type: 'dir', size: 0, modified: Date.now() }));
+      } else {
+        const rel = parts.slice(2).join('\\');
+        const r = await WS.smbClient.listDir(parts[0], parts[1], rel);
+        if (!r.ok) {
+          if (r.code === 2 || r.error === 'FILE_NOT_FOUND') {
+            const f = await WS.smbClient.readFile(parts[0], parts[1], rel);
+            if (f.ok && TEXT.test(p)) { WS.apps.launch('notepad', { text: f.content, title: parts[parts.length - 1] }); return true; }
+          }
+          err(`${p} is not accessible.\n\n${r.error || 'Access is denied.'}`);
+          return false;
+        }
+        entries = (r.entries || []).map(e => ({ name: e.name, type: e.type, size: e.size || 0, modified: e.modified || Date.now() }));
+      }
+      remoteCache.set(p.toLowerCase(), entries);
+      if (!o.history && p !== cur) { back.push(cur); fwd.length = 0; }
+      cur = p; filter = ''; search.value = '';
+      render();
+      return true;
+    }
+    async function mapNetworkDrive() {
+      const used = new Set([...drives(), ...netDrives()]);
+      const free = 'ZYXWVUTSRQPONMLKJIHGFED'.split('').find(l => !used.has(l)) || 'R';
+      const letter = await WS.ui.inputBox({ title: 'Map Network Drive', prompt: 'Drive:', value: `${free}:` });
+      if (letter === null) return;
+      const folder = await WS.ui.inputBox({ title: 'Map Network Drive', prompt: 'Folder:', value: '\\\\' });
+      if (folder === null) return;
+      const parts = folder.replace(/^\\\\/, '').split('\\').filter(Boolean);
+      if (parts.length < 2) { err('The network path was not found.'); return; }
+      const conn = await connectRemote(folder);
+      if (!conn.ok) { if (!conn.cancelled) err(conn.error || 'Access is denied.'); return; }
+      const r = WS.netuse.connect(letter.replace(':', '').toUpperCase(), folder, { remoteShare: true, persistent: false, owner: WS.smbClient.clientContext(), userName: conn.userName });
+      if (!r.ok) { err(r.error); return; }
+      WS.sys.recordQuery('net-use', `map ${letter.toUpperCase()} ${folder}`, WS.session, true);
+      go(letter.replace(':', '').toUpperCase() + ':\\');
+    }
     const back = [], fwd = [];
     const addr = field('address', h('input.inp.ex-addr', { spellcheck: false }));
     const search = field('search', h('input.inp.ex-search', { placeholder: 'Search', spellcheck: false }));
@@ -75,6 +154,7 @@
       if (p && p !== PC && p !== BIN) {
         if (blockedDrive(p)) { WS.ui.msgbox({ title: 'Restrictions', icon: 'warning', message: 'This operation has been cancelled due to restrictions in effect on this computer. Please contact your system administrator.' }); return false; }
         if (WS.storage.isCdrom(p[0])) { err(`${p[0]}:\\ is not accessible.\n\nThe device is not ready.`); return false; }
+        if (isRemote(p)) { goRemote(p, o); return true; }
         if (/^\\\\/.test(p) || (WS.netuse && WS.netuse.get(p[0]) && !WS.store.machineDomain('fs').drives[p[0].toUpperCase()])) {
           const m = /^\\\\/.test(p) ? null : WS.netuse.get(p[0]);
           const r = WS.netuse.resolveUnc(m ? m.remote : p);
@@ -119,6 +199,7 @@
     const openFile = p => (TEXT.test(p) ? WS.apps.launch('notepad', { path: p }) : err(`Windows can't open this file:\n\nFile: ${p.split('\\').pop()}\n\nThere is no app associated with this file type in the lab simulator.`));
     function items() {
       if (cur === PC) return [];
+      if (isRemote(cur)) return (remoteCache.get(cur.toLowerCase()) || []).filter(x => !filter || x.name.toLowerCase().includes(filter));
       if (cur === BIN) return WS.fs.recycleBin().filter(x => !filter || x.name.toLowerCase().includes(filter));
       // fs.list hides H/S items by default (cmd/PS semantics); Explorer asks for all and lets visible() apply the View > Show setting.
       try { return WS.fs.list(cur, null, { hidden: true }).filter(x => visible(x) && (!filter || x.name.toLowerCase().includes(filter))); } catch (e) { return []; }
@@ -311,7 +392,8 @@
       if (cur === BIN) {
         const n = WS.fs.recycleBin().length;
         cmd.append(b('Empty Recycle Bin', () => emptyBin(), n > 0), b('Restore all items', () => restore(WS.fs.recycleBin().map(x => x.id)), n > 0 && !rows.length), b('Restore the selected items', () => restore(rows.map(r => r.id)), rows.length > 0));
-      } else cmd.append(b('New ▾', e => WS.ui.popupMenu(e.currentTarget, () => bgMenu()[0].items()), inFolder),
+      } else if (cur === PC) cmd.append(b('Map network drive', () => mapNetworkDrive()));
+      else cmd.append(b('New ▾', e => WS.ui.popupMenu(e.currentTarget, () => bgMenu()[0].items()), inFolder),
         b('Cut', () => setClip(rows.map(r => r.name), true), inFolder && rows.length > 0), b('Copy', () => setClip(rows.map(r => r.name), false), inFolder && rows.length > 0), b('Paste', () => paste(), inFolder && !!clip),
         b('Rename', () => rows[0] && rename(rows[0].name), inFolder && rows.length === 1), b('Delete', () => remove(rows.map(r => r.name)), inFolder && rows.length > 0),
         b('Properties', () => (rows.length === 1 ? properties(rows[0].name) : properties()), inFolder || rows.length > 0),
@@ -341,13 +423,13 @@
           h('span.ex-dic', { html: cd ? I.cdrom : l === 'C' ? I.driveSystem : I.drive }),
           h('div', h('div', label(l)), cd ? null : h('div.ex-bar', h('i', { style: { width: pct + '%' } })), cd ? null : h('div.ex-dim', v ? `${WS.diskmgmt.shortSize(v.free)} free of ${WS.diskmgmt.shortSize(v.size)}` : '')));
         })), ...(netDrives().length ? [h('div.ex-group', 'Network locations'), h('div.ex-drives', ...netDrives().map(l => {
-          const d = WS.netuse.get(l), r = WS.netuse.resolveUnc(d.remote), v = r.ok ? WS.storage.volume(r.path[0]) : null;
+          const d = WS.netuse.get(l), r = d.remoteShare ? { ok: false } : WS.netuse.resolveUnc(d.remote), v = r.ok ? WS.storage.volume(r.path[0]) : null;
           const pct = v ? Math.round(v.used / v.size * 100) : 0;
           return h('div.ex-drive.ex-net', { dataset: { letter: l }, onDblclick: () => go(l + ':\\'),
             onContextmenu: e => { e.preventDefault(); WS.ui.contextMenu(e.clientX, e.clientY, [{ label: '&Open', default: true, action: () => go(l + ':\\') }, { separator: true },
-              { label: '&Disconnect', action: () => { WS.netuse.disconnect(l); render(); } }, { separator: true }, { label: 'P&roperties', disabled: true }]); } },
+              { label: '&Disconnect', action: async () => { const d = WS.netuse.get(l); WS.netuse.disconnect(l); if (d && d.remoteShare) { const parts = d.remote.replace(/^\\\\/, '').split('\\').filter(Boolean); await WS.smbClient.disconnect(parts[0], parts[1]); } render(); } }, { separator: true }, { label: 'P&roperties', disabled: true }]); } },
             h('span.ex-dic', { html: netIcon(l) }),
-            h('div', h('div', label(l)), v ? h('div.ex-bar', h('i', { style: { width: pct + '%' } })) : null, h('div.ex-dim', v ? `${WS.diskmgmt.shortSize(v.free)} free of ${WS.diskmgmt.shortSize(v.size)}` : 'Disconnected')));
+            h('div', h('div', label(l)), v ? h('div.ex-bar', h('i', { style: { width: pct + '%' } })) : null, h('div.ex-dim', d.remoteShare ? d.remote : v ? `${WS.diskmgmt.shortSize(v.free)} free of ${WS.diskmgmt.shortSize(v.size)}` : 'Disconnected')));
         }))] : [])));
       } else {
         const inBin = cur === BIN;

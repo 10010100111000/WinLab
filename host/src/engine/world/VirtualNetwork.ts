@@ -91,6 +91,20 @@ export class VirtualNetwork {
     return this.machines.delete(machineId);
   }
 
+  /** Winning route for a destination, as the sender's stack selects it. */
+  resolveRouteFor(fromMachineId: string, dstIp: string) {
+    return this.machines.get(fromMachineId)?.net.resolveRoute(dstIp) ?? null;
+  }
+
+  /** Machine owning an IP on a segment (gateway MAC / tracert hop facts). */
+  ownerOf(ip: string, segmentId?: string | null) {
+    for (const machine of this.machines.values()) {
+      const nic = machine.net.findNicByIp(ip);
+      if (nic && (!segmentId || nic.segmentId === segmentId)) return { machine, nic };
+    }
+    return null;
+  }
+
   onTrace(listener: PacketTraceListener): () => void {
     this.traceListeners.add(listener);
     return () => {
@@ -123,15 +137,19 @@ export class VirtualNetwork {
     if (target.powerState !== 'running') {
       return { accepted: false, code: 'MACHINE_OFF', error: `Destination machine "${target.id}" is not running (state: ${target.powerState}).` };
     }
+    if (!this.hasReturnRoute(sender, target, route.srcIp)) {
+      return { accepted: false, code: 'HOST_UNREACHABLE', error: `Destination host ${dstIp} has no return route to ${route.srcIp}.` };
+    }
+    this.learnNextHop(sender, route);
     const packet: PortPacket = {
-      protocol: 'udp',
+      protocol: 'icmp',
       srcMachineId: sender.id,
       srcIp: route.srcIp,
       srcPort: 0,
       dstMachineId: target.id,
       dstIp,
       dstPort: 0,
-      payload: { icmp: 'echo' }
+      payload: { icmp: 'echo', icmpType: 8 }
     };
     const outDecision = sender.net.evaluateOutbound(packet);
     if (!outDecision.allowed) {
@@ -141,7 +159,8 @@ export class VirtualNetwork {
     if (!inDecision.allowed) {
       return { accepted: false, code: 'FIREWALL_BLOCKED', error: inDecision.reason ?? 'Blocked by inbound firewall hook.' };
     }
-    return { accepted: true, response: { targetMachineId: target.id, address: dstIp, ttl: 128, timeMs: 1 } };
+    return { accepted: true, response: { targetMachineId: target.id, address: dstIp, ttl: 128, timeMs: 1,
+      sourceAddress: route.srcIp, interfaceId: route.interfaceId, nextHopIp: route.nextHopIp } };
   }
 
   /**
@@ -260,15 +279,20 @@ export class VirtualNetwork {
       return offResult;
     }
 
-    // Update sender's volatile ARP cache for on-link traffic
-    if (route.kind === 'on-link' && route.interfaceId) {
-      sender.net.setArpEntry({
-        ip: dstIp,
-        macAddress: targetNic.macAddress,
-        interfaceId: route.interfaceId,
-        updatedAt: Date.now()
-      });
+    if (!this.hasReturnRoute(sender, target, route.srcIp)) {
+      const noReturn: PortDispatchResult = {
+        accepted: false,
+        code: 'HOST_UNREACHABLE',
+        error: `Destination host ${dstIp} has no return route to ${route.srcIp}.`
+      };
+      this.emitTrace(packet, noReturn);
+      return noReturn;
     }
+
+    // ARP resolves the next hop on the local link: the destination
+    // itself when on-link, the gateway when routed. The remote
+    // host's MAC is never learned across a router.
+    this.learnNextHop(sender, route, targetNic.macAddress);
 
     // Inbound firewall check on target
     const inDecision = target.net.evaluateInbound(packet);
@@ -285,6 +309,37 @@ export class VirtualNetwork {
     const result = await this.deliverPacket(target, packet, options);
     this.emitTrace(packet, result);
     return result;
+  }
+
+  private learnNextHop(
+    sender: MachineKernel,
+    route: NonNullable<ReturnType<MachineKernel['net']['resolveRoute']>>,
+    onLinkMac?: string
+  ): void {
+    if (!route.interfaceId || route.kind === 'loopback' || route.kind === 'local') return;
+    const mac = route.kind === 'on-link'
+      ? onLinkMac ?? this.ownerOf(route.nextHopIp, route.segmentId)?.nic.macAddress
+      : this.ownerOf(route.nextHopIp, route.segmentId)?.nic.macAddress;
+    if (!mac) return;
+    sender.net.setArpEntry({
+      ip: route.nextHopIp,
+      macAddress: mac,
+      interfaceId: route.interfaceId,
+      updatedAt: Date.now()
+    });
+  }
+
+  /** The destination must be able to route back to the source address;
+   *  a one-way path does not establish communication. */
+  private hasReturnRoute(sender: MachineKernel, target: MachineKernel, srcIp: string): boolean {
+    if (target.id === sender.id) return true;
+    const back = target.net.resolveRoute(srcIp);
+    if (!back) return false;
+    if (back.kind === 'gateway') {
+      const seg = back.segmentId ? this.segments.get(back.segmentId) : undefined;
+      if (!seg || seg.gateway !== back.nextHopIp) return false;
+    }
+    return true;
   }
 
   private async deliverPacket(target: MachineKernel, packet: PortPacket, options: SendPacketOptions): Promise<PortDispatchResult> {
