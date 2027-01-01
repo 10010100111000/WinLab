@@ -20,14 +20,18 @@
       fontSize: '13px', whiteSpace: 'pre-wrap' } });
     const render = (extra) => {
       const sessions = WS.sec.rdpSessions ? WS.sec.rdpSessions() : [];
-      status.textContent = [
+      const lines = [
         'WinLab loopback Remote Desktop session on WS01 (not cross-machine RDP).',
         '',
         ...(sessions.length ? sessions.map(s =>
           `${s.userName}  ${s.sessionName}  ID=${s.sessionId}  State=${s.state}  LogonTime=${s.logonTime}`)
           : ['No Remote Desktop session.']),
         ...(extra ? ['', extra] : [])
-      ].join('\n');
+      ];
+      // One bound node per line so status sentences translate (and switch
+      // back) instead of a direct textContent write staying English.
+      status.replaceChildren(...lines.map(line =>
+        h('div', { style: { minHeight: '1em' } }, line)));
       if (WS.sec.publishLogonTypesLab) WS.sec.publishLogonTypesLab();
     };
     const connect = async () => {

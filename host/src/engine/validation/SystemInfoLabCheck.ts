@@ -59,8 +59,8 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.systeminfo');
   if (!machine || !snap || !snap.info) {
-    item('WS01 system information state is available', false,
-      'Log on to WS01 and run hostname / systeminfo first.');
+    item('WS01 系统信息状态可用', false,
+      '先登录 WS01 并运行 hostname / systeminfo。');
     return done();
   }
   const info = snap.info;
@@ -104,53 +104,53 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
 
   switch (mode) {
     case 'identity': {
-      item('hostname + whoami /user identify WS01, account and SID',
+      item('hostname + whoami /user 标识 WS01、帐户与 SID',
         ran('hostname', 'WS01').length >= 1
         && ran('whoami', '/user').length >= 1,
         'hostname; whoami; whoami /user');
-      item('CIM Win32_ComputerSystem queried for domain membership',
+      item('已查询 CIM Win32_ComputerSystem 的域成员关系',
         ran('get-ciminstance', 'Win32_ComputerSystem').length >= 1);
-      item('Workgroup machine: PartOfDomain False although Domain shows WORKGROUP',
+      item('工作组机器：Domain 显示 WORKGROUP 但 PartOfDomain 为 False',
         info.computerName === 'WS01' && info.partOfDomain === false
         && info.workgroup === 'WORKGROUP' && !info.domain);
       return done();
     }
     case 'version': {
-      item('systeminfo or winver + CIM Win32_OperatingSystem cross-checked',
+      item('systeminfo 或 winver + CIM Win32_OperatingSystem 已交叉核对',
         (ran('systeminfo').length >= 1 || ran('winver').length >= 1)
         && ran('get-ciminstance', 'Win32_OperatingSystem').length >= 1);
-      item('Registry CurrentVersion agrees: ProductName/EditionID/CurrentBuild/UBR/InstallationType',
+      item('注册表 CurrentVersion 一致：ProductName/EditionID/CurrentBuild/UBR/InstallationType',
         cvVal('ProductName')?.data === info.productName
         && cvVal('EditionID')?.data === info.editionId
         && String(cvVal('CurrentBuild')?.data) === info.buildNumber
         && cvVal('UBR')?.type === 'REG_DWORD'
         && Number(cvVal('UBR')?.data) === info.ubr
         && cvVal('InstallationType')?.data === info.installationType);
-      item('CurrentVersion registry key actually queried',
+      item('确实查询了 CurrentVersion 注册表项',
         ran('get-itemproperty', 'CurrentVersion').length >= 1
         || ran('reg-query', 'CurrentVersion').length >= 1,
         "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'");
-      item('Full build is CurrentBuild.UBR; ProductType 1 = workstation',
+      item('完整内部版本为 CurrentBuild.UBR；ProductType 1 = 工作站',
         info.fullBuild === `${info.buildNumber}.${info.ubr}`
         && info.version === `10.0.${info.buildNumber}`
         && info.productType === 1 && info.osArchitecture === '64-bit');
       return done();
     }
     case 'arch': {
-      item('64-bit OS and 64-bit process both reported True',
+      item('64 位 OS 与 64 位进程均报告 True',
         ran('env-is64bit-os', 'True').length >= 1
         && ran('env-is64bit-process', 'True').length >= 1);
-      item('SysWOW64 PowerShell is a 32-bit process on the same 64-bit OS',
+      item('SysWOW64 PowerShell 在同一 64 位 OS 上为 32 位进程',
         ran('env-is64bit-process', 'False').length >= 1);
       return done();
     }
     case 'hardware': {
-      item('Hardware queried via CIM (ComputerSystem + Processor + BIOS)',
+      item('已通过 CIM 查询硬件（ComputerSystem + Processor + BIOS）',
         ran('get-ciminstance', 'Win32_ComputerSystem').length >= 1
         && ran('get-ciminstance', 'Win32_Processor').length >= 1
         && ran('get-ciminstance', 'Win32_BIOS').length >= 1,
-        'msinfo32 alone is not enough: run the three CIM queries.');
-      item('CPU/memory/BIOS/hypervisor facts are self-consistent machine state',
+        '仅 msinfo32 不够：运行三个 CIM 查询。');
+      item('CPU/内存/BIOS/虚拟机监控程序事实为自洽的机器状态',
         info.logicalProcessors >= info.cores && info.cores >= 1
         && info.totalPhysicalMemory > 0
         && !!info.processorName && !!info.biosVersion
@@ -158,39 +158,39 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
       return done();
     }
     case 'boot-time': {
-      item('Get-TimeZone read the machine time zone',
+      item('Get-TimeZone 已读取机器时区',
         ran('get-timezone', info.timeZoneId).length >= 1);
-      item('Kernel-General event 12 (OS start) searched in System log',
+      item('已在系统日志中搜索 Kernel-General 事件 12（OS 启动）',
         ran('get-winevent', 'Kernel-General').some(a => (a.detail || '').includes('12')));
-      item('LastBootUpTime queried from Win32_OperatingSystem',
+      item('已从 Win32_OperatingSystem 查询 LastBootUpTime',
         ran('get-ciminstance', 'Win32_OperatingSystem').length >= 1);
-      item('Last boot is a real past timestamp; install date present',
+      item('上次启动为真实过去时间戳；安装日期存在',
         !!info.lastBoot && Date.parse(info.lastBoot) <= Date.now()
         && !!info.installDate);
       return done();
     }
     case 'updates': {
-      item('Get-HotFix listed CBS updates; nonexistent KB query missed cleanly',
+      item('Get-HotFix 列出了 CBS 更新；不存在的 KB 查询干净未找到',
         ran('get-hotfix', 'all').length >= 1
         && ran('get-hotfix', 'KB0000000').some(a => !a.ok)
         && (snap.hotfixes ?? []).length >= 2);
-      item('DISM /Online /Get-Packages ran elevated and lists Installed packages',
+      item('DISM /Online /Get-Packages 已提升运行并列出已安装包',
         ran('dism-get-packages', 'elevated').some(a => a.ok && a.elevated)
         && (snap.packages ?? []).some(p => p.state === 'Installed'));
-      item('Package projection is not a 1:1 KB list (identities carry package form)',
+      item('包投影不是 1:1 KB 列表（标识带包形式）',
         (snap.packages ?? []).every(p => p.identity.startsWith('Package_for_')));
       return done();
     }
     case 'cim': {
-      item('Get-CimClass inspected Win32_LogicalDisk definition',
+      item('Get-CimClass 已查看 Win32_LogicalDisk 定义',
         ran('get-cimclass', 'Win32_LogicalDisk').length >= 1);
-      item('Object members inspected with Get-Member',
+      item('已用 Get-Member 查看对象成员',
         ran('get-member').length >= 1,
         'Get-CimInstance -ClassName Win32_OperatingSystem | Get-Member');
-      item('Fixed disks filtered server-side (DriveType = 3)',
+      item('固定磁盘已在服务器端筛选（DriveType = 3）',
         ran('get-ciminstance', 'Win32_LogicalDisk').some(a =>
           (a.detail || '').includes('DriveType')));
-      item('C: is a real fixed disk with size and free space',
+      item('C: 为真实固定磁盘，有大小与可用空间',
         !!snap.disk && snap.disk.size > 0 && snap.disk.free > 0
         && snap.disk.free <= snap.disk.size);
       return done();
@@ -198,9 +198,9 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
     case 'report': {
       const csv = csvText('winlab-system.csv', snap.reportCsv);
       const row = parseCsv(csv);
-      item('winlab-system.csv exported to the user profile',
+      item('winlab-system.csv 已导出到用户配置文件',
         ran('export-csv', 'winlab-system.csv').length >= 1 && csv.length > 0);
-      item('CSV fields match live state (computer/account/product/build/arch/domain/boot/source)',
+      item('CSV 字段与实时状态一致（计算机/帐户/产品/内部版本/架构/域/启动/来源）',
         row.Computer === info.computerName
         && /(labadmin|alice|bob)/i.test(row.Account || '')
         && (row.Product || '').includes(info.caption.replace(/^Microsoft /, ''))
@@ -211,17 +211,17 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
         && !!row.CollectedAt && !Number.isNaN(Date.parse(row.CollectedAt))
         && !!row.LastBoot
         && /cim|registry/i.test(row.Source || ''),
-        'Export the structured object from the lesson code, including Source.');
+        '导出课程代码中的结构化对象，包括 Source。');
       return done();
     }
     case 'review': {
       const csv = csvText('winlab-review.csv', snap.reviewCsv);
       const row = parseCsv(csv);
-      item('Independent review exported to winlab-review.csv',
+      item('独立审查已导出到 winlab-review.csv',
         ran('export-csv', 'winlab-review.csv').length >= 1 && csv.length > 0);
       const diskFreeGB = Number(row.DiskFreeGB);
       const expectedFreeGB = snap.disk ? snap.disk.free / 1073741824 : NaN;
-      item('Review CSV fields match live state (host/account/product/build/domain/tz/boot/disk/updates)',
+      item('审查 CSV 字段与实时状态一致（主机/帐户/产品/内部版本/域/时区/启动/磁盘/更新）',
         row.Computer === info.computerName
         && /(labadmin|alice|bob)/i.test(row.Account || '')
         && (row.Product || '').includes(info.caption.replace(/^Microsoft /, ''))
@@ -233,7 +233,7 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
         && (!Number.isFinite(expectedFreeGB)
           || Math.abs(diskFreeGB - expectedFreeGB) <= Math.max(1, expectedFreeGB * 0.2))
         && Number(row.HotFixCount) === (snap.hotfixes ?? []).length,
-        'Export the review object from the lesson code; values must match this machine.');
+        '导出课程代码中的审查对象；值必须与本机一致。');
       // Fresh cross-validation: at least two source kinds queried in
       // the window since the previous report export, before a review
       // export. Earlier tasks' queries alone do not satisfy this.
@@ -258,17 +258,17 @@ export const checkSystemInfoLab: CustomCheckHandler = async (input, { world }) =
           .map(sourceKind).filter(Boolean));
         return kinds.size >= 2;
       });
-      item('Cross-validation re-queried at least two sources for this review',
+      item('交叉验证为本次审查重新查询了至少两个来源',
         fresh,
-        'Re-run e.g. systeminfo + CIM (or Get-HotFix) before exporting the review.');
+        '导出审查前重新运行例如 systeminfo + CIM（或 Get-HotFix）。');
       const answers = fsFileText(fsState(world, machineId),
         'C:\\Users\\labadmin\\lab12-answers.txt');
       const verdict = answerLine(answers, 'T9') || '';
-      item('Advisory verdict recorded and correct (client product: not affected)',
+      item('公告判定已记录且正确（客户端产品：不受影响）',
         info.installationType === 'Client' && info.productType === 1
         && (/不适用/.test(verdict) || /not affected/i.test(verdict))
         && containsAll(verdict, [info.fullBuild]),
-        'Write a T9 line to C:\\Users\\labadmin\\lab12-answers.txt: verdict + product + full build.');
+        '向 C:\\Users\\labadmin\\lab12-answers.txt 写 T9 行：判定 + 产品 + 完整内部版本。');
       return done();
     }
   }

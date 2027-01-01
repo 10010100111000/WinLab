@@ -50,10 +50,14 @@
       const kids = (() => { try { return R().listSubKeys(path || 'HKLM', U); } catch (e) { return []; } })();
       const hasKids = path === '' ? true : kids.length > 0;
       const open = expanded.has(path);
+      // Key names are data (a key named 'System' is not 系统); only the
+      // root 'Computer' label is interface text.
+      const labelEl = h('span.re-node-label', path === '' ? label : { 'data-i18n-exclude': '' });
+      if (path !== '') labelEl.textContent = label;
       const row = h('div.re-node' + (path === current ? '.sel' : ''),
         { style: { paddingLeft: (6 + depth * 16) + 'px' } },
         h('span.re-toggle', hasKids ? (open ? '▾' : '▸') : ''),
-        h('span.re-node-label', label));
+        labelEl);
       row.addEventListener('click', e => {
         if (e.target.classList.contains('re-toggle')) {
           open ? expanded.delete(path) : expanded.add(path);
@@ -92,10 +96,16 @@
       const all = values.some(v => v.name === '') ? values
         : [{ name: '', type: 'REG_SZ', data: null }, ...values];
       for (const v of all) {
+        // Value names and data are registry content, not interface text;
+        // only '(Default)' / '(value not set)' translate.
+        const dataText = displayData(v.data === null && v.name === '' ? null : v);
+        const nameCell = h('span.re-c-name', v.name ? { 'data-i18n-exclude': '' } : '(Default)');
+        if (v.name) nameCell.textContent = v.name;
+        const dataCell = h('span.re-c-data',
+          dataText === '(value not set)' ? dataText : { 'data-i18n-exclude': '' });
+        if (dataText !== '(value not set)') dataCell.textContent = dataText;
         const row = h('div.re-row' + (selectedValue === v.name ? '.sel' : ''),
-          h('span.re-c-name', v.name || '(Default)'),
-          h('span.re-c-type', v.type),
-          h('span.re-c-data', displayData(v.data === null && v.name === '' ? null : v)));
+          nameCell, h('span.re-c-type', v.type), dataCell);
         row.addEventListener('click', () => { selectedValue = v.name; renderList(); });
         row.addEventListener('dblclick', () => modifyValue(v));
         row.addEventListener('contextmenu', e => {
@@ -110,14 +120,14 @@
     function refresh() { renderTree(); renderList(); }
 
     async function newKey() {
-      const name = await WS.ui.inputBox({ title: 'New Key', prompt: 'Key name:', value: 'New Key #1' });
+      const name = await WS.ui.inputBox({ title: 'New Key', prompt: 'Key name:', value: WS.i18n && WS.i18n.lang() === 'zh' ? '新项 #1' : 'New Key #1' });
       if (!name) return;
       if (await mutate(() => R().createKey(current + '\\' + name, U))) {
         expanded.add(current); current = current + '\\' + name; refresh();
       }
     }
     async function newValue(type) {
-      const name = await WS.ui.inputBox({ title: 'New Value', prompt: 'Value name:', value: 'New Value #1' });
+      const name = await WS.ui.inputBox({ title: 'New Value', prompt: 'Value name:', value: WS.i18n && WS.i18n.lang() === 'zh' ? '新值 #1' : 'New Value #1' });
       if (!name) return;
       const data = type === 'REG_DWORD' || type === 'REG_QWORD' ? 0
         : type === 'REG_BINARY' ? [] : type === 'REG_MULTI_SZ' ? [] : '';
@@ -166,8 +176,10 @@
       let selected = -1;
       const render = () => {
         listEl.replaceChildren(...aces.map((a, i) => {
+          const sidCell = h('span.re-c-name', { 'data-i18n-exclude': '' });
+          sidCell.textContent = WS.fs.sidName(a.sid);
           const row = h('div.re-row' + (i === selected ? '.sel' : ''),
-            h('span.re-c-name', WS.fs.sidName(a.sid)),
+            sidCell,
             h('span.re-c-type', a.type === 'deny' ? 'Deny' : 'Allow'),
             h('span.re-c-data', a.rights.join(', ') + (a.inherited ? ' (inherited)' : '')));
           row.addEventListener('click', () => { selected = i; render(); });

@@ -369,8 +369,235 @@
     return out.sort(byTime);
   }
 
+
+  /* ---- display localization of event message bodies ----
+   * Stored messages stay canonical English (checkers, Get-WinEvent and
+   * the .evtx export read them); like real Windows, the message is a
+   * provider template rendered in the display language. Event Viewer
+   * calls localizeMessage() for its General pane / Copy Details, so
+   * Chinese mode shows Chinese field names and body text while account
+   * names, SIDs, IPs, paths and other data pass through verbatim, and
+   * English mode returns the stored text untouched. Unknown lines
+   * (user-written Write-EventLog messages, error text) are left as-is. */
+  const MSG_TITLES = {
+    'Subject': '主题', 'Logon Information': '登录信息', 'New Logon': '新登录',
+    'Account For Which Logon Failed': '登录失败的帐户',
+    'Process Information': '进程信息', 'Network Information': '网络信息',
+    'Detailed Authentication Information': '详细身份验证信息',
+    'Failure Information': '失败信息', 'Account': '帐户',
+    'Target Account': '目标帐户', 'Member': '成员', 'Group': '组',
+    'Object': '对象', 'Access Request Information': '访问请求信息',
+    'Permissions Change': '权限更改', 'Audit Policy': '审核策略',
+    'Privilege': '特权', 'Operation': '操作', 'Target Process': '目标进程',
+    'Shutdown': '关机'
+  };
+  const MSG_FIELDS = {
+    'Security ID': '安全 ID', 'Account Name': '帐户名',
+    'Account Domain': '帐户域', 'Logon ID': '登录 ID',
+    'Logon Type': '登录类型', 'Account Authority': '帐户颁发机构',
+    'Linked Logon ID': '链接的登录 ID',
+    'Network Account Name': '网络帐户名',
+    'Network Account Domain': '网络帐户域',
+    'Restricted Admin Mode': '受限管理员模式',
+    'Virtual Account': '虚拟帐户', 'Elevated Token': '提升的令牌',
+    'Process ID': '进程 ID', 'Process Name': '进程名',
+    'Workstation Name': '工作站名',
+    'Source Network Address': '源网络地址', 'Source Port': '源端口',
+    'Logon Process': '登录进程', 'Authentication Package': '身份验证包',
+    'Transited Services': '传递的服务',
+    'Package Name (NTLM only)': '包名（仅 NTLM）', 'Key Length': '密钥长度',
+    'Failure Reason': '失败原因', 'Status': '状态', 'Sub Status': '子状态',
+    'Group Name': '组名', 'Group Domain': '组域',
+    'Object Server': '对象服务器', 'Object Type': '对象类型',
+    'Object Name': '对象名', 'Object ID': '对象 ID', 'Handle ID': '句柄 ID',
+    'Accesses': '访问', 'Access Mask': '访问掩码', 'Properties': '属性',
+    'Original Security Descriptor': '原始安全描述符',
+    'New Security Descriptor': '新安全描述符',
+    'Privilege Name': '特权名', 'Operation': '操作', 'PID': 'PID',
+    'Image': '映像', 'Restart': '重新启动'
+  };
+  const MSG_LINES = {
+    'Windows is starting up.': 'Windows 正在启动。',
+    'This event is logged when LSASS.EXE starts and the auditing subsystem is initialized.':
+      'LSASS.EXE 启动且审核子系统初始化时记录此事件。',
+    'The Windows shutdown process has started.': 'Windows 关机过程已开始。',
+    'An account was successfully logged on.': '帐户已成功登录。',
+    'An account failed to log on.': '帐户登录失败。',
+    'An account was logged off.': '帐户已注销。',
+    'User initiated logoff.': '用户启动了注销。',
+    'The workstation was locked.': '工作站已锁定。',
+    'The workstation was unlocked.': '工作站已解锁。',
+    'A handle to an object was requested.': '已请求对象的句柄。',
+    'An attempt was made to access an object.': '已尝试访问对象。',
+    'Permissions on an object were changed.': '对象上的权限已更改。',
+    'An operation was performed on an object.': '已对对象执行操作。',
+    'The system audit policy was changed.': '系统审核策略已更改。',
+    'A user account was created.': '已创建用户帐户。',
+    'A user account was enabled.': '已启用用户帐户。',
+    'A user account was disabled.': '已禁用用户帐户。',
+    'A user account was deleted.': '已删除用户帐户。',
+    "An attempt was made to reset an account's password.": '已尝试重置帐户的密码。',
+    "An attempt was made to change an account's password.": '已尝试更改帐户的密码。',
+    'A security-enabled local group was created.': '已创建启用了安全的本地组。',
+    'A member was added to a security-enabled local group.':
+      '已将成员添加到启用了安全的本地组。',
+    'A member was removed from a security-enabled local group.':
+      '已从启用了安全的本地组中删除成员。',
+    'An attempt was made to perform a privileged system service operation.':
+      '已尝试执行特权系统服务操作。',
+    'An operation was attempted on a privileged object.': '已尝试对特权对象执行操作。',
+    'The audit log was cleared.': '审核日志已清除。',
+    'The Event log service was started.': '事件日志服务已启动。',
+    'The Event log service was stopped.': '事件日志服务已停止。',
+    'The Software Protection service has started.': '软件保护服务已启动。',
+    'The User Profile Service has started successfully.': '用户配置文件服务已成功启动。',
+    'Offline downlevel migration succeeded.': '脱机低版本迁移成功。',
+    'The VSS service is shutting down due to idle timeout.': 'VSS 服务因空闲超时正在关闭。',
+    'Security policy in the Group policy objects has been applied successfully.':
+      '组策略对象中的安全策略已成功应用。',
+    'The system has rebooted without cleanly shutting down first. This error could be caused if the system stopped responding, crashed, or lost power unexpectedly.':
+      '系统未完全关机就重新启动。如果系统停止响应、崩溃或意外断电，可能会导致此错误。'
+  };
+  const MSG_REASONS = {
+    'Unknown user name or bad password.': '用户名未知或密码错误。',
+    'Unknown account or invalid credentials.': '帐户未知或凭据无效。',
+    'Account disabled.': '帐户已禁用。',
+    'The requested logon type is not granted.': '请求的登录类型未获授予。',
+    'No title for this reason could be found': '找不到此原因的标题',
+    'Other (Planned)': '其他（计划内）', 'Other (Unplanned)': '其他（计划外）',
+    'Hardware: Maintenance (Planned)': '硬件：维护（计划内）',
+    'Hardware: Maintenance (Unplanned)': '硬件：维护（计划外）',
+    'Hardware: Installation (Planned)': '硬件：安装（计划内）',
+    'Hardware: Installation (Unplanned)': '硬件：安装（计划外）',
+    'Operating System: Upgrade (Planned)': '操作系统：升级（计划内）',
+    'Operating System: Reconfiguration (Planned)': '操作系统：重新配置（计划内）',
+    'Operating System: Reconfiguration (Unplanned)': '操作系统：重新配置（计划外）',
+    'Operating System: Service pack (Planned)': '操作系统：Service Pack（计划内）',
+    'Operating System: Hot fix (Planned)': '操作系统：修补程序（计划内）',
+    'Operating System: Hot fix (Unplanned)': '操作系统：修补程序（计划外）',
+    'Operating System: Security fix (Planned)': '操作系统：安全修补程序（计划内）',
+    'Operating System: Security fix (Unplanned)': '操作系统：安全修补程序（计划外）',
+    'Application: Maintenance (Planned)': '应用程序：维护（计划内）',
+    'Application: Maintenance (Unplanned)': '应用程序：维护（计划外）',
+    'Application: Installation (Planned)': '应用程序：安装（计划内）',
+    'Application: Unresponsive': '应用程序：无响应',
+    'Application: Unstable': '应用程序：不稳定',
+    'Security issue': '安全问题',
+    'Loss of network connectivity (Unplanned)': '网络连接丢失（计划外）'
+  };
+  const LOGON_TYPE_ZH = {
+    Interactive: '交互', Network: '网络', Batch: '批处理', Service: '服务',
+    Proxy: '代理', Unlock: '解锁', NetworkCleartext: '网络明文',
+    NewCredentials: '新凭据', RemoteInteractive: '远程交互',
+    CachedInteractive: '缓存交互', CachedRemoteInteractive: '缓存远程交互',
+    CachedUnlock: '缓存解锁', Unknown: '未知'
+  };
+  // Whole-message templates with data captures (kept verbatim).
+  const MSG_PATTERNS = [
+    [/^The operating system started at system time (.+)\.$/,
+      m => `操作系统已在系统时间 ${m[1]} 启动。`],
+    [/^The previous system shutdown at (.+) on (.+) was unexpected\.$/,
+      m => `上一次系统关机（${m[2]} ${m[1]}）是意外的。`],
+    [/^The (.+) log file was cleared\.$/,
+      m => `${({ System: '系统', Application: '应用程序', Security: '安全', Setup: '安装' })[m[1]] || m[1]}日志文件已清除。`],
+    [/^The process (.+) \((.+)\) has initiated the (restart|power off) of computer (.+) on behalf of user (.+) for the following reason: (.+)$/,
+      m => `进程 ${m[1]}（${m[2]}）已代表用户 ${m[5]} 启动计算机 ${m[4]} 的${m[3] === 'restart' ? '重新启动' : '关机'}，原因如下：${MSG_REASONS[m[6]] || m[6]}`],
+    [/^ Reason Code: (.+)$/, m => ` 原因代码：${m[1]}`],
+    [/^ Shutdown Type: (restart|power off)$/,
+      m => ` 关机类型：${m[1] === 'restart' ? '重新启动' : '关机'}`],
+    [/^ Comment: (.*)$/, m => ` 注释：${m[1]}`],
+    [/^The reason supplied by user (.+) for the last unexpected shutdown of this computer is: (.+)$/,
+      m => `用户 ${m[1]} 为此计算机上一次意外关机提供的原因是：${MSG_REASONS[m[2]] || m[2]}`],
+    [/^ Problem ID: (.*)$/, m => ` 问题 ID：${m[1]}`],
+    [/^ Bugcheck String: (.*)$/, m => ` Bugcheck 字符串：${m[1]}`],
+    [/^Successfully scheduled Software Protection service for re-start at (.+)\. Reason: (.+)\.$/,
+      m => `已成功计划软件保护服务于 ${m[1]} 重新启动。原因：${m[2]}。`],
+    [/^Initiating changes for package (.+)\. Current state is Absent\. Target state is Installed\. Client id: (.+)\.$/,
+      m => `正在为包 ${m[1]} 启动更改。当前状态为 Absent。目标状态为 Installed。客户端 ID：${m[2]}。`],
+    [/^A reboot is necessary before package (.+) can be changed to the Installed state\.$/,
+      m => `在将包 ${m[1]} 更改为 Installed 状态之前，需要重新启动。`],
+    [/^Package (.+) was successfully changed to the Installed state\.$/,
+      m => `包 ${m[1]} 已成功更改为 Installed 状态。`],
+    [/^Installation Started: Windows has started installing the following update: (.+)$/,
+      m => `安装已开始：Windows 已开始安装以下更新：${m[1]}`],
+    [/^Installation Successful: Windows successfully installed the following update: (.+)$/,
+      m => `安装成功：Windows 已成功安装以下更新：${m[1]}`],
+    [/^Installation Failure: Windows failed to install the following update with error (.+): (.+)\.$/,
+      m => `安装失败：Windows 安装以下更新失败，错误 ${m[1]}：${m[2] === 'Windows Update scan' ? 'Windows 更新扫描' : m[2]}。`],
+    [/^Starting session (\d+) - (.+)\.$/, m => `正在启动会话 ${m[1]} - ${m[2]}。`],
+    [/^Ending session (\d+) started (.+)\.$/, m => `正在结束于 ${m[2]} 启动的会话 ${m[1]}。`],
+    [/^The time provider NtpClient is currently receiving valid time data from (.+)\.$/,
+      m => `时间提供程序 NtpClient 当前正在从 ${m[1]} 接收有效的时间数据。`],
+    [/^The time service is now synchronizing the system time with the time source (.+) with reference id (\d+)\. Current local stratum number is (\d+)\.$/,
+      m => `时间服务现在正在将系统时间与时间源 ${m[1]} 同步，引用 ID 为 ${m[2]}。当前本地层级号为 ${m[3]}。`],
+    [/^The computer has rebooted from a bugcheck\.  The bugcheck was: (.+)\. A dump was saved in: (.+)\. Report Id: (.+)\.$/,
+      m => `计算机已从 bugcheck 重新启动。bugcheck 为：${m[1]}。转储已保存在：${m[2]}。报告 ID：${m[3]}。`],
+    [/^Product: (.+) -- Removal completed successfully\.$/,
+      m => `产品：${m[1]} -- 删除已成功完成。`],
+    [/^The DHCP\/BINL service on the local machine, belonging to the Windows Administrative domain (.+), has determined that it is authorized to start\. It is servicing clients now\.$/,
+      m => `本地计算机上的 DHCP/BINL 服务（属于 Windows 管理域 ${m[1]}）已确定其有权启动。它现在正在为客户端提供服务。`],
+    [/^The DHCP\/BINL service on the local machine, belonging to the Windows Administrative domain (.+), has determined that it is not authorized to service clients on this network\. This machine is part of a directory service enterprise and is not authorized in the same domain\.$/,
+      m => `本地计算机上的 DHCP/BINL 服务（属于 Windows 管理域 ${m[1]}）已确定其无权在此网络上为客户端提供服务。此计算机是目录服务企业的一部分，但在同一域中未获授权。`],
+    [/^Task Scheduler successfully completed "(.+)" task, instance "(.+)", action "(.+)" with return code (.+)\.$/,
+      m => `任务计划程序已成功完成“${m[1]}”任务，实例“${m[2]}”，操作“${m[3]}”，返回代码 ${m[4]}。`],
+    [/^Task Scheduler successfully finished "(.+)" instance of the "(.+)" task for user "(.+)"\.$/,
+      m => `任务计划程序已成功为用户“${m[3]}”完成“${m[2]}”任务的“${m[1]}”实例。`],
+    [/^Task Scheduler started "(.+)" instance of the "(.+)" task for user "(.+)"\.$/,
+      m => `任务计划程序已为用户“${m[3]}”启动“${m[2]}”任务的“${m[1]}”实例。`],
+    [/^Task Scheduler failed to start "(.+)" task for user "(.+)"\. Additional Data: Error Value: (\d+)\.$/,
+      m => `任务计划程序无法为用户“${m[2]}”启动“${m[1]}”任务。其他数据：错误值：${m[3]}。`],
+    [/^Task Scheduler failed to launch action "(.+)" in instance "(.+)" of task "(.+)"\. Additional Data: Error Value: (\d+)\.$/,
+      m => `任务计划程序无法在任务“${m[3]}”的实例“${m[2]}”中启动操作“${m[1]}”。其他数据：错误值：${m[4]}。`],
+    [/^Task Scheduler launched action "(.+)" in instance "(.+)" of task "(.+)"\.$/,
+      m => `任务计划程序已在任务“${m[3]}”的实例“${m[2]}”中启动操作“${m[1]}”。`],
+    [/^Task Scheduler terminated "(.+)" instance of the "(.+)" task\.$/,
+      m => `任务计划程序已终止“${m[2]}”任务的“${m[1]}”实例。`],
+    [/^Task Scheduler registered the "(.+)" task for user "(.+)"\.$/,
+      m => `任务计划程序已为用户“${m[2]}”注册“${m[1]}”任务。`],
+    [/^Task Scheduler launched "(.+)" task instance due to a time trigger\.$/,
+      m => `任务计划程序因时间触发器启动了“${m[1]}”任务实例。`],
+    [/^The (.+) service entered the (running|stopped|paused) state\.$/,
+      m => `${m[1]} 服务已进入${({ running: '正在运行', stopped: '已停止', paused: '已暂停' })[m[2]]}状态。`],
+    [/^The start type of the (.+) service was changed from (.+) to (.+)\.$/,
+      m => `${m[1]} 服务的启动类型已从 ${m[2]} 更改为 ${m[3]}。`],
+    [/^Provider "(.+)" is Started\. $/, m => `提供程序“${m[1]}”已启动。 `],
+    [/^Engine state is changed from (.+) to (.+)\. $/,
+      m => `引擎状态已从 ${m[1]} 更改为 ${m[2]}。 `]
+  ];
+  function localizeValue(key, value) {
+    if (key === 'Logon Type') {
+      const m = String(value).match(/^(\d+) \((.+)\)$/);
+      if (m && LOGON_TYPE_ZH[m[2]]) return `${m[1]}（${LOGON_TYPE_ZH[m[2]]}）`;
+      return value;
+    }
+    if (key === 'Failure Reason') return MSG_REASONS[value] || value;
+    if (['Restart', 'Virtual Account', 'Elevated Token', 'Restricted Admin Mode'].includes(key)) {
+      if (value === 'Yes') return '是';
+      if (value === 'No') return '否';
+    }
+    return value;
+  }
+  function localizeMessage(message, lang) {
+    const text = String(message == null ? '' : message);
+    const target = lang || (WS.i18n && WS.i18n.lang ? WS.i18n.lang() : 'en');
+    if (target !== 'zh' || !text) return text;
+    return text.split('\n').map(line => {
+      if (MSG_LINES[line]) return MSG_LINES[line];
+      const field = line.match(/^(\t)([^:\t]+):\t\t(.*)$/);
+      if (field && MSG_FIELDS[field[2]])
+        return `${field[1]}${MSG_FIELDS[field[2]]}:\t\t${localizeValue(field[2], field[3])}`;
+      const title = line.match(/^(.+):$/);
+      if (title && MSG_TITLES[title[1]]) return MSG_TITLES[title[1]] + ':';
+      for (const [re, build] of MSG_PATTERNS) {
+        const m = line.match(re);
+        if (m) return build(m);
+      }
+      return line;
+    }).join('\n');
+  }
+
   WS.evt = {
-    LEVELS, LEVEL_NUM,
+    LEVELS, LEVEL_NUM, localizeMessage,
     logNames: () => Object.keys(LOGS).filter(n => !LOGS[n].when || LOGS[n].when()),
     info: name => LOGS[name] || null,
     write,

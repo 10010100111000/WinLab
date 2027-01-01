@@ -11,23 +11,25 @@
     if (WS.sys.recordQuery) WS.sys.recordQuery('msinfo32', inf.caption, WS.session);
     if (WS.sec && WS.sec.recordLsa) WS.sec.recordLsa('msinfo32', inf.caption, true, WS.session);
     const win = WS.wm.create({ app: 'msinfo32', title: 'System Information', icon: ICON, width: 860, height: 560 });
+    // Third element: the value itself is interface text (composed or a
+    // fixed label) and translates; other values are system data.
     const rows = [
       ['OS Name', inf.caption],
-      ['Version', inf.version + ' Build ' + inf.buildNumber],
+      ['Version', inf.version + ' Build ' + inf.buildNumber, true],
       ['OS Build', inf.fullBuild],
       ['OS Manufacturer', 'Microsoft Corporation'],
       ['System Name', inf.computerName],
       ['System Manufacturer', inf.manufacturer],
       ['System Model', inf.model],
-      ['System Type', 'x64-based PC'],
-      ['Processor', inf.processorCaption + ' ~' + inf.maxClockSpeed + ' Mhz, ' + inf.cores + ' Core(s), ' + inf.logicalProcessors + ' Logical Processor(s)'],
+      ['System Type', 'x64-based PC', true],
+      ['Processor', inf.processorCaption + ' ~' + inf.maxClockSpeed + ' Mhz, ' + inf.cores + ' Core(s), ' + inf.logicalProcessors + ' Logical Processor(s)', true],
       ['BIOS Version/Date', inf.biosManufacturer + ' ' + inf.biosVersion],
       ['Windows Directory', 'C:\\Windows'],
       ['System Directory', 'C:\\Windows\\system32'],
       ['Time Zone', inf.timeZone],
       ['Installed Physical Memory (RAM)', (inf.totalPhysicalMemory / 1073741824).toFixed(2) + ' GB'],
       ['Domain', inf.partOfDomain ? inf.domain : inf.workgroup],
-      ['Hypervisor Present', inf.hypervisorPresent ? 'Yes' : 'No']
+      ['Hypervisor Present', inf.hypervisorPresent ? 'Yes' : 'No', true]
     ];
     const tree = h('div', { style: { width: '220px', borderRight: '1px solid #d4d4d4', padding: '8px', overflow: 'auto' } },
       h('div', { style: { fontWeight: '600', padding: '4px 6px', background: '#e5f1fb' } }, 'System Summary'),
@@ -37,9 +39,15 @@
       h('tr', null,
         h('th', { style: { textAlign: 'left', padding: '6px 10px', borderBottom: '1px solid #d4d4d4', width: '38%' } }, 'Item'),
         h('th', { style: { textAlign: 'left', padding: '6px 10px', borderBottom: '1px solid #d4d4d4' } }, 'Value')),
-      rows.map(([k, v]) => h('tr', null,
-        h('td', { style: { padding: '5px 10px', borderBottom: '1px solid #eee' } }, k),
-        h('td', { style: { padding: '5px 10px', borderBottom: '1px solid #eee' } }, String(v)))));
+      rows.map(([k, v, translateValue]) => {
+        const valueCell = h('td', { style: { padding: '5px 10px', borderBottom: '1px solid #eee' },
+          ...(translateValue ? {} : { 'data-i18n-exclude': '' }) },
+          translateValue ? String(v) : null);
+        if (!translateValue) valueCell.textContent = String(v);
+        return h('tr', null,
+          h('td', { style: { padding: '5px 10px', borderBottom: '1px solid #eee' } }, k),
+          valueCell);
+      }));
     win.body.append(h('div', { style: { display: 'flex', height: '100%', background: '#fff', color: '#111' } },
       tree, h('div', { style: { flex: '1', overflow: 'auto' } }, table)));
     return win;

@@ -53,7 +53,7 @@ export const checkServiceLab: CustomCheckHandler = async (input, { world }) => {
   const eventLog = machine?.services.get('EventLog');
   const snapshot = machine?.getVolatile<ServiceSnapshot>('lab.services');
   if (!machine || !demo || !report || !eventLog) {
-    item('WS01 SCM has the Lab 07 services', false, 'Log on to WS01 and open a terminal or services.msc first.');
+    item('WS01 SCM 中有 Lab 07 服务', false, '先登录 WS01 并打开终端或 services.msc。');
     return done();
   }
   // Live SCM audit from the host manager; snapshot is the fallback.
@@ -72,14 +72,14 @@ export const checkServiceLab: CustomCheckHandler = async (input, { world }) => {
 
   switch (mode) {
     case 'scm-observe': {
-      item('EventLog was queried with sc.exe (not just preset state)',
+      item('已用 sc.exe 查询 EventLog（不只是预置状态）',
         ranQuery(queries, 'sc-query', 'EventLog').length >= 1
         || ranQuery(queries, 'get-service', 'EventLog').length >= 1,
         'sc.exe query EventLog');
-      item('EventLog is Automatic and Running (shared process)',
+      item('EventLog 为自动启动且正在运行（共享进程）',
         eventLog.startupType === 'auto' && eventLog.status === 'running'
         && eventLog.serviceType === 'share');
-      item('WinLabDemo exists as a service object (own process)',
+      item('WinLabDemo 作为服务对象存在（独立进程）',
         demo.serviceType === 'own');
       return done();
     }
@@ -90,27 +90,27 @@ export const checkServiceLab: CustomCheckHandler = async (input, { world }) => {
         ranQuery(queries, 'get-service', 'WinLabDemo').length >= 1,
         ranQuery(queries, 'get-ciminstance', 'Win32_Service').length >= 1
       ].filter(Boolean).length;
-      item('Services enumerated with at least two different tools (sc/Get-Service/Win32_Service)',
+      item('已用至少两种不同工具枚举服务（sc/Get-Service/Win32_Service）',
         kinds >= 2,
         'sc.exe query type= service state= all, then Get-Service / Get-CimInstance Win32_Service');
-      item('WinLabDemo configuration: LocalService, C:\\WinLab\\Service\\WinLabDemo.exe',
+      item('WinLabDemo 配置：LocalService，C:\\WinLab\\Service\\WinLabDemo.exe',
         demo.logonAccount === 'Local Service'
         && demo.binaryPath === 'C:\\WinLab\\Service\\WinLabDemo.exe');
-      item('WinLabReport is present in the SCM database', !!report);
+      item('WinLabReport 存在于 SCM 数据库', !!report);
       return done();
     }
     case 'service-process': {
-      item('WinLabDemo is Running after Start-Service', demo.status === 'running',
-        'Elevated: Start-Service -Name WinLabDemo');
+      item('Start-Service 后 WinLabDemo 正在运行', demo.status === 'running',
+        '提升窗口：Start-Service -Name WinLabDemo');
       const hostA = machine.services.get('WinLabHostA');
       const hostB = machine.services.get('WinLabHostB');
       const pidA = snapshot?.pids?.WinLabHostA ?? 0;
       const pidB = snapshot?.pids?.WinLabHostB ?? 0;
-      item('Shared-host services WinLabHostA/B run in the same host process (same PID)',
+      item('共享宿主服务 WinLabHostA/B 运行在同一宿主进程（相同 PID）',
         hostA?.status === 'running' && hostB?.status === 'running'
         && pidA > 0 && pidA === pidB,
         'tasklist /svc /fi "imagename eq svchost.exe"');
-      item('Process association was actually queried (queryex/tasklist/Win32_Service)',
+      item('确实查询了进程关联（queryex/tasklist/Win32_Service）',
         ranQuery(queries, 'sc-queryex', 'WinLabDemo').length >= 1
         || ranQuery(queries, 'tasklist', '/svc').length >= 1
         || ranQuery(queries, 'get-ciminstance', 'Win32_Service').length >= 1,
@@ -127,53 +127,53 @@ export const checkServiceLab: CustomCheckHandler = async (input, { world }) => {
       const manual = auditIndex(refused + 1, configTo('WinLabDemo', 'manual'));
       const started = auditIndex(manual + 1, a =>
         a.action === 'start' && a.serviceName === 'WinLabDemo' && a.ok === true);
-      item('Sequence experienced: Automatic -> Disabled -> 1058 refusal -> Manual -> started',
+      item('已经历顺序：自动 -> 禁用 -> 1058 拒绝 -> 手动 -> 已启动',
         auto >= 0 && disabled > auto && refused > disabled && manual > refused && started > manual,
-        'Set Automatic, then Disabled, try Start-Service (1058), restore Manual, start.');
-      item('WinLabDemo restored to Manual and Running',
+        '设为自动，再设为禁用，尝试 Start-Service（1058），恢复手动，启动。');
+      item('WinLabDemo 已恢复为手动且正在运行',
         demo.startupType === 'manual' && !demo.delayedAutoStart && demo.status === 'running',
-        'Set-Service -Name WinLabDemo -StartupType Manual; Start-Service WinLabDemo');
+        'Set-Service -Name WinLabDemo -StartupType Manual；Start-Service WinLabDemo');
       return done();
     }
     case 'service-identity': {
-      item('WinLabDemo runs as Local Service, not the operator',
+      item('WinLabDemo 以 Local Service 运行，不是操作者',
         demo.logonAccount === 'Local Service' && demo.status === 'running',
-        'If stopped, start it first (elevated Start-Service WinLabDemo).');
-      item('Process owner was queried (GetOwner shows the service identity)',
+        '若已停止，先启动它（提升窗口 Start-Service WinLabDemo）。');
+      item('已查询进程所有者（GetOwner 显示服务身份）',
         ranQuery(queries, 'cim-getowner', 'LOCAL SERVICE').length >= 1,
-        'Invoke-CimMethod Win32_Process GetOwner for the WinLabDemo PID');
-      item('Operator identity compared with whoami',
+        '对 WinLabDemo PID 执行 Invoke-CimMethod Win32_Process GetOwner');
+      item('已用 whoami 比较操作者身份',
         ranQuery(queries, 'whoami').length >= 1, 'whoami /user');
-      item('WinLabReport runs as Network Service',
+      item('WinLabReport 以 Network Service 运行',
         report.logonAccount === 'Network Service');
       return done();
     }
     case 'config-storage': {
       const reg = snapshot?.registry?.WinLabDemo ?? {};
       const startFor = { auto: 2, manual: 3, disabled: 4 } as const;
-      item('Configuration compared through both interfaces (sc qc + reg query)',
+      item('已通过两种界面比较配置（sc qc + reg query）',
         ranQuery(queries, 'sc-qc', 'WinLabDemo').length >= 1
         && ranQuery(queries, 'reg-query', 'Services\\WinLabDemo').length >= 1,
         'sc.exe qc WinLabDemo; reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\WinLabDemo');
-      item('Registry ImagePath matches SCM binary path',
+      item('注册表 ImagePath 与 SCM 二进制路径一致',
         reg.ImagePath === demo.binaryPath, 'reg query HKLM\\SYSTEM\\CurrentControlSet\\Services\\WinLabDemo');
-      item('Registry ObjectName is NT AUTHORITY\\LocalService',
+      item('注册表 ObjectName 为 NT AUTHORITY\\LocalService',
         reg.ObjectName === 'NT AUTHORITY\\LocalService');
-      item('Registry Start matches the current SCM startup type',
+      item('注册表 Start 与当前 SCM 启动类型一致',
         reg.Start === startFor[demo.startupType]);
       return done();
     }
     case 'dependencies-failure': {
-      item('WinLabReport depends on EventLog',
+      item('WinLabReport 依赖 EventLog',
         report.dependsOn.includes('EventLog') && eventLog.dependents.includes('WinLabReport'));
-      item('Dependency direction queried both ways (DependentServices + RequiredServices)',
+      item('已双向查询依赖方向（DependentServices + RequiredServices）',
         ranQuery(queries, 'get-service', 'EventLog', 'DependentServices').length >= 1
         && ranQuery(queries, 'get-service', 'WinLabReport', 'RequiredServices').length >= 1,
         'Get-Service -Name EventLog -DependentServices; Get-Service -Name WinLabReport -RequiredServices');
-      item('Disabled-start failure is in the SCM audit (evidence, not invented)',
+      item('禁用后启动失败已记入 SCM 审计（证据，非虚构）',
         audited('start', 'WinLabDemo', false, 1058),
-        'Disable WinLabDemo, try to start it (1058), then restore Manual and start.');
-      item('WinLabDemo recovered to Manual + Running',
+        '禁用 WinLabDemo，尝试启动它（1058），然后恢复手动并启动。');
+      item('WinLabDemo 已恢复为手动 + 正在运行',
         demo.startupType === 'manual' && demo.status === 'running');
       return done();
     }
@@ -181,51 +181,51 @@ export const checkServiceLab: CustomCheckHandler = async (input, { world }) => {
       const deniedAt = auditIndex(0, a =>
         a.action === 'stop' && a.serviceName === 'WinLabDemo' && !a.ok && a.code === 5
         && !!aliceSid && (a.callerSids ?? []).some(s => s.toUpperCase() === aliceSid));
-      item('Alice (not a filtered admin token) was denied stopping WinLabDemo (5)',
+      item('alice（非筛选管理员令牌）停止 WinLabDemo 被拒绝（5）',
         deniedAt >= 0,
-        'As alice: sc.exe stop WinLabDemo (expect Access is denied).');
+        '以 alice 身份：sc.exe stop WinLabDemo（预期拒绝访问）。');
       const stoppedAt = auditIndex(deniedAt + 1, a =>
         a.action === 'stop' && a.serviceName === 'WinLabDemo' && a.ok === true
         && (a.callerSids ?? []).some(s => s.toUpperCase() === ADMINS_SID));
       const restartedAt = auditIndex(stoppedAt + 1, a =>
         a.action === 'start' && a.serviceName === 'WinLabDemo' && a.ok === true);
-      item('Admin then stopped and restarted the service (control restored)',
+      item('管理员随后停止并重启了服务（控制已恢复）',
         deniedAt >= 0 && stoppedAt > deniedAt && restartedAt > stoppedAt
         && demo.status === 'running',
-        'Elevated: sc.exe stop WinLabDemo; sc.exe start WinLabDemo');
-      item('Service object SDDL and binary file ACL both inspected',
+        '提升窗口：sc.exe stop WinLabDemo；sc.exe start WinLabDemo');
+      item('已查看服务对象 SDDL 与二进制文件 ACL',
         ranQuery(queries, 'sc-sdshow', 'WinLabDemo').length >= 1
         && ranQuery(queries, 'icacls', 'WinLabDemo.exe').length >= 1,
         'sc.exe sdshow WinLabDemo; icacls C:\\WinLab\\Service\\WinLabDemo.exe');
       const aces = snapshot?.fileAcl?.aces ?? [];
-      item('WinLabDemo.exe DACL: Users read/execute only, no modify',
+      item('WinLabDemo.exe DACL：Users 仅读取/执行，不能修改',
         aces.some(a => a.sid === USERS_SID && a.rights === 'RX')
         && !aces.some(a => a.sid === USERS_SID && /[MWF]/.test(a.rights)));
       return done();
     }
     case 'review-investigation': {
-      item('WinLabReport was investigated with real queries (CIM/sc/icacls)',
+      item('已用真实查询调查 WinLabReport（CIM/sc/icacls）',
         ranQuery(queries, 'get-ciminstance', 'Win32_Service').length >= 1
         && ranQuery(queries, 'sc-sdshow', 'WinLabReport').length >= 1
         && ranQuery(queries, 'icacls', 'WinLabReport.exe').length >= 1);
       const answers = fsFileText(fsState(world, machineId), ANSWERS);
       const line = answerLine(answers, 'T9');
-      item('Investigation record cites Report state/startup/account/path from live state',
+      item('调查记录引用了实时状态中的 Report 状态/启动/帐户/路径',
         containsAll(line, [
           report.status === 'running' ? 'Running' : 'Stopped',
           report.startupType === 'manual' ? 'Manual' : report.startupType,
           'Network Service', 'WinLabReport.exe'
         ]),
-        `Write one T9 line to ${ANSWERS}: state, startup type, account, binary path.`);
-      item('WinLabReport: Manual, Running, Network Service, own process',
+        `向 ${ANSWERS} 写一行 T9：状态、启动类型、帐户、二进制路径。`);
+      item('WinLabReport：手动、正在运行、Network Service、独立进程',
         report.startupType === 'manual' && report.status === 'running'
         && report.logonAccount === 'Network Service' && report.serviceType === 'own');
-      item('WinLabDemo intact: Manual + Running + Local Service',
+      item('WinLabDemo 完好：手动 + 正在运行 + Local Service',
         demo.startupType === 'manual' && demo.status === 'running'
         && demo.logonAccount === 'Local Service');
       const pidA = snapshot?.pids?.WinLabHostA ?? 0;
       const pidB = snapshot?.pids?.WinLabHostB ?? 0;
-      item('Shared host pair still Running in one process',
+      item('共享宿主对仍在一个进程中运行',
         machine.services.get('WinLabHostA')?.status === 'running'
         && machine.services.get('WinLabHostB')?.status === 'running'
         && pidA > 0 && pidA === pidB);

@@ -1537,7 +1537,8 @@
     'Local Port': '本地端口',
     'Local Principals': '本地主体',
     'Local Security Setting': '本地安全设置',
-    'Local System': '本地系统',
+    'Local System': '本地系统', 'Local Service': '本地服务',
+    'Network Service': '网络服务',
     'Local System account': '本地系统帐户',
     'Local Users and Groups (Local)': '本地用户和组 (本地)',
     'Local members:': '本地成员:',
@@ -3252,6 +3253,788 @@
     'Are you sure you want to permanently delete this folder?': '确实要永久删除此文件夹吗？',
     'Are you sure you want to permanently delete this file?': '确实要永久删除此文件吗？',
     'Are you sure you want to permanently delete these {count} items?': '确实要永久删除这 {count} 个项目吗？',
+    // ---- batch 2 localization: taskmgr / explorer / eventvwr shell /
+    //      gpme-secpol Lab subset (UAC, password/lockout, user rights,
+    //      audit) / notepad / UAC ----
+    'Processes': '进程',
+    'App history': '应用历史记录',
+    'Startup apps': '启动应用',
+    'End task': '结束任务',
+    'Run new task': '运行新任务',
+    'Create new task': '创建新任务',
+    'Type a name, publisher, or PID to search': '输入名称、发布者或 PID 进行搜索',
+    'Open navigation': '打开导航',
+    'Background processes': '后台进程',
+    'Windows processes': 'Windows 进程',
+    'Memory': '内存',
+    'Efficiency mode': '效率模式',
+    'Not responding': '无响应',
+    'Suspended': '已暂停',
+    'This process is suspended to help improve system performance.': '此进程已暂停，以帮助提高系统性能。',
+    'Group by type': '按类型分组',
+    'Expand all': '全部展开',
+    'Collapse all': '全部折叠',
+    'Values': '值',
+    'Percents': '百分比',
+    'Provide feedback': '提供反馈',
+    'Search online': '联机搜索',
+    'Open Services': '打开“服务”',
+    'Open services': '打开“服务”',
+    'Go to details': '转到详细信息',
+    'Switch to': '切换到',
+    'Bring to front': '置于前端',
+    'Create memory dump file': '创建内存转储文件',
+    'Open file location': '打开文件所在位置',
+    'Memory (active private working set)': '内存(活动的专用工作集)',
+    'Architecture': '体系结构',
+    'Session ID': '会话 ID',
+    'Threads': '线程',
+    'Handles': '句柄',
+    'Command line': '命令行',
+    'Image path name': '映像路径名称',
+    'End process tree': '结束进程树',
+    'End process': '结束进程',
+    'Set priority': '设置优先级',
+    'Realtime': '实时',
+    'High': '高',
+    'Above normal': '高于正常',
+    'Normal': '正常',
+    'Below normal': '低于正常',
+    'Low': '低',
+    'Set affinity': '设置相关性',
+    'Analyze wait chain': '分析等待链',
+    'UAC virtualization': 'UAC 虚拟化',
+    'Go to service(s)': '转到服务',
+    'Publisher': '发布者',
+    'Startup impact': '启动影响',
+    'Not measured': '未测量',
+    'There are no startup items to display.': '没有要显示的启动项。',
+    'Manage user accounts': '管理用户帐户',
+    'Collapse': '折叠',
+    'Expand': '展开',
+    'Sign off': '注销',
+    'Send message': '发送消息',
+    'Message title:': '消息标题：',
+    'Message:': '消息：',
+    'Are you sure you want to disconnect the selected user?': '确定要断开所选用户的连接吗？',
+    'You are about to disconnect your own session. Your programs keep running, and you can sign in again to reconnect.': '你即将断开自己的会话。程序将继续运行，你可以重新登录以重新连接。',
+    'Disconnect user': '断开用户连接',
+    'Are you sure you want to sign off the selected user?': '确定要注销所选用户吗？',
+    'Any unsaved data will be lost.': '任何未保存的数据都将丢失。',
+    'Sign out user': '注销用户',
+    'CPU time': 'CPU 时间',
+    'Metered network': '按流量计费的网络',
+    'Tiles': '磁贴',
+    'Delete usage history': '删除使用历史记录',
+    'Local Security Authority Process': '本地安全机构进程',
+    'System interrupts': '系统中断',
+    'System Idle Process': '系统空闲进程',
+    'More options': '更多选项',
+    'Open Resource Monitor': '打开资源监视器',
+    'Change graph to': '将图形更改为',
+    'Overall utilization': '总体利用率',
+    'Logical processors': '逻辑处理器',
+    '% Utilization': '% 利用率',
+    '60 seconds': '60 秒',
+    'Utilization': '利用率',
+    'Speed': '速度',
+    'Up time': '正常运行时间',
+    'Base speed:': '基准速度：',
+    'Sockets:': '插槽：',
+    'Virtual processors:': '虚拟处理器：',
+    'Virtual machine:': '虚拟机：',
+    'L1 cache:': '一级缓存：',
+    'Memory usage': '内存使用情况',
+    'Memory composition': '内存构成',
+    'In use (Compressed)': '使用中(已压缩)',
+    'Committed': '已提交',
+    'Cached': '已缓存',
+    'Paged pool': '分页池',
+    'Non-paged pool': '非分页池',
+    'Slots used:': '已用插槽：',
+    'Hardware reserved:': '为硬件保留的内存：',
+    'Active time': '活动时间',
+    'Disk transfer rate': '磁盘传输速率',
+    'Average response time': '平均响应时间',
+    'Read speed': '读取速度',
+    'Write speed': '写入速度',
+    'Formatted:': '已格式化：',
+    'System disk:': '系统磁盘：',
+    'Page file:': '页面文件：',
+    'Microsoft Virtual Disk': 'Microsoft 虚拟磁盘',
+    'Throughput': '吞吐量',
+    'Send': '发送',
+    'Receive': '接收',
+    'Adapter name:': '适配器名称：',
+    'Connection type:': '连接类型：',
+    'IPv4 address:': 'IPv4 地址：',
+    'Default start page': '默认启动页',
+    'Choose which page to show when Task Manager opens': '选择任务管理器打开时显示的页面',
+    'Real time update speed': '实时更新速度',
+    'Choose how often Task Manager updates its data': '选择任务管理器更新数据的频率',
+    'Window management': '窗口管理',
+    'Always on top': '始终位于顶部',
+    'Minimize on use': '使用时最小化',
+    'Hide when minimized': '最小化时隐藏',
+    'Other options': '其他选项',
+    'Show full account name': '显示完整帐户名',
+    'Show history for all processes': '显示所有进程的历史记录',
+    'Ask me before applying Efficiency mode': '应用效率模式前询问我',
+    'Unable to terminate process': '无法终止进程',
+    'The operation could not be completed.\n\nAccess is denied.': '无法完成操作。\n\n拒绝访问。',
+    'Abandon unsaved data and shut down.': '放弃未保存的数据并关机。',
+    'Ending this process will shut down the operating system immediately. You will lose unsaved data. Are you sure you want to continue?': '结束此进程将立即关闭操作系统。你将丢失未保存的数据。确定要继续吗？',
+    'If open programs or processes are associated with this process tree, they will close and you will lose any unsaved data. If you end a system process, it might result in system instability. Are you sure you want to continue?': '如果打开的程序或进程与此进程树关联，它们将关闭，你将丢失任何未保存的数据。如果结束系统进程，可能会导致系统不稳定。确定要继续吗？',
+    'If an open program is associated with this process, it will close and you will lose any unsaved data. If you end a system process, it might result in system instability. Are you sure you want to continue?': '如果打开的程序与此进程关联，它将关闭，你将丢失任何未保存的数据。如果结束系统进程，可能会导致系统不稳定。确定要继续吗？',
+    'Changing the priority of certain processes could cause system instability.': '更改某些进程的优先级可能会导致系统不稳定。',
+    'Change priority': '更改优先级',
+    'Unable to change priority': '无法更改优先级',
+    'Don’t ask me again': '不再询问',
+    'Turn on Efficiency mode?': '启用效率模式？',
+    'Efficiency mode will lower process priority and improve power efficiency but may cause instability for certain processes.': '效率模式将降低进程优先级并提高电源效率，但可能导致某些进程不稳定。',
+    'Turn on Efficiency mode': '启用效率模式',
+    'Unable to access or set process affinity': '无法访问或设置进程相关性',
+    'Processor affinity': '处理器相关性',
+    '<All Processors>': '<所有处理器>',
+    'The process must have affinity with at least one processor.': '进程必须至少与一个处理器相关联。',
+    'Dumping process': '转储进程',
+    'Dumping process...': '正在转储进程...',
+    'Unable to create dump file': '无法创建转储文件',
+    'The file has been successfully created.': '文件已成功创建。',
+    'Unable to start service.': '无法启动服务。',
+    'Unable to stop service.': '无法停止服务。',
+    'Programs (*.exe;*.pif;*.com;*.bat;*.cmd)': '程序(*.exe;*.pif;*.com;*.bat;*.cmd)',
+    'Type of file:': '文件类型：',
+    'Application (.exe)': '应用程序(.exe)',
+    'Attributes:': '属性：',
+    'Read-only': '只读',
+    'Hidden': '隐藏',
+    'File description': '文件描述',
+    'File version': '文件版本',
+    'Product name': '产品名称',
+    'Product version': '产品版本',
+    'Copyright': '版权',
+    'Original filename': '原始文件名',
+    'Devices and drives': '设备和驱动器',
+    'Restore all items': '还原所有项目',
+    'Restore the selected items': '还原所选项目',
+    'Original Location': '原始位置',
+    'Date Deleted': '删除日期',
+    'Contains:': '包含：',
+    'Mounted Volume': '已装载的卷',
+    'Target:': '目标：',
+    'You need permission to perform this action.': '你需要权限才能执行此操作。',
+    'Moving': '正在移动',
+    'Copying': '正在复制',
+    'Skip': '跳过',
+    "A file name can't contain any of the following characters:\n\\ / : * ? \" < > |": '文件名不能包含以下任何字符：\n\\ / : * ? " < > |',
+    "You don't currently have permission to access this folder.\n\nClick Continue to permanently get access to this folder.": '你当前没有访问此文件夹的权限。\n\n单击“继续”以永久获取对此文件夹的访问权限。',
+    'The device is not ready.': '设备未就绪。',
+    'No items match your search.': '没有与搜索匹配的项目。',
+    'The Recycle Bin is empty.': '回收站为空。',
+    'Disconnected': '已断开连接',
+    'New ▾': '新建 ▾',
+    'View ▾': '查看 ▾',
+    'Copy Details as Text': '将详细信息复制为文本',
+    'Event Xml:': '事件 Xml：',
+    'Date:': '日期：',
+    'Local Security Policy': '本地安全策略',
+    'Security Options': '安全选项',
+    'Kerberos Policy': 'Kerberos 策略',
+    'Restricted Groups': '受限制的组',
+    'Advanced Audit Policy Configuration': '高级审核策略配置',
+    'Event Log': '事件日志',
+    'System Services': '系统服务',
+    'Registry': '注册表',
+    'No auditing': '无审核',
+    'Success, Failure': '成功，失败',
+    'Enforce password history': '强制密码历史',
+    'Maximum password age': '密码最长使用期限',
+    'Minimum password age': '密码最短使用期限',
+    'Minimum password length': '密码长度最小值',
+    'Minimum password length audit': '最小密码长度审核',
+    'Password must meet complexity requirements': '密码必须符合复杂性要求',
+    'Relax minimum password length limits': '放宽最小密码长度限制',
+    'Store passwords using reversible encryption': '用可还原的加密来存储密码',
+    'Account lockout duration': '帐户锁定时间',
+    'Account lockout threshold': '帐户锁定阈值',
+    'Allow Administrator account lockout': '允许管理员帐户锁定',
+    'Reset account lockout counter after': '重置帐户锁定计数器',
+    'Keep password history for:': '保留密码历史：',
+    'Password will expire in:': '密码将在以下天数后过期：',
+    'Password can be changed after:': '密码在以下天数后才能更改：',
+    'Password must be at least:': '密码长度至少为：',
+    'Audit passwords shorter than:': '审核短于以下长度的密码：',
+    'Account is locked out for:': '帐户锁定时间为：',
+    'Account will lock out after:': '帐户将在以下尝试次数后锁定：',
+    'Reset account lockout counter after:': '在以下时间后重置帐户锁定计数器：',
+    'characters': '个字符',
+    'passwords remembered': '个记住的密码',
+    'minutes': '分钟',
+    'invalid logon attempts': '次无效登录尝试',
+    'seconds': '秒',
+    'logons': '次登录',
+    'Audit account logon events': '审核帐户登录事件',
+    'Audit account management': '审核帐户管理',
+    'Audit directory service access': '审核目录服务访问',
+    'Audit logon events': '审核登录事件',
+    'Audit other logon/logoff events': '审核其他登录/注销事件',
+    'Audit object access': '审核对象访问',
+    'Audit policy change': '审核策略更改',
+    'Audit privilege use': '审核特权使用',
+    'Audit process tracking': '审核进程跟踪',
+    'Audit system events': '审核系统事件',
+    'Access Credential Manager as a trusted caller': '以受信任的调用者身份访问凭据管理器',
+    'Access this computer from the network': '从网络访问此计算机',
+    'Act as part of the operating system': '作为操作系统的一部分',
+    'Add workstations to domain': '将工作站添加到域',
+    'Adjust memory quotas for a process': '调整进程的内存配额',
+    'Allow log on locally': '允许在本地登录',
+    'Allow log on through Remote Desktop Services': '允许通过远程桌面服务登录',
+    'Back up files and directories': '备份文件和目录',
+    'Bypass traverse checking': '绕过遍历检查',
+    'Change the system time': '更改系统时间',
+    'Change the time zone': '更改时区',
+    'Create a pagefile': '创建页面文件',
+    'Create a token object': '创建令牌对象',
+    'Create global objects': '创建全局对象',
+    'Create permanent shared objects': '创建永久共享对象',
+    'Create symbolic links': '创建符号链接',
+    'Debug programs': '调试程序',
+    'Deny access to this computer from the network': '拒绝从网络访问此计算机',
+    'Deny log on as a batch job': '拒绝作为批处理作业登录',
+    'Deny log on as a service': '拒绝作为服务登录',
+    'Deny log on locally': '拒绝本地登录',
+    'Deny log on through Remote Desktop Services': '拒绝通过远程桌面服务登录',
+    'Enable computer and user accounts to be trusted for delegation': '启用计算机和用户帐户被信任为可以委派',
+    'Force shutdown from a remote system': '从远程系统强制关机',
+    'Generate security audits': '生成安全审核',
+    'Impersonate a client after authentication': '身份验证后模拟客户端',
+    'Increase a process working set': '增加进程工作集',
+    'Increase scheduling priority': '提高计划优先级',
+    'Load and unload device drivers': '加载和卸载设备驱动程序',
+    'Lock pages in memory': '锁定内存中的页',
+    'Log on as a batch job': '作为批处理作业登录',
+    'Log on as a service': '作为服务登录',
+    'Manage auditing and security log': '管理审核和安全日志',
+    'Modify an object label': '修改对象标签',
+    'Modify firmware environment values': '修改固件环境值',
+    'Obtain an impersonation token for another user in the same session': '获取同一会话中另一用户的模拟令牌',
+    'Perform volume maintenance tasks': '执行卷维护任务',
+    'Profile single process': '配置文件单一进程',
+    'Profile system performance': '配置文件系统性能',
+    'Remove computer from docking station': '从扩展坞中取出计算机',
+    'Replace a process level token': '替换进程级令牌',
+    'Restore files and directories': '还原文件和目录',
+    'Shut down the system': '关闭系统',
+    'Synchronize directory service data': '同步目录服务数据',
+    'Take ownership of files or other objects': '取得文件或其他对象的所有权',
+    'User Account Control: Admin Approval Mode for the Built-in Administrator account': '用户帐户控制: 内置管理员帐户的管理员批准模式',
+    'User Account Control: Behavior of the elevation prompt for administrators in Admin Approval Mode': '用户帐户控制: 管理员批准模式中管理员的提升提示行为',
+    'User Account Control: Behavior of the elevation prompt for standard users': '用户帐户控制: 标准用户的提升提示行为',
+    'User Account Control: Switch to the secure desktop when prompting for elevation': '用户帐户控制: 提升时切换到安全桌面',
+    'User Account Control: Run all administrators in Admin Approval Mode': '用户帐户控制: 以管理员批准模式运行所有管理员',
+    'User Account Control: Allow local accounts to use full administrator token over the network': '用户帐户控制: 允许本地帐户通过网络使用完整的管理员令牌',
+    'User Account Control: Virtualize file and registry write failures to per-user locations': '用户帐户控制: 将文件和注册表写入失败虚拟化到每用户位置',
+    'Elevate without prompting': '不提示，直接提升',
+    'Prompt for credentials on the secure desktop': '在安全桌面上提示输入凭据',
+    'Prompt for consent on the secure desktop': '在安全桌面上提示同意',
+    'Prompt for credentials': '提示输入凭据',
+    'Prompt for consent': '提示同意',
+    'Prompt for consent for non-Windows binaries': '提示同意非 Windows 二进制文件',
+    'Automatically deny elevation requests': '自动拒绝提升请求',
+    'Untitled': '无标题',
+    "Don't Save": '不保存',
+    "You don't have permission to save in this location. Contact the administrator to obtain permission.": '你没有在此位置保存的权限。请与管理员联系以获取权限。',
+    'Go To Line': '转到行',
+    'Line number:': '行号：',
+    'Go To': '转到',
+    'The line number is beyond the total number of lines': '行号超出了总行数',
+    'Text Documents (*.txt)': '文本文档(*.txt)',
+    'New Window': '新建窗口',
+    'Save As...': '另存为...',
+    'Page Setup...': '页面设置...',
+    'Print...': '打印...',
+    'Exit': '退出',
+    'Undo': '撤消',
+    'Go To...': '转到...',
+    'Select All': '全选',
+    'Time/Date': '时间/日期',
+    'Word Wrap': '自动换行',
+    'Font...': '字体...',
+    'Status Bar': '状态栏',
+    'About Notepad': '关于记事本',
+    'Microsoft Windows\nNotepad': 'Microsoft Windows\n记事本',
+    'Windows Server 2025 Lab Simulator - a training mock-up, not affiliated with Microsoft.': 'Windows Server 2025 实验模拟器 - 培训模拟，与 Microsoft 无关。',
+    'Send message...': '发送消息...', 'Open...': '打开...',
+    // ---- batch 3 localization: regedit dialogs / taskschd columns+form /
+    //      msinfo32 body / cpl System Properties + Environment Variables /
+    //      mstsc status / settings (Accounts, System, Network pages) /
+    //      control applets. Trailing-space keys ('Administrator ',
+    //      'Volume ', 'Start ', 'Remote Desktop Users ') disambiguate a
+    //      label from a same-spelled account/group/data name, which must
+    //      stay untranslated. ----
+    '(Default)': '(默认)', 'Computer\\': '计算机\\',
+    '(value not set)': '(数值未设置)',
+    'New Key': '新建项',
+    'Key name:': '项名称：',
+    'New Value': '新建值',
+    'Value name:': '数值名称：',
+    'Edit String': '编辑字符串',
+    'Edit Value': '编辑值',
+    'Confirm Value Delete': '确认数值删除',
+    'Are you sure you want to delete this value?': '确定要删除此数值吗？',
+    'Confirm Key Delete': '确认项删除',
+    'Are you sure you want to permanently delete this key and all of its subkeys?': '确定要永久删除此项及其所有子项吗？',
+    'Rights (FullControl, ReadKey, SetValue, CreateSubKey):': '权限（FullControl、ReadKey、SetValue、CreateSubKey）：',
+    'Export Registry File': '导出注册表文件',
+    'Import Registry File': '导入注册表文件',
+    'Key': '项',
+    'String Value': '字符串值',
+    'Binary Value': '二进制值',
+    'DWORD (32-bit) Value': 'DWORD (32 位)值',
+    'QWORD (64-bit) Value': 'QWORD (64 位)值',
+    'Multi-String Value': '多字符串值',
+    'Expandable String Value': '可扩充字符串值',
+    'Permissions...': '权限...',
+    'Export': '导出',
+    'Copy Key Name': '复制项名称',
+    'Modify...': '修改...',
+    'About Registry Editor': '关于注册表编辑器',
+    'Microsoft Windows\nRegistry Editor': 'Microsoft Windows\n注册表编辑器',
+    'WinLab training simulator - not affiliated with Microsoft.': 'WinLab 培训模拟器 - 与 Microsoft 无关。',
+    'Task Scheduler (Local)': '任务计划程序(本地)',
+    'Task Scheduler Library': '任务计划程序库',
+    'Next Run Time': '下次运行时间',
+    'Last Run Time': '上次运行时间',
+    'Last Run Result': '上次运行结果',
+    'Author': '作者',
+    'Triggers': '触发器',
+    'Conditions': '条件',
+    'History': '历史记录',
+    'Select a task.': '选择一个任务。',
+    'Name: ': '名称：',
+    'Author: ': '作者：',
+    'Description: ': '描述：',
+    'Security options: ': '安全选项：',
+    'State: ': '状态：',
+    'Run only when user is logged on': '只在用户登录时运行',
+    'Run whether user is logged on or not': '不管用户是否登录都要运行',
+    'No triggers.': '无触发器。',
+    'No idle, power or network conditions are set for this task.': '此任务未设置空闲、电源或网络条件。',
+    'No history. The Operational log must be enabled and the task must have run.': '无历史记录。必须启用 Operational 日志，且任务必须已运行。',
+    'Create Task...': '创建任务...',
+    'Create Task': '创建任务',
+    'End': '结束',
+    'Run as user:': '运行用户帐户：',
+    'Daily trigger at (HH:MM):': '每日触发时间 (HH:MM)：',
+    'Program/script:': '程序或脚本：',
+    'Add arguments:': '添加参数：',
+    'Start in:': '起始于：',
+    'Run with highest privileges': '使用最高权限运行',
+    'Trigger enabled': '触发器已启用',
+    'If the task is already running:': '如果此任务已经运行：',
+    'Task enabled': '任务已启用',
+    'Do not start a new instance': '请勿启动新实例',
+    'Queue a new instance': '对新实例进行排队',
+    'Stop the existing instance': '停止现有实例',
+    'About Task Scheduler': '关于任务计划程序',
+    'Microsoft Windows\nTask Scheduler': 'Microsoft Windows\n任务计划程序',
+    'OS Name': '操作系统名称',
+    'OS Build': '操作系统内部版本',
+    'OS Manufacturer': '操作系统制造商',
+    'System Name': '系统名称',
+    'System Manufacturer': '系统制造商',
+    'System Model': '系统型号',
+    'System Type': '系统类型',
+    'Processor': '处理器',
+    'BIOS Version/Date': 'BIOS 版本/日期',
+    'Windows Directory': 'Windows 目录',
+    'System Directory': '系统目录',
+    'Time Zone': '时区',
+    'Installed Physical Memory (RAM)': '已安装的物理内存(RAM)',
+    'Hypervisor Present': '已显示虚拟机监控程序',
+    'System Summary': '系统摘要',
+    'Hardware Resources': '硬件资源',
+    'Components': '组件',
+    'Software Environment': '软件环境',
+    'Item': '项目',
+    'x64-based PC': '基于 x64 的电脑',
+    'Log off': '注销',
+    'WinLab loopback Remote Desktop session on WS01 (not cross-machine RDP).': 'WS01 上的 WinLab loopback 远程桌面会话（非跨机 RDP）。',
+    'No Remote Desktop session.': '无远程桌面会话。',
+    'Disconnected. The session and its programs remain; this is not logoff.': '已断开连接。会话及其程序仍保留；这不是注销。',
+    'No active session to disconnect.': '没有可断开连接的活动会话。',
+    'Logged off. The Remote Desktop session has ended.': '已注销。远程桌面会话已结束。',
+    'No session to log off.': '没有可注销的会话。',
+    'The requested logon type is not granted (0xC000015B).': '未授予请求的登录类型 (0xC000015B)。',
+    'System Properties': '系统属性',
+    'Computer Name': '计算机名',
+    'Workgroup:': '工作组：',
+    'Windows uses the following information to identify your computer on the network.': 'Windows 使用以下信息来标识网络上的计算机。',
+    'Computer description:': '计算机描述：',
+    'For example: "IIS Production Server" or "Accounting Server".': '例如：“IIS 生产服务器”或“会计服务器”。',
+    'Full computer name:': '计算机全名：',
+    'To rename this computer or change its domain or workgroup, click Change.': '要重命名这台计算机或更改其域或工作组，请单击“更改”。',
+    'Changes will take effect after you restart this computer.': '更改将在重新启动此计算机后生效。',
+    'The Device Manager lists all the hardware devices installed on your computer. Use the Device Manager to change the properties of any device.': '设备管理器列出安装在计算机上的所有硬件设备。使用设备管理器可更改任何设备的属性。',
+    'Device Installation Settings': '设备安装设置',
+    'Choose whether Windows downloads manufacturers\' apps and custom icons available for your devices.': '选择 Windows 是否为你的设备下载制造商的应用和自定义图标。',
+    'You must be logged on as an Administrator to make most of these changes.': '必须以管理员身份登录才能进行大多数此类更改。',
+    'Visual effects, processor scheduling, memory usage, and virtual memory': '视觉效果、处理器计划、内存使用和虚拟内存',
+    'Performance Options': '性能选项',
+    'User Profiles': '用户配置文件',
+    'Desktop settings related to your sign-in': '与你的登录相关的桌面设置',
+    'Startup and Recovery': '启动和故障恢复',
+    'System startup, system failure, and debugging information': '系统启动、系统故障和调试信息',
+    'Environment Variables...': '环境变量...',
+    'Remote': '远程',
+    'Don\'t allow remote connections to this computer': '不允许远程连接到此计算机',
+    'Allow remote connections to this computer': '允许远程连接到此计算机',
+    'Allow connections only from computers running Remote Desktop with Network Level Authentication (recommended)': '仅允许运行使用网络级别身份验证的远程桌面的计算机连接(建议)',
+    'Remote Assistance': '远程协助',
+    'Allow Remote Assistance connections to this computer': '允许远程协助连接到此计算机',
+    'Remote Assistance Settings': '远程协助设置',
+    'Choose an option, and then specify who can connect.': '选择一个选项，然后指定可连接的用户。',
+    'Help me choose': '帮助我选择',
+    'Select Users...': '选择用户...',
+    'You must restart your computer to apply these changes': '必须重新启动计算机才能应用这些更改',
+    'You must restart your computer to apply these changes.': '必须重新启动计算机才能应用这些更改。',
+    'Before restarting, save any open files and close all programs.': '重新启动之前，请保存所有打开的文件并关闭所有程序。',
+    'Restart Now': '立即重新启动',
+    'Restart Later': '稍后重新启动',
+    'Restart now': '立即重新启动',
+    'Restart later': '稍后重新启动',
+    'Computer Name/Domain Changes': '计算机名/域更改',
+    'Changing the name of a domain controller may cause it to become temporarily unavailable to users and computers.': '更改域控制器的名称可能会导致用户和计算机暂时无法使用它。',
+    'For information about renaming domain controllers, including alternate renaming methods, see Help.': '有关重命名域控制器的信息（包括其他重命名方法），请参阅帮助。',
+    'You can change the name and the membership of this computer. Changes might affect access to network resources.': '你可以更改此计算机的名称和成员身份。更改可能会影响对网络资源的访问。',
+    'DNS Suffix and NetBIOS Computer Name': 'DNS 后缀和 NetBIOS 计算机名',
+    'Member of': '隶属于',
+    'Change the computer name and domain membership in separate operations.': '请分开更改计算机名和域成员身份。',
+    'Apply the computer name change and restart before joining or leaving a domain.': '应用计算机名更改并重新启动，然后再加入或退出域。',
+    'Leave the current domain and restart the computer before joining another domain.': '退出当前域并重新启动计算机，然后再加入其他域。',
+    'The domain name cannot be blank.': '域名不能为空。',
+    'Domain membership is available only when this Windows Machine is connected to the Hosted Directory.': '仅当此 Windows 计算机连接到托管目录时，才能使用域成员身份。',
+    'Enter a domain user name and password.': '输入域用户名和密码。',
+    'The computer must restart before the domain membership change takes effect.': '计算机必须重新启动，域成员身份更改才能生效。',
+    'The computer could not join the selected domain.': '计算机无法加入所选域。',
+    'Domain leave requires an active Directory connection.': '退出域需要活动的目录连接。',
+    'The computer must restart before the membership change takes effect.': '计算机必须重新启动，成员身份更改才能生效。',
+    'The computer could not leave the domain.': '计算机无法退出域。',
+    'The users listed below can connect to this computer, and any members of the Administrators group can connect even if they are not listed.': '下面列出的用户可以连接到此计算机；Administrators 组的任何成员即使未列出也可以连接。',
+    'Remote Desktop Users ': '远程桌面用户',
+    'Environment Variables': '环境变量',
+    'Variable name:': '变量名：',
+    'Variable value:': '变量值：',
+    'New User Variable': '新建用户变量',
+    'New System Variable': '新建系统变量',
+    'Edit User Variable': '编辑用户变量',
+    'Edit System Variable': '编辑系统变量',
+    'System variables': '系统变量',
+    'New...': '新建...',
+    'Change date and time...': '更改日期和时间...',
+    'The system clock follows the host computer in the lab simulator.': '实验模拟器中的系统时钟跟随宿主计算机。',
+    'Change time zone...': '更改时区...',
+    'Additional Clocks': '附加时钟',
+    'Additional clocks can display the time in other time zones.': '附加时钟可以显示其他时区的时间。',
+    'Show this clock': '显示此时钟',
+    'Internet Time': 'Internet 时间',
+    'This computer is set to automatically synchronize its time using the domain hierarchy.': '此计算机设置为使用域层次结构自动同步其时间。',
+    'This computer is set to automatically synchronize with \'time.windows.com\'.': '此计算机设置为与 \'time.windows.com\' 自动同步。',
+    'Change settings...': '更改设置...',
+    'Internet Time Settings': 'Internet 时间设置',
+    'Time synchronization is not modelled in the lab simulator.': '实验模拟器未模拟时间同步。',
+    'Time Zone Settings': '时区设置',
+    'Set the time zone:': '设置时区：',
+    'Time zone:': '时区：',
+    'Automatically adjust clock for Daylight Saving Time': '自动为夏令时调整时钟',
+    'Color Management': '颜色管理',
+    'Credential Manager': '凭据管理器',
+    'Devices and Printers': '设备和打印机',
+    'Ease of Access Center': '轻松使用设置中心',
+    'File Explorer Options': '文件资源管理器选项',
+    'Keyboard': '键盘',
+    'Mouse': '鼠标',
+    'Phone and Modem': '电话和调制解调器',
+    'Region': '区域',
+    'RemoteApp and Desktop Connections': 'RemoteApp 和桌面连接',
+    'Speech Recognition': '语音识别',
+    'Sync Center': '同步中心',
+    'Taskbar and Navigation': '任务栏和导航',
+    'Troubleshooting': '疑难解答',
+    'User Accounts': '用户帐户',
+    'Windows Tools': 'Windows 工具',
+    'Keyboard Properties': '键盘属性',
+    'Mouse Properties': '鼠标属性',
+    'Appearance and Personalization': '外观和个性化',
+    'Clock and Region': '时钟和区域',
+    'Ease of Access': '轻松使用',
+    'Check firewall status': '检查防火墙状态',
+    'Allow an app through Windows Firewall': '允许应用通过 Windows 防火墙',
+    'View network status and tasks': '查看网络状态和任务',
+    'View devices and printers': '查看设备和打印机',
+    'Add a device': '添加设备',
+    'Uninstall a program': '卸载程序',
+    'Turn Windows features on or off': '启用或关闭 Windows 功能',
+    'Change account type': '更改帐户类型',
+    'Change date, time, or number formats': '更改日期、时间或数字格式',
+    'Let Windows suggest settings': '让 Windows 建议设置',
+    'Optimize visual display': '优化视觉显示',
+    'Review your computer’s status and resolve issues': '查看计算机状态并解决问题',
+    'View amount of RAM and processor speed': '查看 RAM 大小和处理器速度',
+    'Allow remote access': '允许远程访问',
+    'See the name of this computer': '查看此计算机的名称',
+    'Free up disk space': '释放磁盘空间',
+    'Defragment and optimize your drives': '对驱动器进行碎片整理和优化',
+    'Create and format hard disk partitions': '创建并格式化硬盘分区',
+    'View event logs': '查看事件日志',
+    'Schedule tasks': '计划任务',
+    'Change what the power buttons do': '选择电源按钮的功能',
+    'Change when the computer sleeps': '更改计算机的睡眠时间',
+    'View network computers and devices': '查看网络计算机和设备',
+    'Change your homepage': '更改主页',
+    'Manage browser add-ons': '管理浏览器加载项',
+    'Delete browsing history and cookies': '删除浏览历史记录和 Cookie',
+    'Advanced printer setup': '高级打印机设置',
+    'Adjust system volume': '调整系统音量',
+    'Change system sounds': '更改系统声音',
+    'View installed updates': '查看已安装的更新',
+    'Remove user accounts': '删除用户帐户',
+    'Manage Web Credentials': '管理 Web 凭据',
+    'Manage Windows Credentials': '管理 Windows 凭据',
+    'Navigation properties': '导航属性',
+    'Use screen reader': '使用屏幕阅读器',
+    'Turn High Contrast on or off': '启用或关闭高对比度',
+    'Specify single- or double-click to open': '指定单击或双击打开',
+    'Show hidden files and folders': '显示隐藏的文件和文件夹',
+    'Change Font Settings': '更改字体设置',
+    'Set the time and date': '设置时间和日期',
+    'Add clocks for different time zones': '添加不同时区的时钟',
+    'Start speech recognition': '启动语音识别',
+    'All Control Panel Items': '所有控制面板项',
+    'Search Control Panel': '搜索控制面板',
+    'View by: ': '查看方式：',
+    'Category': '类别',
+    'Adjust your computer’s settings': '调整计算机的设置',
+    'Search Results in Control Panel': '控制面板中的搜索结果',
+    'Search Results': '搜索结果',
+    'No results found.': '找不到结果。',
+    'Manage your credentials': '管理凭据',
+    'Create a password reset disk': '创建密码重置盘',
+    'Forgotten Password Wizard': '忘记密码向导',
+    'Manage your file encryption certificates': '管理文件加密证书',
+    'Encrypting File System': '加密文件系统',
+    'Configure advanced user profile properties': '配置高级用户配置文件属性',
+    'Make changes to your user account': '更改用户帐户',
+    'Make changes to my account in PC settings': '在电脑设置中更改我的帐户',
+    'Change your account name': '更改帐户名称',
+    'Change your account type': '更改帐户类型',
+    'Manage another account': '管理其他帐户',
+    'Change User Account Control settings': '更改用户帐户控制设置',
+    'User Account Control Settings': '用户帐户控制设置',
+    'Local Account': '本地帐户',
+    'Password protected': '受密码保护',
+    'Administrator ': '管理员',
+    'Installed Updates': '已安装的更新',
+    'Installed On': '安装日期',
+    'Currently installed programs': '当前安装的程序',
+    'Uninstall or change a program': '卸载或更改程序',
+    'To uninstall a program, select it from the list and then click Uninstall, Change, or Repair.': '要卸载程序，请从列表中选择它，然后单击“卸载”、“更改”或“修复”。',
+    'Uninstall an update': '卸载更新',
+    'To uninstall an update, select it from the list and then click Uninstall or Change.': '要卸载更新，请从列表中选择它，然后单击“卸载”或“更改”。',
+    'Virtual Machine': '虚拟机',
+    'Restart required': '需要重新启动',
+    'No results': '无结果',
+    'This page could not be shown.': '无法显示此页面。',
+    'This page is not part of the lab simulator yet.': '此页面尚未包含在实验模拟器中。',
+    'The settings that labs use are under System, Network & internet, Personalization, Apps, Accounts, Time & language and Windows Update.': '实验使用的设置位于“系统”、“网络和 Internet”、“个性化”、“应用”、“帐户”、“时间和语言”和“Windows 更新”下。',
+    '*Some of these settings are managed by your organization.': '*其中某些设置由你的组织管理。',
+    'Clipboard': '剪贴板',
+    'Advanced network settings': '高级网络设置',
+    'Other users': '其他用户',
+    'Access work or school': '访问工作单位或学校',
+    'Default apps': '默认应用',
+    'Advanced options': '高级选项',
+    'Diagnostics & feedback': '诊断和反馈',
+    'Start ': '开始',
+    'Volume ': '音量',
+    'Monitors, brightness, night light, display profile': '显示器、亮度、夜灯、显示配置文件',
+    'Volume levels, output, input, sound devices': '音量级别、输出、输入、声音设备',
+    'Alerts from apps and system, do not disturb': '来自应用和系统的通知、请勿打扰',
+    'Screen and sleep': '屏幕和睡眠',
+    'Storage space, drives, configuration rules': '存储空间、驱动器、配置规则',
+    'Snap windows, desktops, task switching': '贴靠窗口、桌面、任务切换',
+    'Enable and configure Remote Desktop': '启用和配置远程桌面',
+    'Cut and copy history, sync, clear': '剪切和复制历史记录、同步、清除',
+    'Device specifications, rename PC, Windows specifications': '设备规格、重命名电脑、Windows 规格',
+    'Scale & layout': '缩放和布局',
+    'Scale': '缩放',
+    'Change the size of text, apps, and other items': '更改文本、应用和其他项目的大小',
+    'Display resolution': '显示器分辨率',
+    'Adjust the resolution to fit your connected display': '调整分辨率以适应连接的显示器',
+    'Display orientation': '显示方向',
+    'Landscape': '横向',
+    'Portrait': '纵向',
+    'The lab runs on the Microsoft Hyper-V Video adapter: resolution follows the size of the browser window.': '实验在 Microsoft Hyper-V Video 适配器上运行：分辨率随浏览器窗口大小变化。',
+    'Advanced display': '高级显示设置',
+    'Display information, refresh rate': '显示信息、刷新率',
+    'Output': '输出',
+    'Speakers': '扬声器',
+    'Get notifications from apps and other senders': '获取来自应用和其他发送者的通知',
+    'Notifications will be sent directly to notification center': '通知将直接发送到通知中心',
+    'Notifications from apps and other senders': '来自应用和其他发送者的通知',
+    'Banners, Sounds': '横幅、声音',
+    'When plugged in, turn off my screen after': '接通电源后，在以下时间后关闭屏幕',
+    'When plugged in, put my device to sleep after': '接通电源后，在以下时间后使设备进入睡眠状态',
+    '1 minute': '1 分钟',
+    '1 hour': '1 小时',
+    'Local storage': '本地存储',
+    'Storage management': '存储管理',
+    'Advanced storage settings': '高级存储设置',
+    'Disks & volumes, backup options': '磁盘和卷、备份选项',
+    'Snap windows': '贴靠窗口',
+    'Resize windows automatically or with snap layouts': '自动调整窗口大小或使用贴靠布局',
+    'Show snap layouts when I hover over a window’s maximize button': '将鼠标悬停在窗口的最大化按钮上时显示贴靠布局',
+    'Show snap layouts when I drag a window to the top of my screen': '将窗口拖到屏幕顶部时显示贴靠布局',
+    'Show my snapped windows when I hover over taskbar apps, in Task View, and when I press Alt+Tab': '将鼠标悬停在任务栏应用上、在任务视图中以及按 Alt+Tab 时显示贴靠的窗口',
+    'When I snap a window, suggest what I can snap next to it': '贴靠窗口时，建议可在其旁边贴靠的内容',
+    'When I drag a window, let me snap it without dragging all the way to the screen edge': '拖动窗口时，无需将其拖到屏幕边缘即可贴靠',
+    'Title bar window shake': '标题栏窗口抖动',
+    'When I grab a window’s title bar and shake it, minimize all other windows': '抓住窗口标题栏并抖动时，最小化所有其他窗口',
+    'Desktops': '桌面',
+    'On the taskbar, show all the open windows': '在任务栏上显示所有打开的窗口',
+    'Only on the desktop I’m using': '仅在我正在使用的桌面上',
+    'On all desktops': '在所有桌面上',
+    'Pressing Alt + Tab shows': '按 Alt + Tab 显示',
+    'Open windows only': '仅打开的窗口',
+    'Connect to and use this PC from another device using the Remote Desktop app': '使用远程桌面应用从其他设备连接并使用此电脑',
+    'Require devices to use Network Level Authentication to connect (Recommended)': '要求设备使用网络级别身份验证进行连接(推荐)',
+    'Remote Desktop port': '远程桌面端口',
+    'Remote Desktop users': '远程桌面用户',
+    'Enable Remote Desktop?': '启用远程桌面？',
+    'You’ll be able to connect to and control this PC from a remote device using a Remote Desktop client (Microsoft Remote Desktop app or Remote Desktop Connection). Remote Desktop users can control this PC.': '你将能够使用远程桌面客户端（Microsoft 远程桌面应用或远程桌面连接）从远程设备连接并控制此电脑。远程桌面用户可以控制此电脑。',
+    'Rename this PC': '重命名此电脑',
+    'Device specifications': '设备规格',
+    'Device name': '设备名称',
+    'Full device name': '设备全名',
+    'Installed RAM': '机带 RAM',
+    'Device ID': '设备 ID',
+    'Pen and touch': '笔和触控',
+    'No pen or touch input is available for this display': '此显示器不支持笔或触控输入',
+    'Related links': '相关链接',
+    'Domain or workgroup': '域或工作组',
+    'System protection': '系统保护',
+    'Advanced system settings': '高级系统设置',
+    'Windows specifications': 'Windows 规格',
+    'Edition': '版本',
+    'Installed on': '安装日期',
+    'OS build': '操作系统版本',
+    'Related': '相关',
+    'Product key and activation': '产品密钥和激活',
+    'Change product key or upgrade your edition of Windows': '更改产品密钥或升级 Windows 版本',
+    'Remote desktop': '远程桌面',
+    'Control this device from another device': '从其他设备控制此设备',
+    'Printer and other drivers, hardware properties': '打印机和其他驱动程序、硬件属性',
+    'Rename your PC': '重命名你的电脑',
+    'You can use a combination of letters, hyphens, and numbers.': '可以使用字母、连字符和数字的组合。',
+    'New PC name': '新电脑名称',
+    'Your PC name can only include letters, hyphens and numbers.': '电脑名称只能包含字母、连字符和数字。',
+    'Your PC already has this name.': '此电脑已使用该名称。',
+    'Restart your PC to apply these changes': '重新启动电脑以应用这些更改',
+    'Save your work and close any open apps before you restart.': '重新启动之前，请保存工作并关闭所有打开的应用程序。',
+    'Authentication, IP and DNS settings, metered network': '身份验证、IP 和 DNS 设置、按流量计费的网络',
+    'Proxy server for Wi-Fi and Ethernet connections': 'Wi-Fi 和以太网连接的代理服务器',
+    'View all network adapters, network reset': '查看所有网络适配器、网络重置',
+    'Public network (Recommended)': '公用网络(推荐)',
+    'Your device is not discoverable on the network.': '你的设备在网络上不可发现。',
+    'Your device is discoverable on the network.': '你的设备在网络上可发现。',
+    'Network profile type': '网络配置文件类型',
+    'IP assignment:': 'IP 分配：',
+    'DNS server assignment:': 'DNS 服务器分配：',
+    'Automatic (DHCP)': '自动(DHCP)',
+    'Link speed (Receive/Transmit):': '链接速度(接收/发送)：',
+    'Link-local IPv6 address:': '本地链接 IPv6 地址：',
+    'IPv4 DNS servers:': 'IPv4 DNS 服务器：',
+    'Primary DNS suffix:': '主 DNS 后缀：',
+    'Manufacturer:': '制造商：',
+    'Driver version:': '驱动程序版本：',
+    'Physical address (MAC):': '物理地址(MAC)：',
+    'IPv4 mask:': 'IPv4 掩码：',
+    'IPv4 gateway:': 'IPv4 网关：',
+    'More network adapter options': '更多网络适配器选项',
+    'Edit IP settings': '编辑 IP 设置',
+    'Edit DNS settings': '编辑 DNS 设置',
+    'Preferred DNS': '首选 DNS',
+    'Alternate DNS': '备用 DNS',
+    'DNS settings can be obtained automatically only when the IP address is assigned by DHCP.': '只有当 IP 地址由 DHCP 分配时，才能自动获取 DNS 设置。',
+    'View additional properties': '查看其他属性',
+    'More settings': '更多设置',
+    'Hardware and connection properties': '硬件和连接属性',
+    'Network reset': '网络重置',
+    'Reset all network adapters to factory settings': '将所有网络适配器重置为出厂设置',
+    'Windows Firewall': 'Windows 防火墙',
+    'Loading network adapters…': '正在加载网络适配器…',
+    'Configuration unavailable': '配置不可用',
+    'IP and DNS editing is not supported here. Use PowerShell for shared lab adapters.': '此处不支持编辑 IP 和 DNS。对于共享实验适配器，请使用 PowerShell。',
+    'Profile photo': '个人资料照片',
+    'Password, security key': '密码、安全密钥',
+    'Device access, work or school users': '设备访问、工作单位或学校用户',
+    'Organization resources like email, apps, and network': '电子邮件、应用和网络等组织资源',
+    'Manage local and domain accounts': '管理本地和域帐户',
+    'Ways to sign in': '登录方式',
+    'Sign in with your account’s password': '使用帐户密码登录',
+    'Your account password is set up for signing in to Windows, apps, and services': '帐户密码已设置为用于登录 Windows、应用和服务',
+    'Add other user': '添加其他用户',
+    'Add account': '添加帐户',
+    'On a domain controller, accounts are managed in Active Directory Users and Computers.': '在域控制器上，帐户在 Active Directory 用户和计算机中管理。',
+    'Local accounts are managed in Local Users and Groups.': '本地帐户在本地用户和组中管理。',
+    'Syncing...': '正在同步...',
+    'System type': '系统类型',
+    // ---- batch 4: shutdown event tracker + bugcheck screen ----
+    'Shutdown Event Tracker': '关机事件跟踪器',
+    'Why did the computer shut down unexpectedly?': '计算机为什么意外关机？',
+    'Option:': '选项：', 'Problem ID:': '问题 ID：',
+    'A comment is required for this option.': '此选项需要填写注释。',
+    'Other (Planned)': '其他（计划内）', 'Other (Unplanned)': '其他（计划外）',
+    'Hardware: Maintenance (Planned)': '硬件：维护（计划内）',
+    'Hardware: Maintenance (Unplanned)': '硬件：维护（计划外）',
+    'Hardware: Installation (Planned)': '硬件：安装（计划内）',
+    'Hardware: Installation (Unplanned)': '硬件：安装（计划外）',
+    'Operating System: Upgrade (Planned)': '操作系统：升级（计划内）',
+    'Operating System: Reconfiguration (Planned)': '操作系统：重新配置（计划内）',
+    'Operating System: Reconfiguration (Unplanned)': '操作系统：重新配置（计划外）',
+    'Operating System: Service pack (Planned)': '操作系统：Service Pack（计划内）',
+    'Operating System: Hot fix (Planned)': '操作系统：修补程序（计划内）',
+    'Operating System: Hot fix (Unplanned)': '操作系统：修补程序（计划外）',
+    'Operating System: Security fix (Planned)': '操作系统：安全修补程序（计划内）',
+    'Operating System: Security fix (Unplanned)': '操作系统：安全修补程序（计划外）',
+    'Application: Maintenance (Planned)': '应用程序：维护（计划内）',
+    'Application: Maintenance (Unplanned)': '应用程序：维护（计划外）',
+    'Application: Installation (Planned)': '应用程序：安装（计划内）',
+    'Application: Unresponsive': '应用程序：无响应',
+    'Application: Unstable': '应用程序：不稳定',
+    'Security issue': '安全问题',
+    'Loss of network connectivity (Unplanned)': '网络连接丢失（计划外）',
+    'A shutdown or restart for an unknown reason': '因未知原因关机或重新启动',
+    'Shutdown or restart for hardware maintenance (such as adding or replacing RAM)': '为硬件维护（例如添加或更换内存）而关机或重新启动',
+    'Shutdown or restart to begin or complete hardware installation': '为开始或完成硬件安装而关机或重新启动',
+    'Shutdown or restart for an operating system upgrade': '为升级操作系统而关机或重新启动',
+    'Shutdown or restart for operating system configuration change': '为更改操作系统配置而关机或重新启动',
+    'Shutdown or restart to install a service pack': '为安装 Service Pack 而关机或重新启动',
+    'Shutdown or restart to install a hot fix': '为安装修补程序而关机或重新启动',
+    'Shutdown or restart to install a security fix': '为安装安全修补程序而关机或重新启动',
+    'Shutdown or restart for application maintenance': '为应用程序维护而关机或重新启动',
+    'Shutdown or restart for application installation': '为安装应用程序而关机或重新启动',
+    'Shutdown or restart because an application stopped responding': '因应用程序停止响应而关机或重新启动',
+    'Shutdown or restart because an application behaved unpredictably': '因应用程序行为异常而关机或重新启动',
+    'Shutdown or restart because of a security issue': '因安全问题而关机或重新启动',
+    'Shutdown or restart because of a loss of network connectivity': '因网络连接丢失而关机或重新启动',
+    'Your device ran into a problem and needs to restart. We\u2019re just collecting some error info, and then we\u2019ll restart for you.':
+      '你的设备遇到问题，需要重新启动。我们只收集某些错误信息，然后为你重新启动。',
+    'For more information about this issue and possible fixes, visit https://www.windows.com/stopcode':
+      '有关此问题和可能的解决方法的详细信息，请访问 https://www.windows.com/stopcode',
+    'If you call a support person, give them this info:': '如果致电支持人员，请向他们提供以下信息：',
   };
 
   // Composite titles built by concatenation, which no whole-string entry
@@ -3268,7 +4051,58 @@
     'ANONYMOUS LOGON', 'LOCAL SERVICE', 'NETWORK SERVICE', 'SERVICE', 'BATCH',
     'DIALUP', 'REMOTE INTERACTIVE LOGON', 'This Organization', 'Backup Operators',
     'Remote Desktop Users', 'Power Users', 'Replicator', 'Account Operators',
+    'Local System', 'Local Service', 'Network Service',
     'Server Operators', 'Print Operators', 'DnsAdmins', 'DnsUpdateProxy']);
+  // Batch-2 composite strings (taskmgr / explorer / eventvwr / gpme /
+  // notepad): sentences and labels built by concatenation with a data
+  // segment (process/file/account name, count, size, date). The data
+  // segment passes through untranslated (seg() only maps known UI words
+  // and never DATA_NAMES); patternEn mirrors each rule so switching back
+  // to English restores the exact source string.
+  const UNIT_ZH = { days: '天', minutes: '分钟', seconds: '秒', characters: '个字符',
+    'passwords remembered': '个记住的密码', 'invalid logon attempts': '次无效登录尝试', logons: '次登录' };
+  const UNIT_EN = Object.fromEntries(Object.entries(UNIT_ZH).map(([en, zh]) => [zh, en]));
+  // Dictionary templates with {placeholder} slots (inspector output lines
+  // built as t('... {result}').replace(...)): once the value is filled in
+  // no whole-string entry matches, so a language switch could not
+  // re-render the line. Compile each template to a matcher in both
+  // directions; captured values pass through verbatim unless they are
+  // themselves a known UI word ('allowed' <-> '允许'), and account names
+  // / SIDs / paths are never in the dictionary as values.
+  const TEMPLATE_PATTERNS = Object.entries(ZH)
+    .filter(([en, zh]) => en.includes('{') && zh.includes('{'))
+    .map(([en, zh]) => {
+      const compile = text => {
+        const names = [];
+        const source = text.split(/(\{\w+\})/).map(part => {
+          const m = part.match(/^\{(\w+)\}$/);
+          if (m) { names.push(m[1]); return '(.+?)'; }
+          return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }).join('');
+        return { re: new RegExp('^' + source + '$'), names };
+      };
+      return { en, zh, fromEn: compile(en), fromZh: compile(zh) };
+    });
+  function templatePattern(s, toZh) {
+    for (const tpl of TEMPLATE_PATTERNS) {
+      const from = toZh ? tpl.fromEn : tpl.fromZh;
+      const m = s.match(from.re);
+      if (!m) continue;
+      const values = {};
+      from.names.forEach((name, i) => {
+        const v = m[i + 1];
+        values[name] = DATA_NAMES.has(v) ? v
+          : toZh ? (ZH[v] || v) : (EN_REVERSE[v] || v);
+      });
+      return (toZh ? tpl.zh : tpl.en).replace(/\{(\w+)\}/g,
+        (whole, name) => (name in values ? values[name] : whole));
+    }
+    return null;
+  }
+  // Reverse dictionary for template captures; EN itself is built below,
+  // after patternZh/patternEn, so keep a lazily filled twin here.
+  const EN_REVERSE = { '允许': 'allowed', '拒绝': 'denied' };
+  for (const k of Object.keys(ZH)) if (!k.includes('&') && !(ZH[k] in EN_REVERSE)) EN_REVERSE[ZH[k]] = k;
   function patternZh(s) {
     const seg = x => (DATA_NAMES.has(x) ? x : ZH[x] || x);
     if (s.startsWith('Administrator: ')) return '管理员: ' + seg(s.slice('Administrator: '.length));
@@ -3276,7 +4110,142 @@
     // name is data and passes through untranslated.
     const forTitle = (prefix, suffix) => (s.startsWith(prefix) && s.length > prefix.length
       ? seg(s.slice(prefix.length)) + suffix : null);
-    return forTitle('Advanced Security Settings for ', ' 的高级安全设置')
+    let m;
+    // --- taskmgr confirmations / dialogs ---
+    if ((m = s.match(/^Do you want to end the system process '(.+)'\?$/))) return `是否结束系统进程“${m[1]}”？`;
+    if ((m = s.match(/^Do you want to end the process tree of (.+)\?$/))) return `是否结束 ${m[1]} 的进程树？`;
+    if ((m = s.match(/^Do you want to end (.+)\?$/))) return `是否结束 ${m[1]}？`;
+    if ((m = s.match(/^Do you want to change the priority of (.+)\?$/))) return `是否更改 ${m[1]} 的优先级？`;
+    if ((m = s.match(/^Which processors are allowed to run "(.+)"\?$/))) return `允许哪些处理器运行“${m[1]}”？`;
+    if ((m = s.match(/^One or more threads of (.+) are waiting to finish network I\/O\.$/))) return `${m[1]} 的一个或多个线程正在等待完成网络 I/O。`;
+    if ((m = s.match(/^(\S+) is running normally\.$/))) return `${m[1]} 正在正常运行。`;
+    if ((m = s.match(/^Thread: (\d+)  Waiting on network I\/O$/))) return `线程：${m[1]}  正在等待网络 I/O`;
+    if ((m = s.match(/^The operation could not be completed\.\n\n([\s\S]+)$/))) return `无法完成操作。\n\n${seg(m[1])}`;
+    if ((m = s.match(/^Windows cannot find '(.+)'\. Make sure you typed the name correctly, and then try again\.$/))) return `Windows 找不到“${m[1]}”。请确保名称输入正确，然后重试。`;
+    if ((m = s.match(/^Service Host: (.+)$/))) return `服务主机：${seg(m[1])}`;
+    if ((m = s.match(/^Disk (\d+) \(([^)]*)\)$/))) return `磁盘 ${m[1]} (${m[2]})`;
+    if ((m = s.match(/^Unknown\n(\d+%)$/))) return `未知\n${m[1]}`;
+    if (s.startsWith('Ethernet\n')) return '以太网\n' + s.slice('Ethernet\n'.length);
+    if ((m = s.match(/^Resource usage since (.+) for current user account\.$/))) return `自 ${m[1]} 以来当前用户帐户的资源使用情况。`;
+    // Group header / child count: only when the label itself is a known
+    // UI word ('Apps (3)'), never for a data name ending in a count.
+    if ((m = s.match(/^(.+) \((\d+)\)$/)) && ZH[m[1]] && !DATA_NAMES.has(m[1])) return `${ZH[m[1]]} (${m[2]})`;
+    // --- explorer ---
+    if ((m = s.match(/^(.+) is not accessible\. You might not have permission to use this network resource\. Contact the administrator of this server to find out if you have access permissions\.\n\n([\s\S]+)$/)))
+      return `${m[1]} 不可访问。你可能没有权限使用此网络资源。请与此服务器的管理员联系，以了解你是否有访问权限。\n\n${m[2]}`;
+    if ((m = s.match(/^(.+) is not accessible\.\n\n([\s\S]+)$/))) return `${m[1]} 不可访问。\n\n${seg(m[2])}`;
+    if ((m = s.match(/^Windows can't find '(.+)'\. Check the spelling and try again\.$/))) return `Windows 找不到“${m[1]}”。请检查拼写，然后重试。`;
+    if ((m = s.match(/^Windows can't open this file:\n\nFile: (.+)\n\nThere is no app associated with this file type in the lab simulator\.$/)))
+      return `Windows 无法打开此文件：\n\n文件：${m[1]}\n\n实验模拟器中没有与此文件类型关联的应用。`;
+    if ((m = s.match(/^There is already a file or folder with the name "(.+)" in this location\.$/))) return `此位置已存在名为“${m[1]}”的文件或文件夹。`;
+    if ((m = s.match(/^You need permission to perform this action\.\n\n([\s\S]+)$/))) return `你需要权限才能执行此操作。\n\n${m[1]}`;
+    if ((m = s.match(/^Are you sure you want to permanently delete this (folder|file)\?\n\n([\s\S]+)$/)))
+      return `确实要永久删除此${m[1] === 'folder' ? '文件夹' : '文件'}吗？\n\n${m[2]}`;
+    if ((m = s.match(/^Are you sure you want to permanently delete these (\d+) items\?$/))) return `确实要永久删除这 ${m[1]} 个项目吗？`;
+    if ((m = s.match(/^The destination already has a (folder|file) named "(.+)"\.$/)))
+      return `目标已包含名为“${m[2]}”的${m[1] === 'folder' ? '文件夹' : '文件'}。`;
+    if ((m = s.match(/^([\d,]+) Files, ([\d,]+) Folders$/))) return `${m[1]} 个文件，${m[2]} 个文件夹`;
+    if ((m = s.match(/^(.+?) ?\(([\d,]+) bytes\)$/))) return `${m[1]}（${m[2]} 字节）`;
+    if ((m = s.match(/^(.+) free of (.+)$/))) return `${m[1]} 可用，共 ${m[2]}`;
+    if ((m = s.match(/^(\d+) items?(?: {4}(\d+) items? selected)?$/)))
+      return `${m[1]} 个项目` + (m[2] ? `    ${m[2]} 个项目被选中` : '');
+    if ((m = s.match(/^(Local Disk|DVD Drive) \(([A-Z]:)\)$/)))
+      return `${m[1] === 'Local Disk' ? '本地磁盘' : 'DVD 驱动器'} (${m[2]})`;
+    // --- notepad ---
+    if ((m = s.match(/^(\*?)(.+) - Notepad$/))) return `${m[1]}${seg(m[2])} - 记事本`;
+    if ((m = s.match(/^Do you want to save changes to (.+)\?$/))) return `是否将更改保存到 ${m[1]}？`;
+    if ((m = s.match(/^Cannot find "(.+)"$/))) return `找不到“${m[1]}”`;
+    if ((m = s.match(/^(.+)\nCannot find the (.+) file\.\n\nCheck the file name and try again\.$/)))
+      return `${m[1]}\n找不到 ${m[2]} 文件。\n\n请检查文件名，然后重试。`;
+    if ((m = s.match(/^Ln (\d+), Col (\d+)([\s\S]*)$/))) return `第 ${m[1]} 行，第 ${m[2]} 列${m[3]}`;
+    // --- eventvwr shell ---
+    if ((m = s.match(/^Filtered: ([\s\S]+?)(?:\. Number of events: ([\d,]+))?$/))) {
+      const parts = m[1].split('; ').map(p => {
+        let q;
+        if ((q = p.match(/^Log: (.+)$/))) return '日志：' + seg(q[1]);
+        if ((q = p.match(/^Levels: (.+)$/))) return '级别：' + q[1].split(', ').map(seg).join('，');
+        if ((q = p.match(/^Source: (.*)$/))) return '来源：' + q[1];
+        if ((q = p.match(/^Event ID: (.+)$/))) return '事件 ID：' + q[1];
+        return p;
+      });
+      return '已筛选：' + parts.join('；') + (m[2] ? `。事件数：${m[2]}` : '');
+    }
+    if ((m = s.match(/^Number of events: ([\d,]+)$/))) return `事件数：${m[1]}`;
+    if ((m = s.match(/^Event Properties - Event (\d+), (.+)$/))) return `事件属性 - 事件 ${m[1]}，${m[2]}`;
+    if ((m = s.match(/^Log Properties - (.+) \(Type: (.+)\)$/))) return `日志属性 - ${seg(m[1])}（类型：${seg(m[2])}）`;
+    if ((m = s.match(/^Event (\d+), (.+)$/))) return `事件 ${m[1]}，${m[2]}`;
+    if ((m = s.match(/^Do you want to save "(.+)" before clearing it\?$/))) return `清除前是否保存“${m[1]}”？`;
+    if ((m = s.match(/^Are you sure you want to delete the (saved log|custom view) "(.+)"\?$/)))
+      return `确定要删除${m[1] === 'saved log' ? '保存的日志' : '自定义视图'}“${m[2]}”吗？`;
+    if ((m = s.match(/^Critical, Error, Warning and Information events for the (.+) role\.$/)))
+      return `${m[1]} 角色的严重、错误、警告和信息事件。`;
+    // --- gpme value displays ---
+    if ((m = s.match(/^(\d+) (days|minutes|seconds|characters|passwords remembered|invalid logon attempts|logons)$/)))
+      return `${m[1]} ${UNIT_ZH[m[2]]}`;
+    if ((m = s.match(/^Because the value of (.+) is now (.+), the settings for the following items will be changed to suggested values\.$/)))
+      return `由于 ${seg(m[1])} 的值现在为 ${patternZh(m[2]) || m[2]}，以下项目设置将更改为建议值。`;
+    if ((m = s.match(/^IP Security Policies on Active Directory \((.+)\)$/))) return `Active Directory 上的 IP 安全策略 (${m[1]})`;
+    // --- batch 3: regedit / taskschd / msinfo32 / mstsc / cpl / control /
+    //     settings composites (data segments pass through untranslated) ---
+    if ((m = s.match(/^Cannot edit (.+): Error writing the value's new contents\.$/))) return `无法编辑 ${m[1]}：写入数值的新内容时出错。`;
+    if ((m = s.match(/^The object "(.+)" cannot be found\.$/))) return `找不到对象“${m[1]}”。`;
+    if ((m = s.match(/^Value name: (.+)\nValue data:$/))) return `数值名称：${m[1] === '(Default)' ? '(默认)' : m[1]}\n数值数据：`;
+    if ((m = s.match(/^Owner: (.+)$/))) return `所有者：${m[1]}`;
+    if ((m = s.match(/^(.+) \(inherited\)$/))) return `${m[1]} (继承)`;
+    if ((m = s.match(/^Cannot find (.+)\.$/))) return `找不到 ${m[1]}。`;
+    if ((m = s.match(/^(.+?)  (\d+) task\(s\)$/))) return `${m[1]}  ${m[2]} 个任务`;
+    if (/^Daily \d{2}:\d{2}( \(disabled\))?(; Daily \d{2}:\d{2}( \(disabled\))?)*$/.test(s))
+      return s.split('; ').map(p => p.replace(/^Daily /, '每天 ').replace(/ \(disabled\)$/, ' (已禁用)')).join('; ');
+    if ((m = s.match(/^Daily at (\d{2}:\d{2}) — (Enabled|Disabled)$/))) return `每天 ${m[1]} — ${ZH[m[2]]}`;
+    if ((m = s.match(/^Run as (.+), LogonType (\w+), RunLevel (\w+)$/))) return `以 ${m[1]} 运行，LogonType ${m[2]}，RunLevel ${m[3]}`;
+    if ((m = s.match(/^Start a program: (.*) \(Start in: (.*)\)$/))) return `启动程序：${m[1]}（起始于：${m[2]}）`;
+    if ((m = s.match(/^Allow task to be run on demand: (Yes|No)$/))) return `允许按需运行任务：${ZH[m[1]]}`;
+    if ((m = s.match(/^If the task is already running, then the following rule applies: (.+)$/))) return `如果此任务已经运行，则适用以下规则：${m[1]}`;
+    if ((m = s.match(/^Enabled: (Yes|No)$/))) return `已启用：${ZH[m[1]]}`;
+    if ((m = s.match(/^Do you want to delete this task\?\n(.+)$/))) return `是否删除此任务？\n${m[1]}`;
+    if ((m = s.match(/^(.+) Build (\d+)$/))) return `${m[1]} 内部版本 ${m[2]}`;
+    if ((m = s.match(/^(.+) ~(\d+) Mhz, (\d+) Core\(s\), (\d+) Logical Processor\(s\)$/))) return `${m[1]} ~${m[2]} Mhz，${m[3]} 个内核，${m[4]} 个逻辑处理器`;
+    if ((m = s.match(/^(\S+)  (\S+)  ID=(\d+)  State=(\S+)  LogonTime=(.+)$/))) return `${m[1]}  ${m[2]}  ID=${m[3]}  状态=${m[4]}  登录时间=${m[5]}`;
+    if ((m = s.match(/^Reconnected to session (\d+) \(same logon session\)\.$/))) return `已重新连接到会话 ${m[1]}（同一登录会话）。`;
+    if ((m = s.match(/^Connected: (\S+) session (\d+) \(RemoteInteractive, type 10\)\.$/))) return `已连接：${m[1]} 会话 ${m[2]}（RemoteInteractive，类型 10）。`;
+    if ((m = s.match(/^Connection failed: (.+)$/))) return `连接失败：${seg(m[1])}`;
+    if ((m = s.match(/^(.+) is not available in the lab simulator\.$/))) return `${seg(m[1])} 在实验模拟器中不可用。`;
+    if ((m = s.match(/^Primary DNS suffix of this computer:\n(.*)\n\nNetBIOS computer name:\n(.*)$/))) return `此计算机的主 DNS 后缀：\n${m[1]}\n\nNetBIOS 计算机名：\n${m[2]}`;
+    if ((m = s.match(/^This computer is already joined to (.+)\.$/))) return `此计算机已加入 ${m[1]}。`;
+    if ((m = s.match(/^Enter an account authorized to join computers to (.+)\.$/))) return `输入有权将计算机加入 ${m[1]} 的帐户。`;
+    if ((m = s.match(/^Welcome to the (.+) domain\.$/))) return `欢迎加入 ${m[1]} 域。`;
+    if ((m = s.match(/^Welcome to the (.+) workgroup\.$/))) return `欢迎加入 ${m[1]} 工作组。`;
+    if ((m = s.match(/^Enter Domain credentials authorized to remove this computer from (.+)\.$/))) return `输入有权将此计算机从 ${m[1]} 中删除的域凭据。`;
+    if ((m = s.match(/^This computer has left the (.+) domain and joined the (.+) workgroup\.$/))) return `此计算机已退出 ${m[1]} 域并加入 ${m[2]} 工作组。`;
+    if ((m = s.match(/^(.+\\Administrator) already has access\.$/))) return `${m[1]} 已具有访问权限。`;
+    if ((m = s.match(/^User variables for (.+)$/))) return `${m[1]} 的用户变量`;
+    if ((m = s.match(/^Date: (.+)\nTime: (.+)$/))) return `日期：${m[1]}\n时间：${m[2]}`;
+    if ((m = s.match(/^Error: (.+)$/))) return `错误：${seg(m[1])}`;
+    if ((m = s.match(/^Search Results for "(.+)"$/))) return `“${m[1]}”的搜索结果`;
+    if ((m = s.match(/^(\s*)Total size: (.+)$/))) return `${m[1]}总大小：${m[2]}`;
+    if ((m = s.match(/^(\d+) programs installed$/))) return `已安装 ${m[1]} 个程序`;
+    if ((m = s.match(/^Are you sure you want to uninstall (.+)\?$/))) return `确定要卸载 ${m[1]} 吗？`;
+    if ((m = s.match(/^(Security Update|Update) for Microsoft Windows \((.+)\)$/))) return `适用于 Microsoft Windows 的${m[1] === 'Security Update' ? '安全更新' : '更新'} (${m[2]})`;
+    if ((m = s.match(/^Last checked: (.+)$/))) return `上次检查时间：${m[1] === 'Never' ? '从不' : m[1].replace(/^Today, /, '今天，')}`;
+    if ((m = s.match(/^(.+) \(Recommended\)$/))) return `${m[1]}（推荐）`;
+    if ((m = s.match(/^(.+) used of (.+) · (.+) free$/))) return `已用 ${m[1]}，共 ${m[2]} · 可用 ${m[3]}`;
+    if ((m = s.match(/^Use this PC name to connect from your remote device: (.+)$/))) return `使用此电脑名称从远程设备连接：${m[1]}`;
+    if ((m = s.match(/^This PC will be renamed to (.+) after you restart\.$/))) return `重新启动后，此电脑将重命名为 ${m[1]}。`;
+    if ((m = s.match(/^Current PC name: (.+)$/))) return `当前电脑名称：${m[1]}`;
+    if ((m = s.match(/^Rename this PC from (.+) to (.+)\.$/))) return `将此电脑从 ${m[1]} 重命名为 ${m[2]}。`;
+    if ((m = s.match(/^The address (.+) is not a valid DNS server address\.$/))) return `地址 ${m[1]} 不是有效的 DNS 服务器地址。`;
+    if ((m = s.match(/^(Enabled|Disabled) · IP: (.+) · DNS: (.+)$/)))
+      return `${ZH[m[1]]} · IP：${m[2] === 'None' ? '无' : m[2]} · DNS：${m[3] === 'None' ? '无' : m[3]}`;
+    if ((m = s.match(/^(.+) · (Connected|No internet)$/))) return `${m[1]} · ${ZH[m[2]]}`;
+    if ((m = s.match(/^Ethernet (\d+)$/))) return `以太网 ${m[1]}`;
+    if ((m = s.match(/^(\d+)% complete$/))) return `已完成 ${m[1]}%`;
+    if ((m = s.match(/^Stop code: (.+)$/))) return `终止代码：${m[1]}`;
+    if ((m = s.match(/^Choose a reason that best describes why you want to (restart|shut down) this computer$/)))
+      return `选择最能说明你要${m[1] === 'restart' ? '重新启动' : '关闭'}此计算机的原因`;
+    if ((m = s.match(/^The previous system shutdown at (.+) on (.+) was unexpected\.$/)))
+      return `上一次系统关机（${m[2]} ${m[1]}）是意外的。`;
+    return templatePattern(s, true)
+      ?? forTitle('Advanced Security Settings for ', ' 的高级安全设置')
       ?? forTitle('Permission Entry for ', ' 的权限条目')
       ?? forTitle('Auditing Entry for ', ' 的审核条目')
       ?? forTitle('Permissions for ', ' 的权限')
@@ -3290,13 +4259,140 @@
   }
 
   // Reverse of patternZh, for switching an already-rendered composite
-  // title back to English.
+  // string back to English.
   function patternEn(part) {
     const seg = x => (DATA_NAMES.has(x) ? x : EN[x] || x);
     if (part.startsWith('管理员: ')) return 'Administrator: ' + seg(part.slice('管理员: '.length));
     const suffix = (zh, en) => (part.endsWith(zh) && part.length > zh.length
       ? en(seg(part.slice(0, -zh.length))) : null);
-    return suffix(' 的高级安全设置', n => 'Advanced Security Settings for ' + n)
+    let m;
+    if ((m = part.match(/^是否结束系统进程“(.+)”？$/))) return `Do you want to end the system process '${m[1]}'?`;
+    if ((m = part.match(/^是否结束 (.+) 的进程树？$/))) return `Do you want to end the process tree of ${m[1]}?`;
+    if ((m = part.match(/^是否结束 (.+)？$/))) return `Do you want to end ${m[1]}?`;
+    if ((m = part.match(/^是否更改 (.+) 的优先级？$/))) return `Do you want to change the priority of ${m[1]}?`;
+    if ((m = part.match(/^允许哪些处理器运行“(.+)”？$/))) return `Which processors are allowed to run "${m[1]}"?`;
+    if ((m = part.match(/^(.+) 的一个或多个线程正在等待完成网络 I\/O。$/))) return `One or more threads of ${m[1]} are waiting to finish network I/O.`;
+    if ((m = part.match(/^(\S+) 正在正常运行。$/))) return `${m[1]} is running normally.`;
+    if ((m = part.match(/^线程：(\d+)  正在等待网络 I\/O$/))) return `Thread: ${m[1]}  Waiting on network I/O`;
+    if ((m = part.match(/^无法完成操作。\n\n([\s\S]+)$/))) return `The operation could not be completed.\n\n${seg(m[1])}`;
+    if ((m = part.match(/^Windows 找不到“(.+)”。请确保名称输入正确，然后重试。$/))) return `Windows cannot find '${m[1]}'. Make sure you typed the name correctly, and then try again.`;
+    if ((m = part.match(/^服务主机：(.+)$/))) return `Service Host: ${seg(m[1])}`;
+    if ((m = part.match(/^磁盘 (\d+) \(([^)]*)\)$/))) return `Disk ${m[1]} (${m[2]})`;
+    if ((m = part.match(/^未知\n(\d+%)$/))) return `Unknown\n${m[1]}`;
+    if (part.startsWith('以太网\n')) return 'Ethernet\n' + part.slice('以太网\n'.length);
+    if ((m = part.match(/^自 (.+) 以来当前用户帐户的资源使用情况。$/))) return `Resource usage since ${m[1]} for current user account.`;
+    if ((m = part.match(/^(.+) \((\d+)\)$/)) && EN[m[1]]) return `${({ '应用': 'Apps', '后台进程': 'Background processes', 'Windows 进程': 'Windows processes' })[m[1]] || EN[m[1]]} (${m[2]})`;
+    if ((m = part.match(/^(.+) 不可访问。你可能没有权限使用此网络资源。请与此服务器的管理员联系，以了解你是否有访问权限。\n\n([\s\S]+)$/)))
+      return `${m[1]} is not accessible. You might not have permission to use this network resource. Contact the administrator of this server to find out if you have access permissions.\n\n${m[2]}`;
+    if ((m = part.match(/^(.+) 不可访问。\n\n([\s\S]+)$/))) return `${m[1]} is not accessible.\n\n${seg(m[2])}`;
+    if ((m = part.match(/^Windows 找不到“(.+)”。请检查拼写，然后重试。$/))) return `Windows can't find '${m[1]}'. Check the spelling and try again.`;
+    if ((m = part.match(/^Windows 无法打开此文件：\n\n文件：(.+)\n\n实验模拟器中没有与此文件类型关联的应用。$/)))
+      return `Windows can't open this file:\n\nFile: ${m[1]}\n\nThere is no app associated with this file type in the lab simulator.`;
+    if ((m = part.match(/^此位置已存在名为“(.+)”的文件或文件夹。$/))) return `There is already a file or folder with the name "${m[1]}" in this location.`;
+    if ((m = part.match(/^你需要权限才能执行此操作。\n\n([\s\S]+)$/))) return `You need permission to perform this action.\n\n${m[1]}`;
+    if ((m = part.match(/^确实要永久删除此(文件夹|文件)吗？\n\n([\s\S]+)$/)))
+      return `Are you sure you want to permanently delete this ${m[1] === '文件夹' ? 'folder' : 'file'}?\n\n${m[2]}`;
+    if ((m = part.match(/^确实要永久删除这 (\d+) 个项目吗？$/))) return `Are you sure you want to permanently delete these ${m[1]} items?`;
+    if ((m = part.match(/^目标已包含名为“(.+)”的(文件夹|文件)。$/)))
+      return `The destination already has a ${m[2] === '文件夹' ? 'folder' : 'file'} named "${m[1]}".`;
+    if ((m = part.match(/^([\d,]+) 个文件，([\d,]+) 个文件夹$/))) return `${m[1]} Files, ${m[2]} Folders`;
+    if ((m = part.match(/^(.+)（([\d,]+) 字节）$/))) return `${m[1]} (${m[2]} bytes)`;
+    if ((m = part.match(/^(.+) 可用，共 (.+)$/))) return `${m[1]} free of ${m[2]}`;
+    if ((m = part.match(/^(\d+) 个项目(?: {4}(\d+) 个项目被选中)?$/)))
+      return `${m[1]} item${m[1] === '1' ? '' : 's'}` + (m[2] ? `    ${m[2]} item${m[2] === '1' ? '' : 's'} selected` : '');
+    if ((m = part.match(/^(本地磁盘|DVD 驱动器) \(([A-Z]:)\)$/)))
+      return `${m[1] === '本地磁盘' ? 'Local Disk' : 'DVD Drive'} (${m[2]})`;
+    if ((m = part.match(/^(\*?)(.+) - 记事本$/))) return `${m[1]}${seg(m[2])} - Notepad`;
+    if ((m = part.match(/^是否将更改保存到 (.+)？$/))) return `Do you want to save changes to ${m[1]}?`;
+    if ((m = part.match(/^找不到“(.+)”$/))) return `Cannot find "${m[1]}"`;
+    if ((m = part.match(/^(.+)\n找不到 (.+) 文件。\n\n请检查文件名，然后重试。$/)))
+      return `${m[1]}\nCannot find the ${m[2]} file.\n\nCheck the file name and try again.`;
+    if ((m = part.match(/^第 (\d+) 行，第 (\d+) 列([\s\S]*)$/))) return `Ln ${m[1]}, Col ${m[2]}${m[3]}`;
+    if ((m = part.match(/^已筛选：([\s\S]+?)(?:。事件数：([\d,]+))?$/))) {
+      const parts = m[1].split('；').map(p => {
+        let q;
+        if ((q = p.match(/^日志：(.+)$/))) return 'Log: ' + seg(q[1]);
+        if ((q = p.match(/^级别：(.+)$/))) return 'Levels: ' + q[1].split('，').map(seg).join(', ');
+        if ((q = p.match(/^来源：(.*)$/))) return 'Source: ' + q[1];
+        if ((q = p.match(/^事件 ID：(.+)$/))) return 'Event ID: ' + q[1];
+        return p;
+      });
+      return 'Filtered: ' + parts.join('; ') + (m[2] ? `. Number of events: ${m[2]}` : '');
+    }
+    if ((m = part.match(/^事件数：([\d,]+)$/))) return `Number of events: ${m[1]}`;
+    if ((m = part.match(/^事件属性 - 事件 (\d+)，(.+)$/))) return `Event Properties - Event ${m[1]}, ${m[2]}`;
+    if ((m = part.match(/^日志属性 - (.+)（类型：(.+)）$/))) return `Log Properties - ${seg(m[1])} (Type: ${m[2] === '管理' ? 'Administrative' : seg(m[2])})`;
+    if ((m = part.match(/^事件 (\d+)，(.+)$/))) return `Event ${m[1]}, ${m[2]}`;
+    if ((m = part.match(/^清除前是否保存“(.+)”？$/))) return `Do you want to save "${m[1]}" before clearing it?`;
+    if ((m = part.match(/^确定要删除(保存的日志|自定义视图)“(.+)”吗？$/)))
+      return `Are you sure you want to delete the ${m[1] === '保存的日志' ? 'saved log' : 'custom view'} "${m[2]}"?`;
+    if ((m = part.match(/^(.+) 角色的严重、错误、警告和信息事件。$/)))
+      return `Critical, Error, Warning and Information events for the ${m[1]} role.`;
+    if ((m = part.match(/^(\d+) (天|分钟|秒|个字符|个记住的密码|次无效登录尝试|次登录)$/)))
+      return `${m[1]} ${UNIT_EN[m[2]]}`;
+    if ((m = part.match(/^由于 (.+) 的值现在为 (.+)，以下项目设置将更改为建议值。$/)))
+      return `Because the value of ${seg(m[1])} is now ${patternEn(m[2]) || m[2]}, the settings for the following items will be changed to suggested values.`;
+    if ((m = part.match(/^Active Directory 上的 IP 安全策略 \((.+)\)$/))) return `IP Security Policies on Active Directory (${m[1]})`;
+    // --- batch 3 reverse ---
+    if ((m = part.match(/^无法编辑 (.+)：写入数值的新内容时出错。$/))) return `Cannot edit ${m[1]}: Error writing the value's new contents.`;
+    if ((m = part.match(/^找不到对象“(.+)”。$/))) return `The object "${m[1]}" cannot be found.`;
+    if ((m = part.match(/^数值名称：(.+)\n数值数据：$/))) return `Value name: ${m[1] === '(默认)' ? '(Default)' : m[1]}\nValue data:`;
+    if ((m = part.match(/^所有者：(.+)$/))) return `Owner: ${m[1]}`;
+    if ((m = part.match(/^(.+) \(继承\)$/))) return `${m[1]} (inherited)`;
+    if ((m = part.match(/^找不到 (.+)。$/))) return `Cannot find ${m[1]}.`;
+    if ((m = part.match(/^(.+?)  (\d+) 个任务$/))) return `${m[1]}  ${m[2]} task(s)`;
+    if (/^每天 \d{2}:\d{2}( \(已禁用\))?(; 每天 \d{2}:\d{2}( \(已禁用\))?)*$/.test(part))
+      return part.split('; ').map(p => p.replace(/^每天 /, 'Daily ').replace(/ \(已禁用\)$/, ' (disabled)')).join('; ');
+    if ((m = part.match(/^每天 (\d{2}:\d{2}) — (已启用|已禁用)$/))) return `Daily at ${m[1]} — ${m[2] === '已启用' ? 'Enabled' : 'Disabled'}`;
+    if ((m = part.match(/^以 (.+) 运行，LogonType (\w+)，RunLevel (\w+)$/))) return `Run as ${m[1]}, LogonType ${m[2]}, RunLevel ${m[3]}`;
+    if ((m = part.match(/^启动程序：(.*)（起始于：(.*)）$/))) return `Start a program: ${m[1]} (Start in: ${m[2]})`;
+    if ((m = part.match(/^允许按需运行任务：(是|否)$/))) return `Allow task to be run on demand: ${m[1] === '是' ? 'Yes' : 'No'}`;
+    if ((m = part.match(/^如果此任务已经运行，则适用以下规则：(.+)$/))) return `If the task is already running, then the following rule applies: ${m[1]}`;
+    if ((m = part.match(/^已启用：(是|否)$/))) return `Enabled: ${m[1] === '是' ? 'Yes' : 'No'}`;
+    if ((m = part.match(/^是否删除此任务？\n(.+)$/))) return `Do you want to delete this task?\n${m[1]}`;
+    if ((m = part.match(/^(.+) 内部版本 (\d+)$/))) return `${m[1]} Build ${m[2]}`;
+    if ((m = part.match(/^(.+) ~(\d+) Mhz，(\d+) 个内核，(\d+) 个逻辑处理器$/))) return `${m[1]} ~${m[2]} Mhz, ${m[3]} Core(s), ${m[4]} Logical Processor(s)`;
+    if ((m = part.match(/^(\S+)  (\S+)  ID=(\d+)  状态=(\S+)  登录时间=(.+)$/))) return `${m[1]}  ${m[2]}  ID=${m[3]}  State=${m[4]}  LogonTime=${m[5]}`;
+    if ((m = part.match(/^已重新连接到会话 (\d+)（同一登录会话）。$/))) return `Reconnected to session ${m[1]} (same logon session).`;
+    if ((m = part.match(/^已连接：(\S+) 会话 (\d+)（RemoteInteractive，类型 10）。$/))) return `Connected: ${m[1]} session ${m[2]} (RemoteInteractive, type 10).`;
+    if ((m = part.match(/^连接失败：(.+)$/))) return `Connection failed: ${seg(m[1])}`;
+    if ((m = part.match(/^(.+) 在实验模拟器中不可用。$/))) return `${seg(m[1])} is not available in the lab simulator.`;
+    if ((m = part.match(/^此计算机的主 DNS 后缀：\n(.*)\n\nNetBIOS 计算机名：\n(.*)$/))) return `Primary DNS suffix of this computer:\n${m[1]}\n\nNetBIOS computer name:\n${m[2]}`;
+    if ((m = part.match(/^此计算机已加入 (.+)。$/))) return `This computer is already joined to ${m[1]}.`;
+    if ((m = part.match(/^输入有权将计算机加入 (.+) 的帐户。$/))) return `Enter an account authorized to join computers to ${m[1]}.`;
+    if ((m = part.match(/^欢迎加入 (.+) 域。$/))) return `Welcome to the ${m[1]} domain.`;
+    if ((m = part.match(/^欢迎加入 (.+) 工作组。$/))) return `Welcome to the ${m[1]} workgroup.`;
+    if ((m = part.match(/^输入有权将此计算机从 (.+) 中删除的域凭据。$/))) return `Enter Domain credentials authorized to remove this computer from ${m[1]}.`;
+    if ((m = part.match(/^此计算机已退出 (.+) 域并加入 (.+) 工作组。$/))) return `This computer has left the ${m[1]} domain and joined the ${m[2]} workgroup.`;
+    if ((m = part.match(/^(.+\\Administrator) 已具有访问权限。$/))) return `${m[1]} already has access.`;
+    if ((m = part.match(/^(.+) 的用户变量$/))) return `User variables for ${m[1]}`;
+    if ((m = part.match(/^日期：(.+)\n时间：(.+)$/))) return `Date: ${m[1]}\nTime: ${m[2]}`;
+    if ((m = part.match(/^错误：(.+)$/))) return `Error: ${seg(m[1])}`;
+    if ((m = part.match(/^“(.+)”的搜索结果$/))) return `Search Results for "${m[1]}"`;
+    if ((m = part.match(/^(\s*)总大小：(.+)$/))) return `${m[1]}Total size: ${m[2]}`;
+    if ((m = part.match(/^已安装 (\d+) 个程序$/))) return `${m[1]} programs installed`;
+    if ((m = part.match(/^确定要卸载 (.+) 吗？$/))) return `Are you sure you want to uninstall ${m[1]}?`;
+    if ((m = part.match(/^适用于 Microsoft Windows 的(安全更新|更新) \((.+)\)$/))) return `${m[1] === '安全更新' ? 'Security Update' : 'Update'} for Microsoft Windows (${m[2]})`;
+    if ((m = part.match(/^上次检查时间：(.+)$/))) return `Last checked: ${m[1] === '从不' ? 'Never' : m[1].replace(/^今天，/, 'Today, ')}`;
+    if ((m = part.match(/^(.+)（推荐）$/))) return `${m[1]} (Recommended)`;
+    if ((m = part.match(/^已用 (.+)，共 (.+) · 可用 (.+)$/))) return `${m[1]} used of ${m[2]} · ${m[3]} free`;
+    if ((m = part.match(/^使用此电脑名称从远程设备连接：(.+)$/))) return `Use this PC name to connect from your remote device: ${m[1]}`;
+    if ((m = part.match(/^重新启动后，此电脑将重命名为 (.+)。$/))) return `This PC will be renamed to ${m[1]} after you restart.`;
+    if ((m = part.match(/^当前电脑名称：(.+)$/))) return `Current PC name: ${m[1]}`;
+    if ((m = part.match(/^将此电脑从 (.+) 重命名为 (.+)。$/))) return `Rename this PC from ${m[1]} to ${m[2]}.`;
+    if ((m = part.match(/^地址 (.+) 不是有效的 DNS 服务器地址。$/))) return `The address ${m[1]} is not a valid DNS server address.`;
+    if ((m = part.match(/^(已启用|已禁用) · IP：(.+) · DNS：(.+)$/)))
+      return `${m[1] === '已启用' ? 'Enabled' : 'Disabled'} · IP: ${m[2] === '无' ? 'None' : m[2]} · DNS: ${m[3] === '无' ? 'None' : m[3]}`;
+    if ((m = part.match(/^(.+) · (已连接|无 Internet)$/))) return `${m[1]} · ${m[2] === '已连接' ? 'Connected' : 'No internet'}`;
+    if ((m = part.match(/^以太网 (\d+)$/))) return `Ethernet ${m[1]}`;
+    if ((m = part.match(/^已完成 (\d+)%$/))) return `${m[1]}% complete`;
+    if ((m = part.match(/^终止代码：(.+)$/))) return `Stop code: ${m[1]}`;
+    if ((m = part.match(/^选择最能说明你要(重新启动|关闭)此计算机的原因$/)))
+      return `Choose a reason that best describes why you want to ${m[1] === '重新启动' ? 'restart' : 'shut down'} this computer`;
+    if ((m = part.match(/^上一次系统关机（(\S+) (.+)）是意外的。$/)))
+      return `The previous system shutdown at ${m[2]} on ${m[1]} was unexpected.`;
+    return templatePattern(part, false)
+      ?? suffix(' 的高级安全设置', n => 'Advanced Security Settings for ' + n)
       ?? suffix(' 的权限条目', n => 'Permission Entry for ' + n)
       ?? suffix(' 的审核条目', n => 'Auditing Entry for ' + n)
       ?? suffix(' 的权限', n => 'Permissions for ' + n)
@@ -3400,6 +4496,18 @@
       const parts = core.split(/\s*·\s*/);
       const out = parts.map(one);
       if (out.every(p => p != null)) return m[1] + out.join(' · ') + m[3];
+    }
+    if (core.includes('\n')) {
+      let changed = false;
+      const out = core.split('\n').map(line => {
+        const lm = line.match(/^(\s*)([\s\S]*?)(\s*)$/);
+        if (!lm[2]) return line;
+        const next = one(lm[2]);
+        if (next == null || next === lm[2]) return line;
+        changed = true;
+        return lm[1] + next + lm[3];
+      });
+      if (changed) return m[1] + out.join('\n') + m[3];
     }
     return null;
   }
@@ -3600,8 +4708,27 @@
     if (document.documentElement) document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
   }
 
+  const langListeners = new Set();
   WS.i18n = {
     t,
+    // Re-render hooks for surfaces whose text is built from live data
+    // (event message pane, explorer known-folder names): called after
+    // refreshDom on every language switch. Returns an unsubscribe fn;
+    // listeners must be pure re-renders (no side effects / re-running
+    // demos) and should unsubscribe once their surface is gone.
+    onChange(fn) {
+      langListeners.add(fn);
+      return () => langListeners.delete(fn);
+    },
+    // Register a pure re-render for a surface element; unsubscribes
+    // itself once the element leaves the document.
+    rerenderOnChange(el, fn) {
+      const off = WS.i18n.onChange(() => {
+        if (el && el.isConnected === false) { off(); return; }
+        fn();
+      });
+      return off;
+    },
     has,
     isDataName: name => DATA_NAMES.has(name),
     lang: () => lang,
@@ -3618,6 +4745,9 @@
       lang = target;
       try { localStorage.setItem(KEY, lang); } catch (e) { /* ignore */ }
       refreshDom(document);
+      for (const fn of [...langListeners]) {
+        try { fn(lang); } catch (e) { /* one surface must not block the rest */ }
+      }
       if (WS.bus && typeof WS.bus.emit === 'function') {
         WS.bus.emit('i18n:changed', lang);
       }

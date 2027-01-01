@@ -109,6 +109,6 @@ describe('local SAM check (Lab 01)', () => {
     const task = WINDOWS_USERS_GROUPS_LAB.tasks.find(candidate => candidate.id === 'create-alice')!;
     const result = await evaluateCheckRule(task.check, { lab, capabilities: ['local-sam'] });
     expect(result.passed).toBe(false);
-    expect(result.items[0].detail).toContain('no local SAM');
+    expect(result.items[0].detail).toContain('没有本地 SAM');
   });
 });

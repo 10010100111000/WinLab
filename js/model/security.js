@@ -282,7 +282,7 @@
       const problem = await verify(userIn.value.trim(), passIn.value);
       busy = false;
       if (!problem) { frame.close(true); return; }
-      error.textContent = problem;
+      error.textContent = WS.i18n ? WS.i18n.t(problem) : problem;
       passIn.value = '';
       syncYes();
       passIn.focus();

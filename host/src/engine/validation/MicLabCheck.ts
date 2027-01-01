@@ -60,8 +60,8 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.mic');
   if (!machine || !snap || !snap.audit || !snap.tree) {
-    item('WS01 MIC state is available', false,
-      'Log on to WS01 and run whoami /groups first.');
+    item('WS01 MIC 状态可用', false,
+      '先登录 WS01 并运行 whoami /groups。');
     return done();
   }
   const audit = snap.audit;
@@ -89,95 +89,95 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
     did(action, null, file, ok, a => a.probe === probeName);
 
   if (mode === 'identity') {
-    item('labadmin filtered token is Medium with Administrators deny-only (whoami /user + /groups)',
+    item('labadmin 筛选令牌为 Medium 且 Administrators 仅拒绝（whoami /user + /groups）',
       whoami('Medium', false, '/user') && whoami('Medium', false, '/groups')
       && audit.some(a => a.action === 'whoami' && a.integrityLevel === 'Medium'
         && (a.detail || '').includes('/groups')
         && (a.denyOnlySids ?? []).some(s => same(s, ADMIN))),
-      'Run whoami /user and whoami /groups in the normal labadmin window.');
-    item('labadmin elevated token is High with the same user SID (whoami /user + /groups)',
+      '在普通 labadmin 窗口运行 whoami /user 与 whoami /groups。');
+    item('labadmin 提升令牌为 High 且用户 SID 相同（whoami /user + /groups）',
       whoami('High', true, '/user') && whoami('High', true, '/groups'),
-      'Elevate with Start-Process powershell -Verb RunAs and run whoami /user + /groups again.');
+      '用 Start-Process powershell -Verb RunAs 提升，再运行 whoami /user + /groups。');
   } else if (mode === 'processes') {
     const tokens = snap.demos?.tokens ?? [];
-    item('alice Low teaching token recorded (RID 4096, alice SID)',
+    item('alice Low 教学令牌已记录（RID 4096，alice SID）',
       tokens.some(t => same(t.sid, alice?.sid) && t.integrityLevel === 'Low' && t.integrityRid === 4096),
-      'Open mic-probe and click Show tokens / UIPI.');
-    item('alice Medium and desktop tokens recorded for contrast',
+      '打开 mic-probe 并点击“显示令牌 / UIPI”。');
+    item('alice Medium 与桌面令牌已记录以供对照',
       tokens.some(t => same(t.sid, alice?.sid) && t.integrityLevel === 'Medium' && t.integrityRid === 8192)
       && tokens.length >= 3,
-      'Open mic-probe and click Show tokens / UIPI.');
-    item('labadmin Medium and High whoami /groups facts recorded',
+      '打开 mic-probe 并点击“显示令牌 / UIPI”。');
+    item('labadmin Medium 与 High whoami /groups 事实已记录',
       whoami('Medium', false, '/groups') && whoami('High', true, '/groups'),
-      'Run whoami /groups in both labadmin windows.');
-    item('Get-Process observed a real PowerShell process (PID/SessionId)',
+      '在两个 labadmin 窗口运行 whoami /groups。');
+    item('Get-Process 观察到真实 PowerShell 进程（PID/SessionId）',
       audit.some(a => a.action === 'get-process' && a.ok
         && (a.processes ?? []).some(pr => /powershell/i.test(pr.image) && pr.pid > 0)),
-      'Run Get-Process -Id $PID in a PowerShell window.');
+      '在 PowerShell 窗口运行 Get-Process -Id $PID。');
   } else if (mode === 'label-location') {
-    item('five teaching labels: Low/Medium/High/High+NR/unlabeled',
+    item('五个教学标签：Low/Medium/High/High+NR/无标签',
       labelOf('low.txt') === 'Low' && labelOf('medium.txt') === 'Medium'
       && labelOf('high.txt') === 'High' && policyOf('high.txt') === 1
       && labelOf('private.txt') === 'High' && policyOf('private.txt') === 3
       && labelOf('unlabeled.txt') === null,
-      'The fixture labels are not in their initial state; reset the lab if they were changed.');
-    item('same DACL (alice Modify) on the five files',
+      '预置标签不在初始状态；若已被改请重置实验。');
+    item('五个文件 DACL 相同（alice“修改”）',
       ['low.txt', 'medium.txt', 'high.txt', 'private.txt', 'unlabeled.txt']
         .every(f => aliceRights(f) === 'M'),
-      'alice should hold Modify on all five teaching files.');
-    item('all five descriptors inspected (icacls / Get-Acl per file)',
+      'alice 应在全部五个教学文件上持有“修改”。');
+    item('已查看全部五个描述符（每文件 icacls / Get-Acl）',
       ['low.txt', 'medium.txt', 'high.txt', 'private.txt', 'unlabeled.txt']
         .every(f => did('get-acl', null, f, true)),
-      'Run icacls on each of low/medium/high/private/unlabeled.txt.');
+      '对 low/medium/high/private/unlabeled.txt 逐个运行 icacls。');
   } else if (mode === 'no-write-up') {
-    item('alice (Medium) reads high.txt but append is denied by NW',
+    item('alice（Medium）读 high.txt 但追加被 NW 拒绝',
       did('read', 'alice', 'high.txt', true, a => a.integrityLevel === 'Medium')
       && did('write', 'alice', 'high.txt', false, a => a.integrityLevel === 'Medium'),
-      'In alice PowerShell: Get-Content high.txt, then Add-Content high.txt.');
-    item('elevated labadmin (High) appends high.txt',
+      '在 alice PowerShell：Get-Content high.txt，然后 Add-Content high.txt。');
+    item('提升 labadmin（High）向 high.txt 追加',
       did('write', 'labadmin', 'high.txt', true, a => a.integrityLevel === 'High'),
-      'Append high.txt from the elevated window.');
-    item('alice Low probe reads Low/Medium/High/unlabeled (NW does not block read)',
+      '从提升窗口向 high.txt 追加。');
+    item('alice Low 探针读 Low/Medium/High/无标签（NW 不阻止读取）',
       ['low.txt', 'medium.txt', 'high.txt', 'unlabeled.txt']
         .every(f => probe('probe-read', f, true)),
-      'Open mic-probe and click Run alice Low probe.');
-    item('alice Low probe read of private.txt denied by NR',
+      '打开 mic-probe 并点击“运行 alice Low 探针”。');
+    item('alice Low 探针读 private.txt 被 NR 拒绝',
       probe('probe-read', 'private.txt', false),
-      'Open mic-probe and click Run alice Low probe.');
-    item('alice Low probe appends only low.txt; Medium/High/unlabeled denied',
+      '打开 mic-probe 并点击“运行 alice Low 探针”。');
+    item('alice Low 探针仅追加 low.txt；Medium/High/无标签被拒绝',
       probe('probe-write', 'low.txt', true)
       && probe('probe-write', 'medium.txt', false)
       && probe('probe-write', 'high.txt', false)
       && probe('probe-write', 'unlabeled.txt', false),
-      'Open mic-probe and click Run alice Low probe.');
+      '打开 mic-probe 并点击“运行 alice Low 探针”。');
   } else if (mode === 'no-read-execute') {
-    item('alice (Medium) read of private.txt (High NW+NR) is denied',
+    item('alice（Medium）读 private.txt（High NW+NR）被拒绝',
       did('read', 'alice', 'private.txt', false, a => a.integrityLevel === 'Medium'),
-      'In alice PowerShell: Get-Content private.txt.');
-    item('elevated labadmin (High) reads private.txt',
+      '在 alice PowerShell：Get-Content private.txt。');
+    item('提升 labadmin（High）读 private.txt',
       did('read', 'labadmin', 'private.txt', true, a => a.integrityLevel === 'High'),
-      'Read private.txt from the elevated window.');
+      '从提升窗口读取 private.txt。');
     const ex = snap.demos?.execute;
-    item('execute demo: NW allows Medium, NW+NX denies Medium/Low, allows High',
+    item('执行演示：NW 允许 Medium，NW+NX 拒绝 Medium/Low、允许 High',
       !!ex && ex.nwMedium && !ex.nxMedium && !ex.nxLow && ex.nxHigh,
-      'Open mic-probe and click Run execute demo.');
+      '打开 mic-probe 并点击“运行执行演示”。');
   } else if (mode === 'set-label') {
-    item('alice (Modify, no WRITE_OWNER) relabel attempt on medium.txt was denied',
+    item('alice（“修改”、无 WRITE_OWNER）重标 medium.txt 的尝试被拒绝',
       did('security-edit', 'alice', 'medium.txt', false,
         a => a.right === 'WRITE_OWNER' && same(a.principalSid, alice?.sid)),
-      'In alice PowerShell: icacls medium.txt /setintegritylevel L (must be denied).');
+      '在 alice PowerShell：icacls medium.txt /setintegritylevel L（必须被拒绝）。');
     const edits = audit.filter(a => a.action === 'security-edit' && a.ok
       && (a.detail || '').toLowerCase().includes('medium.txt'));
     const toLow = edits.findIndex(a => a.integrity === 'Low');
     const toMedium = edits.findIndex((a, i) => i > toLow && a.integrity === 'Medium');
-    item('elevated labadmin changed medium.txt label to Low, then restored Medium',
+    item('提升 labadmin 将 medium.txt 标签改为 Low，然后恢复 Medium',
       toLow >= 0 && toMedium > toLow && labelOf('medium.txt') === 'Medium'
       && edits[toLow].principalName?.toLowerCase() === 'labadmin'
       && edits[toLow].isElevated && edits[toLow].integrityLevel === 'High'
       && edits[toMedium].principalName?.toLowerCase() === 'labadmin'
       && edits[toMedium].isElevated,
-      'Elevated: icacls medium.txt /setintegritylevel L, later /setintegritylevel M.');
-    item('alice Low probe append to medium.txt succeeded while Low, denied after restore',
+      '提升窗口：icacls medium.txt /setintegritylevel L，之后 /setintegritylevel M。');
+    item('alice Low 探针在 Low 时追加 medium.txt 成功，恢复后被拒绝',
       (() => {
         const writes = audit.map((a, i) => ({ a, i })).filter(({ a }) =>
           a.action === 'probe-write' && a.probe === 'alice-Low'
@@ -190,82 +190,82 @@ export const checkMicLab: CustomCheckHandler = async (input, { world }) => {
         return writes.some(({ a, i }) => a.ok && i > lowEditAt && (medEditAt < 0 || i < medEditAt))
           && writes.some(({ a, i }) => !a.ok && medEditAt >= 0 && i > medEditAt);
       })(),
-      'Run the alice Low probe after each label change.');
-    item('DACL unchanged by label edits (alice still Modify on medium.txt)',
+      '每次标签更改后运行 alice Low 探针。');
+    item('DACL 未被标签编辑改变（alice 在 medium.txt 上仍为“修改”）',
       aliceRights('medium.txt') === 'M',
-      'icacls medium.txt should still show alice (M).');
+      'icacls medium.txt 应仍显示 alice (M)。');
   } else if (mode === 'mic-vs-dacl') {
-    item('alice append denied-low.txt denied (MIC passes, DACL Read only)',
+    item('alice 追加 denied-low.txt 被拒绝（MIC 通过，DACL 仅读取）',
       did('write', 'alice', 'denied-low.txt', false)
       && labelOf('denied-low.txt') === 'Low' && aliceRights('denied-low.txt') === 'R',
-      'In alice PowerShell: Add-Content denied-low.txt.');
-    item('alice append low.txt succeeds (MIC and DACL both allow)',
+      '在 alice PowerShell：Add-Content denied-low.txt。');
+    item('alice 追加 low.txt 成功（MIC 与 DACL 都允许）',
       did('write', 'alice', 'low.txt', true),
-      'In alice PowerShell: Add-Content low.txt.');
-    item('bob High teaching token still denied by DACL on low.txt',
+      '在 alice PowerShell：Add-Content low.txt。');
+    item('bob High 教学令牌在 low.txt 上仍被 DACL 拒绝',
       probe('probe-read', 'low.txt', false, 'bob-High')
       && probe('probe-write', 'low.txt', false, 'bob-High')
       && !(sec('low.txt')?.aces ?? []).some(a => same(a.sid, bob?.sid)),
-      'Open mic-probe and click Run bob High probe.');
+      '打开 mic-probe 并点击“运行 bob High 探针”。');
   } else if (mode === 'uac-uipi') {
-    item('whoami /all recorded for filtered and elevated labadmin',
+    item('已记录筛选与提升 labadmin 的 whoami /all',
       did('whoami', 'labadmin', '/all', true, a => a.integrityLevel === 'Medium')
       && did('whoami', 'labadmin', '/all', true, a => a.integrityLevel === 'High'),
-      'Run whoami /all in both labadmin windows.');
-    item('filtered token keeps Administrators deny-only (UAC is more than the label)',
+      '在两个 labadmin 窗口运行 whoami /all。');
+    item('筛选令牌保持 Administrators 仅拒绝（UAC 不只是标签）',
       audit.some(a => a.action === 'whoami' && a.integrityLevel === 'Medium'
         && (a.denyOnlySids ?? []).some(s => same(s, ADMIN)))
       && audit.some(a => a.action === 'whoami' && a.integrityLevel === 'High'
         && !(a.denyOnlySids ?? []).some(s => same(s, ADMIN))),
-      'Compare whoami /groups in both windows.');
-    item('token-inspector viewed (TokenIntegrityLevel / TokenMandatoryPolicy)',
+      '比较两个窗口的 whoami /groups。');
+    item('已查看 token-inspector（TokenIntegrityLevel / TokenMandatoryPolicy）',
       did('token-inspector', null, 'open', true),
-      'Open token-inspector.');
-    item('UIPI boundary recorded (Low->High blocked, High->Low not)',
+      '打开 token-inspector。');
+    item('UIPI 边界已记录（Low->High 被阻止，High->Low 不被阻止）',
       snap.demos?.uipi?.lowToHighMessageBlocked === true
       && snap.demos?.uipi?.highToLowMessageBlocked === false,
-      'Open mic-probe and click Show tokens / UIPI.');
+      '打开 mic-probe 并点击“显示令牌 / UIPI”。');
   } else if (mode === 'investigate') {
-    item('report-a: alice reads, append denied (High label, Modify DACL)',
+    item('report-a：alice 可读，追加被拒绝（High 标签，“修改”DACL）',
       did('read', 'alice', 'report-a.txt', true)
       && did('write', 'alice', 'report-a.txt', false)
       && labelOf('report-a.txt') === 'High' && aliceRights('report-a.txt') === 'M',
-      'alice: Get-Content and Add-Content report-a.txt.');
-    item('report-b: alice reads, append denied (Low label, Read-only DACL)',
+      'alice：Get-Content 与 Add-Content report-a.txt。');
+    item('report-b：alice 可读，追加被拒绝（Low 标签，仅读取 DACL）',
       did('read', 'alice', 'report-b.txt', true)
       && did('write', 'alice', 'report-b.txt', false)
       && labelOf('report-b.txt') === 'Low' && aliceRights('report-b.txt') === 'R',
-      'alice: Get-Content and Add-Content report-b.txt.');
-    item('report-c: alice reads and appends (Medium label, Modify DACL)',
+      'alice：Get-Content 与 Add-Content report-b.txt。');
+    item('report-c：alice 可读且可追加（Medium 标签，“修改”DACL）',
       did('read', 'alice', 'report-c.txt', true)
       && did('write', 'alice', 'report-c.txt', true)
       && content('report-c.txt').includes('Report C'),
-      'alice: Get-Content and Add-Content report-c.txt.');
-    item('report-a/b/c descriptors inspected (icacls / Get-Acl per file)',
+      'alice：Get-Content 与 Add-Content report-c.txt。');
+    item('已查看 report-a/b/c 描述符（每文件 icacls / Get-Acl）',
       ['report-a.txt', 'report-b.txt', 'report-c.txt']
         .every(f => did('get-acl', null, f, true)),
-      'Run icacls on report-a.txt, report-b.txt and report-c.txt.');
-    item('elevated labadmin appends report-a.txt (contrast, permissions untouched)',
+      '对 report-a.txt、report-b.txt 与 report-c.txt 运行 icacls。');
+    item('提升 labadmin 追加 report-a.txt（对照，权限未动）',
       did('write', 'labadmin', 'report-a.txt', true, a => a.integrityLevel === 'High'),
-      'Append report-a.txt from the elevated window; do not edit its ACL.');
+      '从提升窗口追加 report-a.txt；不要编辑其 ACL。');
   } else if (mode === 'restore') {
-    item('medium.txt restored to Medium NW with alice Modify',
+    item('medium.txt 已恢复 Medium NW 且 alice 为“修改”',
       labelOf('medium.txt') === 'Medium' && policyOf('medium.txt') === 1
       && aliceRights('medium.txt') === 'M'
       && content('medium.txt').includes('Medium report'),
-      'icacls medium.txt should show Medium (NW) and alice (M).');
-    item('teaching labels intact (Low/High/High+NR/unlabeled)',
+      'icacls medium.txt 应显示 Medium (NW) 与 alice (M)。');
+    item('教学标签完好（Low/High/High+NR/无标签）',
       labelOf('low.txt') === 'Low' && labelOf('high.txt') === 'High'
       && labelOf('private.txt') === 'High' && policyOf('private.txt') === 3
       && labelOf('unlabeled.txt') === null,
-      'Do not relabel the other teaching files.');
-    item('all five DACLs intact (alice Modify) and re-inspected',
+      '不要重标其他教学文件。');
+    item('全部五个 DACL 完好（alice“修改”）且已重新查看',
       ['low.txt', 'medium.txt', 'high.txt', 'private.txt', 'unlabeled.txt']
         .every(f => aliceRights(f) === 'M' && did('get-acl', null, f, true)),
-      'Run icacls on each of the five teaching files; alice must keep Modify.');
-    item('alice still reads medium.txt',
+      '对五个教学文件逐个运行 icacls；alice 必须保留“修改”。');
+    item('alice 仍可读 medium.txt',
       did('read', 'alice', 'medium.txt', true),
-      'In alice PowerShell: Get-Content medium.txt.');
+      '在 alice PowerShell：Get-Content medium.txt。');
   }
   return done();
 };

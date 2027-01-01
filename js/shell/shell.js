@@ -74,7 +74,7 @@
     const w = WS.wm.create({ app: 'stub', title: name, icon: I.info, width: 420, height: 180, resizable: false });
     w.body.appendChild(h('div', { style: 'padding:20px;display:flex;gap:14px' },
       h('div', { html: I.info, style: 'width:32px;flex:none' }),
-      h('div', h('div', { style: 'font-weight:600;margin-bottom:6px' }, t('"{name}" is not built yet.').replace('{name}', name)),
+      h('div', h('div', { style: 'font-weight:600;margin-bottom:6px' }, t('"{name}" is not built yet.').replace('{name}', t(name))),
         h('div', { style: 'color:#555' }, 'This tool is not part of the lab or has not been implemented yet.'))));
     return w;
   }

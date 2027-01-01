@@ -47,7 +47,7 @@ export const checkLocalSam: CustomCheckHandler = async (input, { lab, world }) =
 
   const sam = lab.runtimeState.machines[machineId]?.localSam;
   if (!sam) {
-    item('Local SAM available', false, `Machine "${machineId}" has no local SAM state.`);
+    item('本地 SAM 状态可用', false, `机器“${machineId}”没有本地 SAM 状态。`);
     return done();
   }
   const user = (name: string) => Object.values(sam.users).find(u => sameText(u.name, name));
@@ -57,37 +57,37 @@ export const checkLocalSam: CustomCheckHandler = async (input, { lab, world }) =
     const line = answerLine(answers, prefix);
     item(label, containsAll(line, needles),
       line == null
-        ? `Write the ${prefix} result line into ${ANSWERS} (${hint}).`
-        : `The ${prefix} line in ${ANSWERS} must record: ${hint}.`);
+        ? `将 ${prefix} 结果行写入 ${ANSWERS}（${hint}）。`
+        : `${ANSWERS} 的 ${prefix} 行必须记录：${hint}。`);
   };
 
   switch (params.mode) {
     case 'identity': {
       const host = world?.getMachine(machineId)?.identity.computerName ?? 'WS01';
-      answerItem('T1', `Answers record hostname ${host} and identity ${host}\\labadmin`,
-        [host, 'labadmin'], `hostname and whoami output, e.g. "T1 ${host} ${host}\\labadmin"`);
+      answerItem('T1', `提交文件记录了主机名 ${host} 与身份 ${host}\\labadmin`,
+        [host, 'labadmin'], `主机名与 whoami 输出，例如“T1 ${host} ${host}\\labadmin”`);
       return done();
     }
     case 'enumerate': {
       const names = ['Administrator', 'Guest', 'labadmin'].filter(name => user(name));
-      answerItem('T2', 'Answers list the enumerated local users',
-        names, `the net user list, e.g. "T2 ${names.join(' ')}"`);
+      answerItem('T2', '提交文件列出了枚举到的本地用户',
+        names, `net user 列表，例如“T2 ${names.join(' ')}”`);
       return done();
     }
     case 'guest-state': {
       const guest = user('Guest');
-      item('Guest account exists and is disabled', !!guest && !guest.enabled,
-        'Guest should stay disabled; do not enable the built-in Guest account.');
+      item('Guest 帐户存在且已禁用', !!guest && !guest.enabled,
+        'Guest 应保持禁用；不要启用内置 Guest 帐户。');
       const line = answerLine(answers, 'T3');
-      item('Answers state Guest is disabled and name the Account active field',
+      item('提交文件说明 Guest 已禁用并写明 Account active 字段',
         containsAll(line, ['guest', 'account active'])
           && /(false|no\b|disabled|禁用|未启用)/i.test(line ?? ''),
-        `Write e.g. "T3 Guest disabled, Account active: No" into ${ANSWERS}.`);
+        `例如将“T3 Guest disabled, Account active: No”写入 ${ANSWERS}。`);
       return done();
     }
     case 'groups': {
-      answerItem('T4', 'Answers list Administrators and Users among the local groups',
-        ['administrators', 'users'], 'the net localgroup list, e.g. "T4 Administrators Users ..."');
+      answerItem('T4', '提交文件在本地组中列出了 Administrators 与 Users',
+        ['administrators', 'users'], 'net localgroup 列表，例如“T4 Administrators Users ...”');
       return done();
     }
     case 'members': {
@@ -95,56 +95,56 @@ export const checkLocalSam: CustomCheckHandler = async (input, { lab, world }) =
       const memberNames = (admins?.members ?? [])
         .map(sid => Object.values(sam.users).find(u => sameText(u.sid, sid))?.name)
         .filter((name): name is string => !!name);
-      item('Administrators group exists with members', memberNames.length > 0);
-      answerItem('T5', 'Answers record every Administrators member',
-        memberNames, `net localgroup Administrators members, e.g. "T5 ${memberNames.join(' ')}"`);
+      item('Administrators 组存在且有成员', memberNames.length > 0);
+      answerItem('T5', '提交文件记录了 Administrators 的全部成员',
+        memberNames, `net localgroup Administrators 成员，例如“T5 ${memberNames.join(' ')}”`);
       return done();
     }
     case 'token-groups': {
       const line = answerLine(answers, 'T10');
-      item('Answers record Administrators S-1-5-32-544 as deny-only in the filtered token',
+      item('提交文件记录了 Administrators S-1-5-32-544 在筛选令牌中为 deny-only（仅拒绝）',
         containsAll(line, ['s-1-5-32-544'])
           && /(deny only|deny-only|仅拒绝|仅用于拒绝)/i.test(line ?? ''),
-        'In the ordinary (non-elevated) window run whoami /groups and write e.g. '
-        + `"T10 S-1-5-32-544 deny only" into ${ANSWERS}.`);
+        '在普通（未提升）窗口运行 whoami /groups，例如将 '
+        + `"T10 S-1-5-32-544 deny only" 写入 ${ANSWERS}。`);
       return done();
     }
     default: {
       const userName = params.user ?? '';
       const account = user(userName);
-      item(`Local user ${userName} exists`, !!account,
-        `Create the local user "${userName}" on ${machineId}.`);
+      item(`本地用户 ${userName} 存在`, !!account,
+        `在 ${machineId} 上创建本地用户“${userName}”。`);
       if (!account) return done();
       if (params.enabled !== undefined) {
-        item(`Local user ${userName} is ${params.enabled ? 'enabled' : 'disabled'}`,
+        item(`本地用户 ${userName} 已${params.enabled ? '启用' : '禁用'}`,
           account.enabled === params.enabled,
-          `"${userName}" is currently ${account.enabled ? 'enabled' : 'disabled'}.`);
+          `“${userName}”当前已${account.enabled ? '启用' : '禁用'}。`);
       }
       if (params.fullName !== undefined) {
-        item(`${userName} full name is "${params.fullName}"`,
+        item(`${userName} 的全名为“${params.fullName}”`,
           sameText(account.fullName, params.fullName),
-          `Set the full name (lusrmgr properties or net user ${userName} /fullname:"${params.fullName}").`);
+          `设置全名（lusrmgr 属性或 net user ${userName} /fullname:"${params.fullName}"）。`);
       }
       if (params.description !== undefined) {
-        item(`${userName} description is "${params.description}"`,
+        item(`${userName} 的描述为“${params.description}”`,
           sameText(account.description, params.description),
-          `Set the description (net user ${userName} /comment:"${params.description}").`);
+          `设置描述（net user ${userName} /comment:"${params.description}"）。`);
       }
       if (params.mustChange !== undefined) {
-        item(`${userName} must-change-password is ${params.mustChange ? 'set' : 'not set'}`,
+        item(`${userName} 的“下次登录须更改密码”已${params.mustChange ? '设置' : '取消设置'}`,
           !!account.mustChange === params.mustChange,
           params.mustChange
-            ? 'Tick "User must change password at next logon".'
-            : 'Leave "User must change password at next logon" unticked.');
+            ? '勾选“用户下次登录时须更改密码”。'
+            : '不要勾选“用户下次登录时须更改密码”。');
       }
       if (params.group) {
         const grp = group(params.group);
-        item(`Local group ${params.group} exists`, !!grp,
-          `Create the local group "${params.group}" on ${machineId}.`);
+        item(`本地组 ${params.group} 存在`, !!grp,
+          `在 ${machineId} 上创建本地组“${params.group}”。`);
         if (grp) {
-          item(`${userName} is a member of ${params.group}`,
+          item(`${userName} 是 ${params.group} 的成员`,
             grp.members.some(sid => sameText(sid, account.sid)),
-            `Add "${userName}" to the local group "${params.group}".`);
+            `将“${userName}”添加到本地组“${params.group}”。`);
         }
       }
       if (params.requireDisableHistory) {
@@ -154,10 +154,10 @@ export const checkLocalSam: CustomCheckHandler = async (input, { lab, world }) =
           && sameText(entry.detail, userName)
           && sameText(entry.targetSid, account.sid)
           && entry.targetEnabled === false);
-        item(`${userName} was actually disabled before being re-enabled`,
+        item(`${userName} 在重新启用前确实被禁用过`,
           disabledAt >= 0 && account.enabled,
-          `Disable ${userName} first (net user ${userName} /active:no), check that task, `
-          + 'then re-enable; the final enabled state alone does not prove the disable happened.');
+          `先禁用 ${userName}（net user ${userName} /active:no），检查该任务，`
+          + '然后重新启用；仅凭最终启用状态不能证明禁用发生过。');
       }
       return done();
     }

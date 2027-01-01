@@ -45,7 +45,11 @@
           const row = h('div.tv-row' + (n.id === selectedId ? '.sel' : ''), { style: { paddingLeft: (2 + depth * 13) + 'px' }, dataset: { id: n.id } },
             h('span.tv-exp', { html: hasKids ? (isOpen ? WS.icons.chevronDown : WS.icons.chevronRight) : '' }),
             n.icon ? h('span.tv-ic', { html: isOpen && n.iconOpen ? n.iconOpen : n.icon }) : null,
-            h('span.tv-lbl' + (n.bold ? '.b' : ''), n.label));
+            // Data nodes (account/group/file names) render verbatim in
+            // both languages, like data list columns.
+            n.data ? (() => { const el2 = h('span.tv-lbl' + (n.bold ? '.b' : ''));
+              el2.setAttribute('data-i18n-exclude', ''); el2.textContent = n.label; return el2; })()
+              : h('span.tv-lbl' + (n.bold ? '.b' : ''), n.label));
           el.appendChild(row);
           visible.push(n.id);
           if (isOpen && hasKids) walk(children, depth + 1, n);

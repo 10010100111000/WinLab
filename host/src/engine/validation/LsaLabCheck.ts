@@ -63,8 +63,8 @@ export const checkLsaLab: CustomCheckHandler = async (input, { world }) => {
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.lsa');
   if (!machine || !snap || !snap.audit) {
-    item('WS01 LSA state is available', false,
-      'Log on to WS01 and run Get-Process -Name lsass first.');
+    item('WS01 LSA 状态可用', false,
+      '先登录 WS01 并运行 Get-Process -Name lsass。');
     return done();
   }
   const audit = snap.audit;
@@ -77,70 +77,70 @@ export const checkLsaLab: CustomCheckHandler = async (input, { world }) => {
   const desktop = snap.desktop ?? {};
 
   if (mode === 'process') {
-    item('lsass.exe process record: SYSTEM, SessionId 0',
+    item('lsass.exe 进程记录：SYSTEM、SessionId 0',
       !!snap.lsass && /^lsass\.exe$/i.test(snap.lsass.image)
       && same(snap.lsass.user, 'SYSTEM') && snap.lsass.sessionId === 0 && snap.lsass.pid > 0,
-      'Find lsass.exe in Task Manager / Get-Process -Name lsass.');
-    item('Get-Process queried lsass and current PowerShell separately',
+      '在任务管理器 / Get-Process -Name lsass 中找到 lsass.exe。');
+    item('Get-Process 已分别查询 lsass 与当前 PowerShell',
       did('get-process', true, a => (a.processes ?? []).some(p => /^lsass\.exe$/i.test(p.image) && p.sessionId === 0))
       && did('get-process', true, a => (a.processes ?? []).some(p => /powershell/i.test(p.image) && p.sessionId !== 0)),
-      'Run Get-Process -Name lsass and Get-Process -Id $PID.');
-    item('CIM Win32_Process queried for lsass specifically',
+      '运行 Get-Process -Name lsass 与 Get-Process -Id $PID。');
+    item('已专门为 lsass 查询 CIM Win32_Process',
       did('get-ciminstance', true, a => /win32_process/i.test(a.detail || '')
         && /lsass/i.test(a.detail || '')),
       "Get-CimInstance Win32_Process -Filter \"Name='lsass.exe'\".");
   } else if (mode === 'rights') {
     const rights = snap.userRights ?? {};
-    item('interactive logon right includes Administrators and Users',
+    item('交互登录权利包含 Administrators 与 Users',
       (rights.SeInteractiveLogonRight ?? []).includes('S-1-5-32-544')
       && (rights.SeInteractiveLogonRight ?? []).includes('S-1-5-32-545'),
-      'Observe Allow log on locally in secpol.msc / lsa-inspector.');
-    item('deny-interactive and service logon rights present in policy',
+      '在 secpol.msc / lsa-inspector 中观察“允许本地登录”。');
+    item('策略中存在拒绝交互与服务登录权利',
       Array.isArray(rights.SeDenyInteractiveLogonRight)
       && Array.isArray(rights.SeServiceLogonRight),
-      'Find Deny log on locally and Log on as a service.');
-    item('secpol.msc opened and whoami /priv compared (rights are not token privileges)',
+      '找到“拒绝本地登录”与“作为服务登录”。');
+    item('已打开 secpol.msc 并比较 whoami /priv（权利不是令牌特权）',
       did('secpol', true)
       && did('whoami', true, a => /\/priv/i.test(a.detail || '')),
-      'Open secpol.msc user rights assignment; run whoami /priv for contrast.');
-    item('secedit exported USER_RIGHTS with the three logon rights',
+      '打开 secpol.msc 用户权限分配；运行 whoami /priv 对照。');
+    item('secedit 已导出含三种登录权利的 USER_RIGHTS',
       did('secedit-export', true) && !!snap.rightsInfPresent
       && /^SeInteractiveLogonRight\s*=/m.test(snap.rightsInf || '')
       && /^SeDenyInteractiveLogonRight\s*=/m.test(snap.rightsInf || '')
       && /^SeServiceLogonRight\s*=/m.test(snap.rightsInf || ''),
-      'Elevated: secedit /export /cfg C:\\WinLab-LSA\\rights.inf /areas USER_RIGHTS.');
+      '提升窗口：secedit /export /cfg C:\\WinLab-LSA\\rights.inf /areas USER_RIGHTS。');
   } else if (mode === 'token-session') {
-    item('whoami /user, /groups and /logonid queried',
+    item('已查询 whoami /user、/groups 与 /logonid',
       did('whoami', true, a => /\/user/i.test(a.detail || ''))
       && did('whoami', true, a => /\/groups/i.test(a.detail || ''))
       && did('whoami', true, a => /\/logonid/i.test(a.detail || '')),
-      'Run whoami /user, whoami /groups, whoami /logonid.');
-    item('desktop token: user SID, logon SID and AuthenticationId are distinct',
+      '运行 whoami /user、whoami /groups、whoami /logonid。');
+    item('桌面令牌：用户 SID、登录 SID 与 AuthenticationId 各不相同',
       !!desktop.principalSid && !!desktop.logonSid
       && /^S-1-5-5-\d+-\d+$/.test(desktop.logonSid)
       && desktop.logonSid !== desktop.principalSid
       && !!desktop.authenticationId,
-      'Open lsa-inspector and compare TokenUser, LogonSid, AuthenticationId.');
-    item('LSA Inspector viewed current token',
+      '打开 lsa-inspector 并比较 TokenUser、LogonSid、AuthenticationId。');
+    item('LSA Inspector 已查看当前令牌',
       did('lsa-inspector', true),
-      'Open lsa-inspector.');
+      '打开 lsa-inspector。');
   } else if (mode === 'packages') {
     const cfg = snap.registryConfig ?? {};
-    item('registry Authentication/Security/Notification Packages queried',
+    item('已查询注册表 Authentication/Security/Notification Packages',
       did('registry-packages', true, a => /Control\\Lsa/i.test(a.detail || ''))
       && Array.isArray(cfg.authenticationPackages)
       && Array.isArray(cfg.securityPackages)
       && Array.isArray(cfg.notificationPackages),
       "Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa'.");
-    item('lsa-inspector compared configured vs runtime packages',
+    item('lsa-inspector 已比较配置包与运行时包',
       did('lsa-inspector', true),
-      'Open lsa-inspector.');
-    item('configured packages are not the runtime inventory',
+      '打开 lsa-inspector。');
+    item('配置包不是运行时清单',
       (snap.runtimePackages ?? []).some(p => p.name === 'Negotiate')
       && (snap.runtimePackages ?? []).every(p => /runtime/.test(p.source)),
-      'Compare registry config with runtime registrations in lsa-inspector.');
+      '在 lsa-inspector 中比较注册表配置与运行时注册。');
   } else if (mode === 'lsa-logon') {
-    item('sequence: success, wrong password, untrusted LocalGroups, launch failure',
+    item('顺序：成功、错误密码、不受信任 LocalGroups、启动失败',
       (() => {
         const seq = audit.map((a, i) => ({ a, i }));
         const okAt = seq.find(({ a }) => a.action === 'lsa-logon' && a.ok
@@ -153,95 +153,95 @@ export const checkLsaLab: CustomCheckHandler = async (input, { world }) => {
           && seq.some(({ a, i }) => i > untrustedAt && a.action === 'process-launch'
             && !a.ok && a.authenticationSucceeded === true);
       })(),
-      'In lsa-inspector, in order: alice success, wrong password, Untrusted + LocalGroups, launch missing program.');
-    item('alice LsaLogonUser success issued a token (no process yet)',
+      '在 lsa-inspector 中按顺序：alice 成功、错误密码、Untrusted + LocalGroups、启动缺失程序。');
+    item('alice LsaLogonUser 成功并颁发令牌（尚无进程）',
       did('lsa-logon', true, a => same(a.targetName, 'alice')
         && same(a.targetSid, alice?.sid) && a.tokenIssued === true
         && !!a.authenticationId && !!a.logonSid),
-      'In lsa-inspector, log on alice with the correct password.');
-    item('wrong-password logon failed without a token',
+      '在 lsa-inspector 中以正确密码登录 alice。');
+    item('错误密码登录失败且无令牌',
       did('lsa-logon', false, a => same(a.targetName, 'alice') && a.tokenIssued === false),
-      'Repeat with a wrong password and observe no token.');
-    item('untrusted LocalGroups refused',
+      '以错误密码重复并观察无令牌。');
+    item('不受信任 LocalGroups 被拒绝',
       did('lsa-logon', false, a => a.code === 'UntrustedLocalGroups' && a.tokenIssued === false),
-      'Try Untrusted + LocalGroups in lsa-inspector.');
-    item('process launch failure is separate from authentication success',
+      '在 lsa-inspector 中尝试 Untrusted + LocalGroups。');
+    item('进程启动失败与身份验证成功相互独立',
       did('process-launch', false, a => a.authenticationSucceeded === true),
-      'After a successful logon, try Launch missing program.');
+      '成功登录后，尝试“启动缺失程序”。');
   } else if (mode === 'runas') {
     const runasOk = audit.find(a => a.action === 'runas' && a.ok && same(a.targetName, 'alice'));
-    item('runas alice established an independent context (SAM SID matches)',
+    item('runas alice 建立了独立上下文（SAM SID 一致）',
       !!runasOk && same(runasOk.targetSid, alice?.sid) && runasOk.tokenIssued === true
       && !!runasOk.authenticationId
       && !sameAuth(runasOk.authenticationId, runasOk.callerAuthenticationId),
-      'runas /user:WS01\\alice "cmd.exe", then whoami /user there.');
-    item('alice window whoami shows alice; desktop remains labadmin',
+      'runas /user:WS01\\alice "cmd.exe"，然后在其中 whoami /user。');
+    item('alice 窗口 whoami 显示 alice；桌面仍为 labadmin',
       did('whoami', true, a => same(a.principalName, 'alice'))
       && same(desktop.principalName, 'labadmin'),
-      'whoami /user in the alice window and the original window.');
-    item('failed runas produced no token',
+      '在 alice 窗口与原窗口 whoami /user。');
+    item('失败的 runas 未产生令牌',
       did('runas', false, a => a.tokenIssued === false),
-      'Try runas once with a wrong password.');
-    item('Secondary Logon service observed via Get-Service',
+      '以错误密码尝试一次 runas。');
+    item('已通过 Get-Service 观察 Secondary Logon 服务',
       !!snap.seclogon && did('get-service', true, a => /^seclogon\|/i.test(a.detail || '')),
-      'Get-Service -Name seclogon.');
-    item('alice account queried (Get-LocalUser)',
+      'Get-Service -Name seclogon。');
+    item('已查询 alice 帐户（Get-LocalUser）',
       did('get-localuser', true, a => same(a.targetName, 'alice') && same(a.targetSid, alice?.sid)),
-      'Get-LocalUser -Name alice.');
+      'Get-LocalUser -Name alice。');
   } else if (mode === 'events') {
     const events = snap.events ?? [];
-    item('4624 success event for alice with logon type/package/TargetLogonId',
+    item('alice 的 4624 成功事件含登录类型/包/TargetLogonId',
       events.some(e => e.id === 4624 && same(e.data.TargetUserName, 'alice')
         && e.data.LogonType === '2' && !!e.data.AuthenticationPackageName
         && /^0x[0-9a-f]+$/i.test(e.data.TargetLogonId || '')
         && e.data.TargetLogonId !== '0x0'),
-      'Get-WinEvent Security 4624/4625 and inspect XML fields.');
-    item('4625 failure event for alice without a fabricated success LogonId',
+      'Get-WinEvent 安全日志 4624/4625 并查看 XML 字段。');
+    item('alice 的 4625 失败事件无虚构的成功 LogonId',
       events.some(e => e.id === 4625 && same(e.data.TargetUserName, 'alice')
         && e.data.TargetLogonId === '0x0'
         && /^0xC00000/i.test(e.data.Status || '')),
-      'Find the alice failed logon event; TargetLogonId must stay 0x0.');
-    item('Get-WinEvent queried both 4624 and 4625',
+      '找到 alice 登录失败事件；TargetLogonId 必须保持 0x0。');
+    item('Get-WinEvent 已查询 4624 与 4625',
       did('get-winevent', true, a => (a.eventIds ?? []).includes(4624)
         && (a.eventIds ?? []).includes(4625)),
-      'Run the Get-WinEvent FilterHashtable query for Id 4624,4625.');
+      '运行 Id 4624,4625 的 Get-WinEvent FilterHashtable 查询。');
   } else if (mode === 'protection') {
-    item('Win32_DeviceGuard queried (configured vs running)',
+    item('已查询 Win32_DeviceGuard（配置与运行）',
       did('deviceguard-query', true),
       'Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard.');
-    item('msinfo32 viewed (virtualization-based security evidence)',
+    item('已查看 msinfo32（基于虚拟化的安全证据）',
       did('msinfo32', true),
-      'Open msinfo32.');
-    item('protection state honestly labelled (configured vs running kept apart)',
+      '打开 msinfo32。');
+    item('保护状态如实标注（配置与运行分开）',
       typeof snap.protection?.lsaProtectionRunning === 'string'
       && snap.protection.lsaProtectionRunning.length > 0
       && Array.isArray(snap.protection?.credentialGuardConfigured)
       && Array.isArray(snap.protection?.credentialGuardRunning),
-      'Record configured vs running evidence in lsa-inspector / msinfo32.');
+      '在 lsa-inspector / msinfo32 中记录配置与运行证据。');
   } else if (mode === 'investigate') {
     const events = snap.events ?? [];
-    item('accounts alice/bob queried and enabled in local namespace',
+    item('帐户 alice/bob 已查询且在本地命名空间启用',
       !!alice?.enabled && !!bob?.enabled
       && did('get-localuser', true, a => same(a.targetName, 'alice'))
       && did('get-localuser', true, a => same(a.targetName, 'bob')),
-      'Get-LocalUser -Name alice,bob.');
-    item('lsass process re-queried and alice logon session recorded',
+      'Get-LocalUser -Name alice,bob。');
+    item('已重新查询 lsass 进程且 alice 登录会话已记录',
       !!snap.lsass
       && did('get-process', true, a => (a.processes ?? [])
         .some(pr => /^lsass\.exe$/i.test(pr.image) && pr.sessionId === 0))
       && did('runas', true, a => same(a.targetName, 'alice') && !!a.logonSid),
-      'Get-Process -Name lsass; correlate alice SID, logon SID, AuthenticationId.');
-    item('alice success and bob failure events correlate with the experiment',
+      'Get-Process -Name lsass；关联 alice SID、登录 SID、AuthenticationId。');
+    item('alice 成功与 bob 失败事件与实验关联',
       events.some(e => e.id === 4624 && same(e.data.TargetUserName, 'alice'))
       && events.some(e => e.id === 4625 && same(e.data.TargetUserName, 'bob')
         && e.data.TargetLogonId === '0x0'),
-      'Produce one controlled bob failed logon; find both events in the Security log.');
-    item('desktop identity unchanged (labadmin)',
+      '制造一次受控 bob 登录失败；在安全日志中找到两个事件。');
+    item('桌面身份未变（labadmin）',
       same(desktop.principalName, 'labadmin'),
-      'The original window must still be labadmin.');
-    item('rights.inf cleaned up',
+      '原窗口必须仍为 labadmin。');
+    item('rights.inf 已清理',
       !snap.rightsInfPresent,
-      'Delete C:\\WinLab-LSA\\rights.inf; do not clear the Security log.');
+      '删除 C:\\WinLab-LSA\\rights.inf；不要清除安全日志。');
   }
   return done();
 };

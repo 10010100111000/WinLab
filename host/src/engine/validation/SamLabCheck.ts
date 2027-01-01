@@ -52,8 +52,8 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
   const machine = world?.getMachine(machineId);
   const snap = machine?.getVolatile<Snapshot>('lab.sam');
   if (!machine || !snap || !snap.audit || !snap.users) {
-    item('WS01 SAM state is available', false,
-      'Log on to WS01 and run Get-LocalUser -Name SamStudent first.');
+    item('WS01 SAM 状态可用', false,
+      '先登录 WS01 并运行 Get-LocalUser -Name SamStudent。');
     return done();
   }
   const audit = snap.audit;
@@ -80,57 +80,57 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
     ?? audit.find(a => same(a.detail, 'SamStudent') && a.targetSid)?.targetSid;
 
   if (mode === 'account-query') {
-    item('SamStudent queried through Get-LocalUser',
+    item('已通过 Get-LocalUser 查询 SamStudent',
       did('get-localuser', 'SamStudent', true, a => same(a.targetSid, studentSid)),
-      'Run Get-LocalUser -Name SamStudent | Format-List Name,FullName,Description,Enabled,SID,PasswordLastSet,LastLogon.');
-    item('SamStudent queried through net user (same logical account)',
+      '运行 Get-LocalUser -Name SamStudent | Format-List Name,FullName,Description,Enabled,SID,PasswordLastSet,LastLogon。');
+    item('已通过 net user 查询 SamStudent（同一逻辑帐户）',
       did('net-user', 'SamStudent', true, a => same(a.targetSid, studentSid)),
-      'Run net user SamStudent and compare with the cmdlet output.');
-    item('lusrmgr.msc opened (GUI view of the same SAM records)',
+      '运行 net user SamStudent 并与 cmdlet 输出比较。');
+    item('已打开 lusrmgr.msc（同一 SAM 记录的 GUI 视图）',
       did('lusrmgr', 'open', true),
-      'Open lusrmgr.msc and view SamStudent.');
-    item('guard: SamStudent enabled, in Users, not in Administrators',
+      '打开 lusrmgr.msc 并查看 SamStudent。');
+    item('守护：SamStudent 已启用、在 Users 中、不在 Administrators 中',
       !!student && student.enabled && inGroup(student, USERS) && !inGroup(student, ADMIN),
-      'SamStudent should be an enabled ordinary account.');
+      'SamStudent 应为已启用的普通帐户。');
   } else if (mode === 'hive') {
-    item('HKLM\\SAM enumeration denied in normal and elevated windows (protected hive)',
+    item('HKLM\\SAM 枚举在普通与提升窗口均被拒绝（受保护配置单元）',
       did('registry-hive-denied', null, false,
         a => /\\SAM(\\|$)/i.test(a.detail || '') && !a.isElevated)
       && did('registry-hive-denied', null, false,
         a => /\\SAM(\\|$)/i.test(a.detail || '') && a.isElevated),
-      'Run reg query HKLM\\SAM in a normal window and again elevated — both denied.');
-    item('config\\SAM hive file metadata observed',
+      '在普通窗口运行 reg query HKLM\\SAM，再提升运行——两者都被拒绝。');
+    item('已观察 config\\SAM 配置单元文件元数据',
       did('hive-file-metadata', null, true,
         a => /config\\SAM$/i.test(a.detail || '')),
-      'Run Get-Item -LiteralPath "$env:SystemRoot\\System32\\config\\SAM" -Force.');
-    item('account enumeration still works through the API',
+      '运行 Get-Item -LiteralPath "$env:SystemRoot\\System32\\config\\SAM" -Force。');
+    item('帐户枚举仍可通过 API 工作',
       did('get-localuser', 'SamStudent', true) || did('net-user', 'SamStudent', true),
-      'Enumerate accounts with Get-LocalUser or net user.');
+      '用 Get-LocalUser 或 net user 枚举帐户。');
   } else if (mode === 'rid-rename') {
     const renames = audit.filter(a => a.action === 'sam-user.rename' && a.ok);
     const toIdx = renames.findIndex(a => same(a.detail, 'SamStudent -> SamStudent2')
       && same(a.targetSid, studentSid));
-    item('SamStudent renamed to SamStudent2 and back, SID unchanged',
+    item('SamStudent 已重命名为 SamStudent2 后改回，SID 未变',
       toIdx >= 0
       && renames.some((a, i) => i > toIdx
         && same(a.detail, 'SamStudent2 -> SamStudent') && same(a.targetSid, studentSid)),
-      'Rename-LocalUser SamStudent -> SamStudent2, compare SID, then rename back.');
-    item('RID 500 and 501 built-in accounts observed via Get-LocalUser enumeration',
+      'Rename-LocalUser SamStudent -> SamStudent2，比较 SID，然后改回。');
+    item('已通过 Get-LocalUser 枚举观察 RID 500 与 501 内置帐户',
       !!byRid(500) && !!byRid(501)
       && did('get-localuser', byRid(500)!.name, true, a => same(a.targetSid, byRid(500)!.sid))
       && did('get-localuser', byRid(501)!.name, true, a => same(a.targetSid, byRid(501)!.sid)),
-      'Run Get-LocalUser and find the RID 500/501 accounts by SID.');
-    item('local groups enumerated (Get-LocalGroup)',
+      '运行 Get-LocalUser 并按 SID 找到 RID 500/501 帐户。');
+    item('已枚举本地组（Get-LocalGroup）',
       did('get-localgroup', 'Administrators', true, a => same(a.targetSid, ADMIN)),
-      'Run Get-LocalGroup.');
-    item('Administrators queried by SID S-1-5-32-544',
+      '运行 Get-LocalGroup。');
+    item('已按 SID S-1-5-32-544 查询 Administrators',
       did('get-localgroupmember', 'Administrators', true, a => !!a.bySid),
-      "Run Get-LocalGroupMember -SID 'S-1-5-32-544'.");
+      "运行 Get-LocalGroupMember -SID 'S-1-5-32-544'。");
   } else if (mode === 'password') {
-    item('SAM Inspector viewed (no credential material shown)',
+    item('已查看 SAM Inspector（不显示凭据材料）',
       did('sam-inspector', 'open', true),
-      'Open sam-inspector and observe CredentialPresent without any hash.');
-    item('weak password rejected first, then reset succeeds (SID unchanged, PasswordLastSet updated)',
+      '打开 sam-inspector，观察 CredentialPresent 且无任何哈希。');
+    item('弱密码先被拒绝，然后重置成功（SID 未变，PasswordLastSet 已更新）',
       (() => {
         const rejectAt = idx('password-policy-reject', 'SamStudent', false);
         return rejectAt >= 0 && audit.some((a, i) => i > rejectAt
@@ -139,10 +139,10 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
           && !!a.passwordLastSetAfter
           && a.passwordLastSetAfter !== a.passwordLastSetBefore);
       })(),
-      'Elevated: weak password first (rejected), then Set-LocalUser with a compliant password. Record the new password for Tasks 5-6.');
-    item('SamStudent still enabled with credential present',
+      '提升窗口：先弱密码（被拒绝），然后用合规密码 Set-LocalUser。记录新密码供 Task 5-6 使用。');
+    item('SamStudent 仍启用且凭据存在',
       !!student && student.enabled && student.hasPassword,
-      'SamStudent should remain enabled after the reset.');
+      '重置后 SamStudent 应保持启用。');
   } else if (mode === 'disable-enable') {
     const disableAt = idx('sam-user.update', 'SamStudent', true,
       a => a.targetEnabled === false);
@@ -154,17 +154,17 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
       && a.targetEnabled === true);
     const runasOkAt = audit.findIndex((a, i) => i > enableAt
       && a.action === 'runas' && a.ok && same(a.detail, 'SamStudent'));
-    item('disabled account: new runas logon fails as ACCOUNT_DISABLED',
+    item('禁用帐户：新 runas 登录以 ACCOUNT_DISABLED 失败',
       disableAt >= 0 && runasFailAt > disableAt,
-      'Disable-LocalUser SamStudent, then runas /user:WS01\\SamStudent cmd.exe.');
-    item('re-enabled account: runas logon succeeds, whoami shows SamStudent',
+      'Disable-LocalUser SamStudent，然后 runas /user:WS01\\SamStudent cmd.exe。');
+    item('重新启用帐户：runas 登录成功，whoami 显示 SamStudent',
       enableAt > runasFailAt && runasOkAt > enableAt
       && audit.some((a, i) => i > runasOkAt && a.action === 'whoami'
         && same(a.principalName, 'SamStudent')),
-      'Enable-LocalUser SamStudent, runas again, run whoami /user in the new window.');
-    item('SID unchanged across disable/enable',
+      'Enable-LocalUser SamStudent，再次 runas，在新窗口运行 whoami /user。');
+    item('禁用/启用前后 SID 未变',
       !!student && same(student.sid, studentSid),
-      'The account record and SID survive enable/disable.');
+      '帐户记录与 SID 在启用/禁用后保留。');
   } else if (mode === 'token-persistence') {
     // Sequence: runas ok -> disable -> whoami as SamStudent (existing
     // token) -> new runas fails -> enable.
@@ -181,55 +181,55 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
     const enable = runasFail && seq.find(({ a, i }) => i > runasFail.i
       && a.action === 'sam-user.update' && a.ok && same(a.detail, 'SamStudent')
       && a.targetEnabled === true);
-    item('existing SamStudent token survives disable (whoami still SamStudent)',
+    item('现有 SamStudent 令牌在禁用后保留（whoami 仍为 SamStudent）',
       !!whoamiAfter,
-      'Keep the SamStudent window open, disable the account, run whoami /user there.');
-    item('new logon fails while disabled, account re-enabled after',
+      '保持 SamStudent 窗口打开，禁用帐户，在其中运行 whoami /user。');
+    item('禁用期间新登录失败，之后帐户已重新启用',
       !!runasFail && !!enable,
-      'Try a fresh runas while disabled, then Enable-LocalUser SamStudent.');
+      '禁用期间尝试新的 runas，然后 Enable-LocalUser SamStudent。');
   } else if (mode === 'boundary') {
-    item('Win32_ComputerSystem: workgroup member (PartOfDomain false)',
+    item('Win32_ComputerSystem：工作组成员（PartOfDomain 为 false）',
       did('cim-computersystem', null, true, a => a.partOfDomain === false),
       'Get-CimInstance Win32_ComputerSystem | Select Name,Domain,PartOfDomain,DomainRole.');
-    item('local account namespace: SamStudent queried, SID under machine account domain',
+    item('本地帐户命名空间：已查询 SamStudent，SID 在机器帐户域下',
       !!student && /^S-1-5-21-\d+-\d+-\d+-\d+$/.test(student.sid)
       && did('get-localuser', 'SamStudent', true, a => same(a.targetSid, student.sid)),
-      'Get-LocalUser -Name SamStudent; SID is machine-domain SID + RID.');
-    item('Administrators direct members read by SID',
+      'Get-LocalUser -Name SamStudent；SID 为机器域 SID + RID。');
+    item('已按 SID 读取 Administrators 直接成员',
       did('get-localgroupmember', 'Administrators', true, a => !!a.bySid),
-      "Run Get-LocalGroupMember -SID 'S-1-5-32-544'.");
+      "运行 Get-LocalGroupMember -SID 'S-1-5-32-544'。");
   } else if (mode === 'investigate') {
     const maintAdmin = byRid(500);
     const oldMaint = user('OldMaint');
     const helpDesk = user('HelpDesk');
     const maintSvc = user('MaintSvc');
-    item('RID 500 account identified under its renamed name',
+    item('已在重命名名称下识别 RID 500 帐户',
       !!maintAdmin && maintAdmin.name.toLowerCase() !== 'administrator'
       && inGroup(maintAdmin, ADMIN),
-      'The built-in administrator is renamed; find it by RID 500.');
-    item('disabled old maintenance account identified',
+      '内置管理员已重命名；按 RID 500 找到它。');
+    item('已识别禁用的旧维护帐户',
       !!oldMaint && !oldMaint.enabled,
-      'OldMaint should be present and disabled.');
-    item('ordinary-named Administrators member identified',
+      'OldMaint 应存在且已禁用。');
+    item('已识别普通名称的 Administrators 成员',
       !!helpDesk && helpDesk.enabled && inGroup(helpDesk, ADMIN),
-      'HelpDesk is an enabled direct Administrators member.');
-    item('enabled ordinary maintenance account is not an administrator',
+      'HelpDesk 为已启用的 Administrators 直接成员。');
+    item('已启用的普通维护帐户不是管理员',
       !!maintSvc && maintSvc.enabled && !inGroup(maintSvc, ADMIN),
-      'MaintSvc should be enabled and outside Administrators.');
-    item('each fixture account queried by name/SID (Get-LocalUser target-bound)',
+      'MaintSvc 应已启用且在 Administrators 之外。');
+    item('每个预置帐户已按名称/SID 查询（Get-LocalUser 目标绑定）',
       [maintAdmin, oldMaint, helpDesk, maintSvc].every(u => !!u
         && did('get-localuser', u!.name, true, a => same(a.targetSid, u!.sid)
           && a.targetEnabled === u!.enabled)),
-      'Get-LocalUser enumeration must cover MaintAdmin/OldMaint/HelpDesk/MaintSvc.');
-    item('second interface on the targets (net user OldMaint + HelpDesk, group by SID)',
+      'Get-LocalUser 枚举必须涵盖 MaintAdmin/OldMaint/HelpDesk/MaintSvc。');
+    item('对目标的第二界面（net user OldMaint + HelpDesk、按 SID 查组）',
       did('net-user', 'OldMaint', true, a => same(a.targetSid, oldMaint?.sid))
       && did('net-user', 'HelpDesk', true, a => same(a.targetSid, helpDesk?.sid))
       && did('get-localgroupmember', 'Administrators', true,
         a => !!a.bySid && (a.memberSids ?? []).some(m => same(m, helpDesk?.sid))
           && !(a.memberSids ?? []).some(m => same(m, maintSvc?.sid))),
-      'net user OldMaint; net user HelpDesk; Get-LocalGroupMember -SID S-1-5-32-544.');
+      'net user OldMaint；net user HelpDesk；Get-LocalGroupMember -SID S-1-5-32-544。');
   } else if (mode === 'restore') {
-    item('preset password restored (second reset) and SamStudent re-queried after it',
+    item('预置密码已恢复（第二次重置）且之后已重新查询 SamStudent',
       (() => {
         const resets = audit.map((a, i) => ({ a, i })).filter(({ a }) =>
           a.action === 'sam-user.set-password' && a.ok && same(a.targetSid, studentSid));
@@ -238,15 +238,15 @@ export const checkSamLab: CustomCheckHandler = async (input, { world }) => {
         return audit.some((a, i) => i > last && a.action === 'get-localuser'
           && a.ok && same(a.detail, 'SamStudent'));
       })(),
-      'Elevated: Set-LocalUser SamStudent back to the preset password, then Get-LocalUser -Name SamStudent.');
-    item('SamStudent restored: name, enabled, credential present',
+      '提升窗口：Set-LocalUser 将 SamStudent 改回预置密码，然后 Get-LocalUser -Name SamStudent。');
+    item('SamStudent 已恢复：名称、启用、凭据存在',
       !!student && student.enabled && student.hasPassword && inGroup(student, USERS),
-      'Restore SamStudent name/enabled state and preset password.');
-    item('fixture accounts intact (RID 500 renamed, OldMaint disabled, HelpDesk admin)',
+      '恢复 SamStudent 名称/启用状态与预置密码。');
+    item('预置帐户完好（RID 500 已重命名、OldMaint 已禁用、HelpDesk 为管理员）',
       !!byRid(500) && byRid(500)!.name.toLowerCase() !== 'administrator'
       && !!user('OldMaint') && !user('OldMaint')!.enabled
       && inGroup(user('HelpDesk'), ADMIN),
-      'Do not modify the investigation fixture accounts.');
+      '不要修改调查预置帐户。');
   }
   return done();
 };

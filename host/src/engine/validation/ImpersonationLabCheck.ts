@@ -48,8 +48,8 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
   const done = () => ({ passed: items.every(e => e.passed), items });
   const snap = world?.getMachine(machineId)?.getVolatile<Snapshot>('lab.impersonation');
   if (!snap) {
-    item('Impersonation state published', false,
-      'Open the lab desktop and run impersonation-inspector first.');
+    item('模拟状态已发布', false,
+      '先打开实验桌面并运行 impersonation-inspector。');
     return done();
   }
   const audit = snap.audit || [], reqs = snap.requests || [], events = snap.events || [];
@@ -63,47 +63,47 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
     /WinLab-Impersonation\\report\.txt$/i.test(e.data.ObjectName || ''));
 
   if (mode === 'service-vs-client') {
-    item('report descriptor inspected (icacls / Get-Acl)',
+    item('已查看报告描述符（icacls / Get-Acl）',
       did('get-acl', true, a => /WinLab-Impersonation\\report\.txt$/i.test(a.detail || '')),
-      "icacls 'C:\\WinLab-Impersonation\\report.txt' or Get-Acl on it.");
-    item('whoami /user observed as alice and as bob',
+      "对报告运行 icacls 'C:\\WinLab-Impersonation\\report.txt' 或 Get-Acl。");
+    item('已以 alice 与 bob 观察 whoami /user',
       did('whoami', true, a => a.detail === '/user' && same(a.principalName, 'alice'))
       && did('whoami', true, a => a.detail === '/user' && same(a.principalName, 'bob')),
-      'whoami /user in the alice and bob windows.');
-    item('guard: report DACL allows alice and DocService, not bob',
+      '在 alice 与 bob 窗口 whoami /user。');
+    item('guard：报告 DACL 允许 alice 与 DocService，不允许 bob',
       !!alice && !!doc && !!bob
       && !!snap.report?.aces?.some(a => same(a.sid, alice.sid) && a.type === 'allow')
       && !!snap.report?.aces?.some(a => same(a.sid, doc.sid) && a.type === 'allow')
       && !snap.report?.aces?.some(a => same(a.sid, bob.sid) && a.type === 'allow'));
-    item('Direct reads: alice allowed, bob denied (real DACL)',
+    item('直接读取：alice 允许，bob 拒绝（真实 DACL）',
       did('direct-read', true, a => same(a.principalName, 'alice'))
       && did('direct-read', false, a => same(a.principalName, 'bob')),
-      'In alice/bob windows: whoami /user; Get-Content the report.');
-    item('Service-identity requests succeed for both clients as DocService',
+      '在 alice/bob 窗口：whoami /user；Get-Content 报告。');
+    item('服务身份请求对两个客户端均以 DocService 成功',
       req('alice', 'service', true) && req('bob', 'service', true)
       && reqs.filter(r => r.mode === 'service').every(r => same(r.effectiveSid, doc?.sid)));
-    item('Client-identity requests: alice succeeds, bob denied',
+    item('客户端身份请求：alice 成功，bob 拒绝',
       req('alice', 'client', true) && req('bob', 'client', false)
       && reqs.some(r => same(r.client, 'alice') && r.mode === 'client' && same(r.effectiveSid, alice?.sid))
       && reqs.some(r => same(r.client, 'bob') && r.mode === 'client' && same(r.effectiveSid, bob?.sid)));
   }
   if (mode === 'process-thread') {
-    item('Win32_Service queried for WinLabDocService specifically',
+    item('已专门为 WinLabDocService 查询 Win32_Service',
       did('get-ciminstance', true, a => /Win32_Service/i.test(a.detail || '')
         && /WinLabDocService/i.test(a.detail || '')));
-    item('Service running as DocService with a process id',
+    item('服务以 DocService 运行并有进程 ID',
       !!snap.service && snap.service.status === 'Running'
       && /DocService/i.test(snap.service.startName) && snap.service.processId > 0
       && same(snap.service.processUser, 'DocService'));
-    item('Process primary token is DocService Primary, unchanged by requests',
+    item('进程主令牌为 DocService Primary，不因请求改变',
       !!doc && same(snap.service?.primaryToken?.principalSid, doc.sid)
       && snap.service?.primaryToken?.tokenType === 'Primary'
       && reqs.every(r => !r.processSid || same(r.processSid, doc.sid)));
-    item('Two worker threads exist; idle thread has no thread token',
+    item('存在两个工作线程；空闲线程无线程令牌',
       (snap.threads || []).length >= 2
       && (snap.threads || []).some(t => t.id === 'B' && !t.token
         && same(t.effectiveName, 'DocService')));
-    item('A client request recorded thread impersonation token (alice)',
+    item('客户端请求记录了线程模拟令牌（alice）',
       reqs.some(r => r.mode === 'client' && same(r.client, 'alice')
         && (r.stages || []).some(s => s.stage === 'impersonating'
           && same(s.effectiveSid, alice?.sid) && same(s.processSid, doc?.sid))));
@@ -117,80 +117,80 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
     const bobReq = reqs.find(r => r.id > cursor
       && same(r.client, 'bob') && r.mode === 'client' && !r.ok && r.authenticated
       && r.code !== 'ResidualImpersonationBlocked');
-    item('Alice request (new, after unauthenticated attempt) stages: waiting DocService -> impersonating alice -> reverted DocService',
+    item('alice 请求（未验证尝试之后的新请求）阶段：等待 DocService -> 模拟 alice -> 恢复 DocService',
       !!aliceReq && !!doc && !!alice
       && (aliceReq.stages || []).some(s => s.stage === 'waiting' && same(s.effectiveSid, doc.sid))
       && (aliceReq.stages || []).some(s => s.stage === 'impersonating' && same(s.effectiveSid, alice.sid))
       && (aliceReq.stages || []).some(s => s.stage === 'reverted' && same(s.effectiveSid, doc.sid))
       && aliceReq.reverted === true && aliceReq.handleClosed === true);
-    item('Bob failed request still reverted and closed its handle state',
+    item('bob 失败请求仍已恢复并关闭其句柄状态',
       !!bobReq && bobReq.reverted === true && bobReq.handleClosed === true);
-    item('Unauthenticated username alone obtains no token',
+    item('仅未验证用户名得不到令牌',
       reqs.some(r => !r.authenticated && !r.ok && r.code === 'UnauthenticatedClient'));
-    item('No thread retains an impersonation token now',
+    item('现在没有线程保留模拟令牌',
       (snap.threads || []).every(t => !t.token));
   }
   if (mode === 'levels') {
     const lv = (n: string) => (snap.levels || []).find(l => l.level === n);
-    item('Anonymous cannot identify the client',
+    item('Anonymous 无法识别客户端',
       !!lv('Anonymous') && !lv('Anonymous')!.identifyOk && !lv('Anonymous')!.localReadOk);
-    item('Identification identifies alice but cannot impersonate/read',
+    item('Identification 可识别 alice 但不能模拟/读取',
       !!lv('Identification') && lv('Identification')!.identifyOk
       && same(lv('Identification')!.identifyName, 'alice')
       && !lv('Identification')!.localReadOk
       && lv('Identification')!.code === 'BadImpersonationLevel');
-    item('Impersonation reads locally as alice',
+    item('Impersonation 以 alice 在本地读取',
       !!lv('Impersonation') && lv('Impersonation')!.localReadOk);
-    item('Delegation does not by itself grant remote access',
+    item('Delegation 本身不授予远程访问',
       !!lv('Delegation') && lv('Delegation')!.localReadOk && !lv('Delegation')!.remoteOk);
-    item('Level cannot be raised through the observer (real duplicate attempt denied)',
+    item('级别无法通过观察器提升（真实复制尝试被拒绝）',
       did('level-raise', false)
       && (snap.levels || []).every(l => typeof l.requestId === 'number'));
   }
   if (mode === 'privileges') {
-    item('whoami /priv observed in own terminal',
+    item('已在自己终端观察 whoami /priv',
       did('whoami', true, a => a.detail === '/priv'));
-    item('secpol.msc user rights assignment viewed',
+    item('已查看 secpol.msc 用户权限分配',
       did('secpol', true),
-      'Open secpol.msc and view the impersonation privileges.');
-    item('privileges observer run against the DocService token',
+      '打开 secpol.msc 并查看模拟特权。');
+    item('已对 DocService 令牌运行特权观察器',
       did('privileges', true, a => same(a.detail, 'DocService')));
-    item('DocService token holds SeImpersonatePrivilege enabled (SERVICE SID)',
+    item('DocService 令牌持有已启用 SeImpersonatePrivilege（SERVICE SID）',
       snap.privileges?.service?.SeImpersonatePrivilege === 'Enabled');
-    item('DocService token lacks SeAssignPrimaryTokenPrivilege (not interchangeable)',
+    item('DocService 令牌缺 SeAssignPrimaryTokenPrivilege（不可互换）',
       snap.privileges?.service?.SeAssignPrimaryTokenPrivilege === 'Absent');
-    item('Policy assignment lists SeImpersonate for SERVICE (S-1-5-6), not ordinary users',
+    item('策略分配将 SeImpersonate 列给 SERVICE（S-1-5-6），不是普通用户',
       (snap.privileges?.assignment?.SeImpersonatePrivilege || [])
         .some((s: string) => same(s, 'S-1-5-6'))
       && !(snap.privileges?.assignment?.SeImpersonatePrivilege || [])
         .some((s: string) => same(s, 'S-1-5-32-545')));
-    item('SeAssignPrimaryToken assignment does not include SERVICE',
+    item('SeAssignPrimaryToken 分配不包含 SERVICE',
       Array.isArray(snap.privileges?.assignment?.SeAssignPrimaryTokenPrivilege)
       && !(snap.privileges.assignment.SeAssignPrimaryTokenPrivilege as string[])
         .some((s: string) => same(s, 'S-1-5-6')));
   }
   if (mode === 'duplicate') {
     const d = snap.duplicate || {};
-    item('duplicate observer run (audit evidence, not preset state)',
+    item('已运行复制观察器（审计证据，不是预设状态）',
       did('duplicate', true, a => same(a.detail, 'alice')));
-    item('Query-only handle cannot duplicate (TOKEN_DUPLICATE required)',
+    item('仅查询句柄不能复制（需要 TOKEN_DUPLICATE）',
       d.queryOnlyDuplicateOk === false);
-    item('Legal copy keeps SID + AuthenticationId, new TokenId',
+    item('合法副本保留 SID + AuthenticationId，新 TokenId',
       !!alice && same(d.source?.principalSid, alice.sid)
       && same(d.copy?.principalSid, alice.sid)
       && JSON.stringify(d.source?.authenticationId) === JSON.stringify(d.copy?.authenticationId)
       && d.source?.tokenIdLuid && d.copy?.tokenIdLuid
       && JSON.stringify(d.source.tokenIdLuid) !== JSON.stringify(d.copy.tokenIdLuid));
-    item('Copy type follows request; level cannot exceed source',
+    item('副本类型遵循请求；级别不得超过源',
       d.copy?.tokenType === 'Impersonation' && d.raiseLevelOk === false);
-    item('Ordinary child process (real spawn) uses process primary token, not thread token',
+    item('普通子进程（真实生成）使用进程主令牌，不是线程令牌',
       typeof d.childPid === 'number' && d.childPid > 0
       && same(d.childProcessUser, 'DocService')
       && !!doc && same(d.childPrincipalSid, doc.sid)
       && d.childTokenType === 'Primary');
   }
   if (mode === 'events') {
-    item('File System audit success+failure enabled with report SACL',
+    item('文件系统审核成功+失败已启用并带报告 SACL',
       snap.auditPolicy === 3 && (snap.report?.sacl || []).length >= 2);
     // Fresh requests for this task: client requests recorded after
     // the duplicate-token observer (Task 6) — Task 1/3 events alone
@@ -207,21 +207,21 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
       && r.code !== 'ResidualImpersonationBlocked');
     const logonIdOf = (r?: Req) => r?.authenticationId
       ? '0x' + (r.authenticationId.lowPart >>> 0).toString(16) : '';
-    item('Alice client re-run produced 4663 as alice from the service process',
+    item('alice 客户端重跑从服务进程产生了以 alice 身份的 4663',
       !!freshAlice && reportEvents.some(e => e.id === 4663
         && (freshAlice.eventRecords || []).includes(e.record)
         && same(e.data.SubjectUserName, 'alice')
         && /WinLabDocService\.exe$/i.test(e.data.ProcessName || '')
         && same(e.data.SubjectLogonId, logonIdOf(freshAlice))),
-      'Re-run the alice client request, then query 4656/4663.');
-    item('Bob client re-run produced failure 4656, no failure 4663 for bob',
+      '重跑 alice 客户端请求，然后查询 4656/4663。');
+    item('bob 客户端重跑产生了失败 4656，无 bob 失败 4663',
       !!freshBob && reportEvents.some(e => e.id === 4656
         && (freshBob.eventRecords || []).includes(e.record)
         && same(e.data.SubjectUserName, 'bob')
         && same(e.data.SubjectLogonId, logonIdOf(freshBob)))
       && !reportEvents.some(e => e.id === 4663 && same(e.data.SubjectUserName, 'bob')),
-      'Re-run the bob client request, then query 4656/4663.');
-    item('Security events queried with Get-WinEvent 4656/4663',
+      '重跑 bob 客户端请求，然后查询 4656/4663。');
+    item('已用 Get-WinEvent 4656/4663 查询安全事件',
       did('get-winevent', true, a => Array.isArray(a.eventIds)
         && (a.eventIds as number[]).includes(4656)
         && (a.eventIds as number[]).includes(4663)));
@@ -231,12 +231,12 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
     const byId = (id?: number) => reqs.find(r => r.id === id);
     const aReq = byId(inv.a?.requestId), bReq = byId(inv.b?.requestId);
     const cReq = byId(inv.c?.requestId);
-    item('Trace A alice success + revert, B bob denial + revert (real requests)',
+    item('Trace A alice 成功+恢复，B bob 拒绝+恢复（真实请求）',
       !!aReq && aReq.ok && aReq.reverted === true && aReq.handleClosed === true
       && same(aReq.effectiveSid, alice?.sid)
       && !!bReq && !bReq.ok && bReq.reverted === true && bReq.handleClosed === true
       && same(bReq.effectiveSid, bob?.sid));
-    item('Trace C residual alice token blocked before bob read, then cleaned',
+    item('Trace C 残留 alice 令牌在 bob 读取前被阻止，然后清理',
       !!cReq && cReq.code === 'ResidualImpersonationBlocked'
       && same(cReq.client, 'bob') && same(cReq.effectiveSid, alice?.sid)
       && cReq.reverted === true && cReq.handleClosed === true
@@ -244,18 +244,18 @@ export const checkImpersonationLab: CustomCheckHandler = async (input, { world }
       && inv.c?.blocked === true && inv.c?.readAttempted === false
       && inv.c?.cleaned === true
       && (snap.threads || []).every(t => !t.token));
-    item('Handle opened while impersonating alice still readable after revert, then closed',
+    item('模拟 alice 时打开的句柄恢复后仍可读，然后关闭',
       inv.handleAfterRevertRead === true && inv.handleClosed === true);
   }
   if (mode === 'restore') {
-    item('Requests closed (close action run), no residual thread tokens or open handles',
+    item('请求已关闭（已运行关闭操作），无残留线程令牌或打开句柄',
       did('close-requests', true)
       && snap.requestsClosed === true && snap.openHandles === 0
       && (snap.threads || []).every(t => !t.token));
-    item('Report present with DACL intact (bob still not granted)',
+    item('报告存在且 DACL 完整（bob 仍未授予）',
       snap.reportPresent === true && !!bob
       && !snap.report?.aces?.some(a => same(a.sid, bob.sid) && a.type === 'allow'));
-    item('Service still running as DocService; accounts enabled',
+    item('服务仍以 DocService 运行；帐户启用',
       snap.service?.status === 'Running'
       && [alice, bob, doc].every(u => !!u?.enabled));
   }

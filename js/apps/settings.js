@@ -81,7 +81,7 @@
     'network-proxy': ['Proxy', 'network', 'proxy', ''], 'network-advancedsettings': ['Advanced network settings', 'network', 'advanced', 'adapter disable network reset'],
     personalization: ['Personalization', 'personalization', 'personalization', ''], 'personalization-background': ['Background', 'personalization', 'background', 'wallpaper desktop'],
     colors: ['Colors', 'personalization', 'colors', 'dark mode light mode accent color transparency theme'], themes: ['Themes', 'personalization', 'themes', ''],
-    lockscreen: ['Lock screen', 'personalization', 'lock', ''], 'personalization-start': ['Start', 'personalization', 'start', ''], taskbar: ['Taskbar', 'personalization', 'taskbar', 'alignment center left search'],
+    lockscreen: ['Lock screen', 'personalization', 'lock', ''], 'personalization-start': ['Start ', 'personalization', 'start', ''], taskbar: ['Taskbar', 'personalization', 'taskbar', 'alignment center left search'],
     apps: ['Apps', 'apps', 'apps', ''], appsfeatures: ['Installed apps', 'apps', 'apps', 'uninstall programs'], defaultapps: ['Default apps', 'apps', 'defaultapps', ''], startupapps: ['Startup', 'apps', 'startup', 'startup apps'],
     accounts: ['Accounts', 'accounts', 'accounts', ''], yourinfo: ['Your info', 'accounts', 'accounts', ''], signinoptions: ['Sign-in options', 'accounts', 'signin', 'password change'],
     otherusers: ['Other users', 'accounts', 'users', 'add user'], workplace: ['Access work or school', 'accounts', 'work', ''],
@@ -100,7 +100,7 @@
   function toggle(on, onChange, o = {}) {
     const b = h('button.toggle' + (on ? '.on' : ''), { role: 'switch', 'aria-checked': String(!!on), disabled: !!o.disabled, dataset: { field: o.field || '' } }, h('i'));
     const lbl = h('span.st-tlabel', on ? 'On' : 'Off');
-    b.addEventListener('click', () => { const v = !b.classList.contains('on'); b.classList.toggle('on', v); b.setAttribute('aria-checked', String(v)); lbl.textContent = v ? 'On' : 'Off'; onChange(v); });
+    b.addEventListener('click', () => { const v = !b.classList.contains('on'); b.classList.toggle('on', v); b.setAttribute('aria-checked', String(v)); lbl.textContent = ''; lbl.appendChild(h('span', v ? 'On' : 'Off')); onChange(v); });
     return h('span.st-toggle', lbl, b);
   }
   function select(options, value, onChange, o = {}) {
@@ -203,8 +203,8 @@
       backBtn.disabled = !history.length;
       const [title, top] = PAGES[page];
       U.clear(crumbs);
-      if (page === top) crumbs.append(title);
-      else crumbs.append(h('a.st-crumb', { href: '#', onClick: e => { e.preventDefault(); go(top); } }, PAGES[top][0]), h('span.st-sep', { html: IC.chevron }), title);
+      if (page === top) crumbs.append(h('span', title));
+      else crumbs.append(h('a.st-crumb', { href: '#', onClick: e => { e.preventDefault(); go(top); } }, PAGES[top][0]), h('span.st-sep', { html: IC.chevron }), h('span', title));
       U.clear(content);
       // Prohibit access to Control Panel and PC settings closes Settings; Disable the Display Control Panel blocks Display
       const render = RENDER[page] || placeholder;
@@ -276,7 +276,7 @@
     const slider = h('input.st-range', { type: 'range', min: 0, max: 100, value: v.level });
     slider.dataset.field = 'volume';
     slider.addEventListener('input', () => WS.shell.setVolume && WS.shell.setVolume(+slider.value, false));
-    return [h3('Output'), group(card({ title: 'Speakers', desc: 'Microsoft Hyper-V Audio', icon: 'sound' }), card({ title: 'Volume', icon: 'sound', right: slider }),
+    return [h3('Output'), group(card({ title: 'Speakers', desc: 'Microsoft Hyper-V Audio', icon: 'sound' }), card({ title: 'Volume ', icon: 'sound', right: slider }),
       card({ title: 'Mute', icon: 'sound', right: toggle(v.muted, on => WS.shell.setVolume && WS.shell.setVolume(+slider.value, on), { field: 'mute' }) }))];
   };
   RENDER.notifications = ctx => {
@@ -378,7 +378,7 @@
       buttons: [{ label: 'Next', primary: true, value: true, validate: () => {
         const n = input.value.trim();
         const bad = U.validateComputerName(n) || (/[^A-Za-z0-9-]/.test(n) ? 'Your PC name can only include letters, hyphens and numbers.' : null) || (n.toUpperCase() === s.computerName ? 'Your PC already has this name.' : null);
-        err.textContent = bad || '';
+        err.textContent = ''; if (bad) err.appendChild(h('span', bad));
         return !bad;
       } }, { label: 'Cancel', value: false }],
       onCreate: d => { if (o.onCreate) o.onCreate({ ...d, input, err, stage: 'name' }); } });
@@ -419,7 +419,7 @@
               'DNS: ' + (config.dnsServers.join(', ') || 'None')].join(' · '),
             right: advanced ? toggle : null }), error);
         });
-        panel.replaceChildren(...(rows.length ? rows : ['No network adapters']));
+        panel.replaceChildren(...(rows.length ? rows : [h('div', 'No network adapters')]));
       } catch (cause) {
         panel.replaceChildren(h('div.st-err', cause.message || String(cause)), btn('Retry', refresh));
       }
@@ -629,7 +629,7 @@
 
   /* ---------------- Accounts ---------------- */
   const acctHero = () => h('div.st-hero', h('span.st-bigavatar', { html: I.user }), h('div', h('div.st-hero-name', 'ADMINISTRATOR'),
-    h('div.st-dim', WS.sys.isDC() ? `${WS.sys.netbiosDomain()}\\Administrator` : 'Local Account'), h('div.st-dim', 'Administrator')));
+    h('div.st-dim', WS.sys.isDC() ? `${WS.sys.netbiosDomain()}\\Administrator` : 'Local Account'), h('div.st-dim', 'Administrator ')));
   RENDER.accounts = ctx => [acctHero(), listPage(['yourinfo', 'Profile photo'], ['signinoptions', 'Password, security key'], ['otherusers', 'Device access, work or school users'], ['workplace', 'Organization resources like email, apps, and network'])(ctx)];
   RENDER.yourinfo = ctx => [acctHero(), h3('Related settings'), group(card({ title: 'Accounts', desc: 'Manage local and domain accounts', icon: 'users', go: () => WS.apps.launch(WS.sys.isDC() ? 'dsa' : 'lusrmgr') }))];
   RENDER.signinoptions = ctx => {
@@ -654,7 +654,7 @@
     const server = dc ? 'Local CMOS Clock' : 'time.windows.com';
     const status = h('div.st-dim', syncFailed ? h('span.st-errtext', 'Time synchronization failed') : lastSync ? `Last successful time synchronization: ${U.fmtDateTime(WS.sys.now(lastSync))}` : 'Last successful time synchronization: Never', h('br'), `Time server: ${server}`);
     const sync = btn('Sync now', async () => {
-      sync.disabled = true; sync.textContent = 'Syncing...';
+      sync.disabled = true; sync.textContent = WS.i18n ? WS.i18n.t('Syncing...') : 'Syncing...';
       await U.sleep(900 * (WS.wu ? WS.wu.timeScale : 1));
       // a domain controller (the PDC emulator) serves time from its own clock; otherwise time.windows.com must be reachable
       if (!dc) {
