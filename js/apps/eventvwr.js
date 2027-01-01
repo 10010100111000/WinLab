@@ -883,7 +883,7 @@
       const logs = E.logNames().map(E.logProps).sort((a, b) => (a.folder ? a.name : a.display).localeCompare(b.folder ? b.name : b.display)).map(p => ({ open: () => ctl.select(p.name),
         cells: [p.folder ? p.name : p.display, `${fmtSize(p.sizeBytes)}/${fmtSize(p.maxKB * 1024)}`, U.fmtDateTime(p.modified), p.enabled ? 'Enabled' : 'Disabled', RET[p.retention]] }));
       return [
-        h('div.ev-ovtop', h('span.ev-ovtitle', 'Overview and Summary'), h('span.ev-ovtime', 'Last refreshed: ' + U.fmtDateTime(new Date()))),
+        h('div.ev-ovtop', h('span.ev-ovtitle', 'Overview and Summary'), h('span.ev-ovtime', 'Last refreshed: ', U.fmtDateTime(new Date()))),
         sec('overview', 'Overview', h('p.ev-ovtext', 'To view events that have occurred on your computer, select the appropriate source, log or custom view node in the console tree. The Administrative Events custom view contains all the administrative events, regardless of source. An aggregate view of all the logs is shown below.')),
         sec('summary', 'Summary of Administrative Events', grid([{ label: 'Event Type', width: 170 }, { label: 'Event ID', width: 70 }, { label: 'Source', width: 230 }, { label: 'Log', width: 150 },
           { label: 'Last hour', width: 75, align: 'right' }, { label: '24 hours', width: 75, align: 'right' }, { label: '7 days', width: 75, align: 'right' }], sumRows)),

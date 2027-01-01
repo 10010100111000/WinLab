@@ -1497,6 +1497,14 @@
     'Last hour': '上一小时',
     'Last name:': '姓：',
     'Last refreshed: ': '上次刷新时间: ',
+    // MMC actions pane renders menu labels via plain() (mnemonic stripped,
+    // ellipsis kept), so the plain forms need their own entries or the
+    // pane stays English while the same items translate in menus.
+    'Open Saved Log...': '打开保存的日志...',
+    'Create Custom View...': '创建自定义视图...',
+    'Import Custom View...': '导入自定义视图...',
+    'Connect to Another Computer...': '连接到另一台计算机...',
+    'Connect to Another Computer': '连接到另一台计算机',
     'Launch Post-Installation tasks': '启动安装后任务',
     'Layout': '布局',
     'Layout:': '布局：',
