@@ -214,6 +214,8 @@ export const LabTaskSpecSchema = z.object({
   hint: z.string().optional(),
   /** Lesson HTML rendered at build time from docs/labs/*.md (see scripts/build-lab-docs.mjs). */
   docHtml: z.string().optional(),
+  /** Reference-only cheatsheet HTML extracted at build time from the same lesson doc. */
+  cheatsheetHtml: z.string().optional(),
   check: CheckRuleSchema
 });
 
