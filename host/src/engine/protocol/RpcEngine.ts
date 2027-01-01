@@ -20,6 +20,11 @@ export interface RpcAuthenticatedIdentity {
   readonly realm: string;
   readonly groupSids: readonly string[];
   readonly extraSids: readonly string[];
+  /** PAC group SIDs with their SE_GROUP_* attributes, when the
+   *  authentication package carries them. Access checks that need
+   *  deny-only semantics read the attributes from here instead of
+   *  treating every group SID as enabled. */
+  readonly authorizationGroups?: readonly { sid: string; attributes: number }[];
 }
 export type RpcCallContext = Readonly<{
   labId: string;
@@ -197,7 +202,9 @@ class ServerAssociation {
         this.authenticatedIdentity=accepted.identity?Object.freeze({
           ...accepted.identity,
           groupSids:Object.freeze([...accepted.identity.groupSids]),
-          extraSids:Object.freeze([...accepted.identity.extraSids])
+          extraSids:Object.freeze([...accepted.identity.extraSids]),
+          ...(accepted.identity.authorizationGroups?{authorizationGroups:Object.freeze(
+            accepted.identity.authorizationGroups.map(group=>Object.freeze({...group})))}:{})
         }):undefined;
         this.securityExpiresAt=accepted.expiresAt;
         this.protectedContextId=p.contexts[0].id;this.headerSigning=true;

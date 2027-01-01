@@ -2,8 +2,8 @@ import { z } from 'zod';
 import type { DirectoryObjectRecord, DirectoryReplicaState } from '../../types';
 import type { CustomCheckHandler } from '../plugins/PluginRegistry';
 import { buildTokenSids } from '../directory/DirectoryAuthenticationEngine';
-import { computeInheritedAces } from '../directory/DirectoryCore';
-import { DirectoryAccessMask, evaluateDirectoryAccess } from '../directory/access-check';
+import { checkDirectoryObjectAccess } from '../directory/DirectoryCore';
+import { DirectoryAccessMask } from '../directory/access-check';
 
 export const AGDLP_CHECK = 'directory.agdlp';
 
@@ -75,11 +75,13 @@ export const checkAgdlp: CustomCheckHandler = async (input, { lab }) => {
     return result('Permission assigned to the Domain Local group', false, 'Add an explicit Write Property allow entry to the resource OU for the Domain Local group.');
   }
 
-  const inherited = computeInheritedAces(replica, object, 'dacl');
-  if (!inherited.ok) return result('Resource inheritance', false, inherited.message);
-  const access = evaluateDirectoryAccess({ descriptor, object, principalSid: user.objectSid,
-    tokenSids: buildTokenSids(lab, user, domain.domainSid), requestedAccessMask: mask,
-    inheritedAces: inherited.aces });
+  // Hypothetical token built from current membership: every group is
+  // enabled, so the deny-only list is empty by construction.
+  const access = checkDirectoryObjectAccess(replica, object, {
+    principalSid: user.objectSid,
+    tokenSids: buildTokenSids(lab, user, domain.domainSid),
+    denyOnlySids: []
+  }, mask);
   return result('User receives Write Property through the nested groups', access.granted,
     'The directory access check denied Write Property for the user token.');
 };

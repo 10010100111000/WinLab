@@ -3166,6 +3166,14 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect(authReadIndex).toBeGreaterThanOrEqual(0);
     const authReadAce = authReadIndex >= 0
       ? structuredClone(filteredDescriptor.dacl.splice(authReadIndex, 1)[0]) : undefined;
+    // Security filtering now evaluates the effective DACL through the
+    // unified directory access entry, inherited ACEs included. The
+    // uniform default DACL makes Authenticated Users Read inheritable
+    // from the Policies container chain, so block inheritance here to
+    // model a GPO whose Read grant was actually removed.
+    if (!filteredDescriptor.controlFlags.includes('DACL_PROTECTED')) {
+      filteredDescriptor.controlFlags.push('DACL_PROTECTED');
+    }
     const deniedRead = await engine.execute(labId, 'server-02', runtimeId, 'gpo.effective', {
       targetObjectId: targetUser.id,
       category: 'user',
@@ -3183,6 +3191,8 @@ describe('Directory Engine v1 Forest bootstrap', () => {
     expect((deniedRead.result as { appliedGpos: Array<{ gpoObject: DirectoryObjectRecord }> })
       .appliedGpos.some(item => item.gpoObject.id === filteredGpo.id)).toBe(false);
     if (authReadAce) filteredDescriptor.dacl.splice(Math.max(0, authReadIndex), 0, authReadAce);
+    filteredDescriptor.controlFlags = filteredDescriptor.controlFlags
+      .filter(flag => flag !== 'DACL_PROTECTED');
 
     // An explicit Deny Apply Group Policy ACE must override a later Allow.
     filteredDescriptor.dacl.unshift({
@@ -4139,5 +4149,129 @@ describe('Directory Engine v1 Forest bootstrap', () => {
       expect(value.groups.map(item => item.group.id)).not.toContain(domainUsers.id);
       expect(value.groups.find(item => item.group.id === engineering.id)?.membershipTypes).toContain('primary-group');
     }
+  });
+  it('delegates one attribute on an OU through the SRM: scoped grant, unscoped and deny-only denial', async () => {
+    // ADUC (js/apps/aduc.js) and PowerShell AD (js/term/ps-cmdlets-ad.js)
+    // both write through directory-client update -> object.update, so
+    // this shared operation is the GUI/PowerShell consistency point.
+    await activateDirectoryWriter();
+    const state = () => repository.lab.runtimeState;
+    const domain = Object.values(state().domains)[0];
+    const authentication = new DirectoryAuthenticationEngine(repository as any, secretVault, () => now);
+    const provisioned = await authentication.setPassword(
+      labId, 'server-02', runtimeId, undefined, 'Delegation-Admin!2026',
+      state().directoryRevision, 'corr-delegation-admin-password');
+    expect(provisioned.ok).toBe(true);
+    const admin = await authentication.authenticate(
+      labId, 'server-02', runtimeId, 'Administrator', 'Delegation-Admin!2026');
+    expect(admin.ok).toBe(true);
+    if (!admin.ok) return;
+
+    const ouResult = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: domain.rootObjectId,
+      objectClass: 'organizationalUnit',
+      rdnValue: 'Delegation-OU',
+      attributes: {},
+      expectedRevision: state().directoryRevision
+    }, 'corr-delegation-ou');
+    expect(ouResult.ok).toBe(true);
+    if (!ouResult.ok) return;
+    const ou = ouResult.result as DirectoryObjectRecord;
+    const targetResult = await engine.execute(labId, 'server-02', runtimeId, 'object.create', {
+      partitionId: domain.namingContextPartitionId,
+      parentObjectId: ou.id,
+      objectClass: 'user',
+      rdnValue: 'Delegation-Target',
+      attributes: {
+        sAMAccountName: [{ type: 'string', value: 'Delegation-Target' }],
+        userAccountControl: [{ type: 'integer', value: 512 }]
+      },
+      expectedRevision: state().directoryRevision
+    }, 'corr-delegation-target');
+    expect(targetResult.ok).toBe(true);
+    if (!targetResult.ok) return;
+    const target = targetResult.result as DirectoryObjectRecord;
+
+    const delegateGroup = await createDirectoryObject('group', 'Delegation-Operators');
+    const delegate = await createDirectoryObject('user', 'Delegation-Operator', {
+      userAccountControl: [{ type: 'integer', value: 512 }]
+    });
+    const outsider = await createDirectoryObject('user', 'Delegation-Outsider', {
+      userAccountControl: [{ type: 'integer', value: 512 }]
+    });
+    const membership = await engine.execute(labId, 'server-02', runtimeId, 'group.member.add', {
+      groupId: delegateGroup.id, memberId: delegate.id,
+      expectedRevision: state().directoryRevision
+    }, 'corr-delegation-member');
+    expect(membership.ok).toBe(true);
+    for (const user of [delegate, outsider]) {
+      const reset = await authentication.resetPassword(
+        labId, 'server-02', runtimeId, admin.session.sessionId, user.id,
+        'Delegation-User!2026', state().directoryRevision,
+        'corr-delegation-reset-' + user.rdnValue);
+      expect(reset.ok).toBe(true);
+    }
+    const contextFor = async (name: string) => {
+      const authenticated = await authentication.authenticate(
+        labId, 'server-02', runtimeId, name, 'Delegation-User!2026');
+      expect(authenticated.ok).toBe(true);
+      if (!authenticated.ok) throw new Error(name + ' authentication failed');
+      const context = authentication.getContext(
+        authenticated.session.sessionId, labId, 'server-02', runtimeId);
+      if (!context) throw new Error(name + ' has no Host Auth Context');
+      // Password bind: the DC-side token is built from membership, so
+      // the deny-only list is populated and empty.
+      expect(context.denyOnlySids).toEqual([]);
+      return context;
+    };
+    const delegateContext = await contextFor('Delegation-Operator');
+    expect(delegateContext.tokenSids).toContain(delegateGroup.objectSid);
+    const outsiderContext = await contextFor('Delegation-Outsider');
+
+    const update = (context: typeof delegateContext, attribute: string, value: string) =>
+      engine.execute(labId, 'server-02', runtimeId, 'object.update', {
+        objectId: target.id,
+        attributes: { [attribute]: [{ type: 'string', value }] },
+        expectedRevision: state().directoryRevision
+      }, 'corr-delegation-update-' + attribute, context);
+
+    // Before delegation the operator cannot write the attribute.
+    expect(await update(delegateContext, 'description', 'before delegation'))
+      .toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+
+    // Delegate Write Property for the description attribute only, on
+    // user objects beneath the OU (delegation-wizard shape).
+    const delegated = await engine.execute(labId, 'server-02', runtimeId,
+      'security-descriptor.ace.add', {
+        objectId: ou.id,
+        section: 'dacl',
+        ace: {
+          aceType: 'allow' as const,
+          trusteeSid: delegateGroup.objectSid!,
+          accessMask: DirectoryAccessMask.WriteProperty,
+          objectTypeGuid: 'bf967950-0de6-11d0-a285-00aa003049e2',
+          inheritedObjectTypeGuid: 'bf967aba-0de6-11d0-a285-00aa003049e2',
+          inheritanceFlags: ['container-inherit' as const, 'object-inherit' as const],
+          propagationFlags: [] as Array<'no-propagate' | 'inherit-only'>,
+          inherited: false as const
+        },
+        expectedRevision: state().directoryRevision
+      }, 'corr-delegation-ace');
+    expect(delegated.ok).toBe(true);
+
+    // The delegated attribute can now be written through the shared
+    // object.update path; other attributes and other principals cannot.
+    expect((await update(delegateContext, 'description', 'delegated write')).ok).toBe(true);
+    expect(await update(delegateContext, 'displayName', 'not delegated'))
+      .toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+    expect(await update(outsiderContext, 'description', 'outsider write'))
+      .toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
+
+    // The same group marked deny-only in the token (PAC attribute)
+    // never grants through the delegation ACE.
+    const denyOnlyContext = { ...delegateContext, denyOnlySids: [delegateGroup.objectSid!] };
+    expect(await update(denyOnlyContext, 'description', 'deny-only write'))
+      .toMatchObject({ ok: false, error: { code: 'DIRECTORY_NOT_AUTHORIZED' } });
   });
 });

@@ -849,7 +849,8 @@ export class LdapServiceEngine {
       return respond(LDAP_RESULT.invalidCredentials, 'The Kerberos ticket could not be verified.');
     }
     const authenticated = await this.authenticationEngine.authenticateKerberos(
-      labId, callerMachineId, runtimeId, verified.result.clientSid
+      labId, callerMachineId, runtimeId, verified.result.clientSid,
+      verified.result.authorizationGroups
     );
     if (!authenticated.ok) {
       const code = authenticated.code === 'DOMAIN_CONTROLLER_UNAVAILABLE'

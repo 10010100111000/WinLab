@@ -165,8 +165,8 @@ WinLab 废除旧的 `iframe` + `MessageChannel` 双端隔离模型，回归**单
 
 ### M6 SRM 与进程令牌绑定
 
-- host `SecurityReferenceMonitor` 是 Lab 摸得到的检查点（文件、注册表键、服务、进程对象）的唯一访问检查入口：规范 DACL 顺序（显式 Deny、显式 Allow、继承 Deny、继承 Allow）逐位收缩 RemainingAccess；deny-only 组只匹配 Deny ACE、disabled 组两者都不匹配；完整性强制在 DACL 与所有者隐含权之前（无标签对象为 Medium/NoWriteUp，低完整性令牌不能写高完整性对象，NR/NX 按标签策略）；所有者隐含 READ_CONTROL/WRITE_DAC；MAXIMUM_ALLOWED 计算授予集。Lab 16 observer demo 用 stored 顺序跑同一引擎，展示原始逐 ACE 走向。
+- host `SecurityReferenceMonitor` 是 Lab 摸得到的检查点（文件、注册表键、服务、进程、目录对象）的唯一访问检查入口：规范 DACL 顺序（显式 Deny、显式 Allow、继承 Deny、继承 Allow）逐位收缩 RemainingAccess；deny-only 组只匹配 Deny ACE、disabled 组两者都不匹配；完整性强制在 DACL 与所有者隐含权之前（无标签对象为 Medium/NoWriteUp，低完整性令牌不能写高完整性对象，NR/NX 按标签策略）；所有者隐含 READ_CONTROL/WRITE_DAC；MAXIMUM_ALLOWED 计算授予集。Lab 16 observer demo 用 stored 顺序跑同一引擎，展示原始逐 ACE 走向。目录对象用 `evaluation: 'accumulate'` 的 AD DS 走法：stored 顺序走完全表、所有者隐含位先授予且 Deny 夺不走、部分 Deny 后其余位仍可由后续 Allow 授予、对象类型 GUID ACE 只在 GUID 位于请求的属性路径（类/属性集/属性/扩展权利）上时生效，Generic 映射为目录映射（Read `0x20094`、Write `0x20028`、Execute `0x20004`、All `0xf01ff`）。
 - 特权覆盖（备份/恢复意图、SeChangeNotifyPrivilege 穿越、SeDebugPrivilege）是 DACL/MIC 拒绝后的回退：只有实际靠特权授予时才在真实令牌上标记 `SE_PRIVILEGE_USED_FOR_ACCESS`，不需要时不标记；held 但 disabled 的特权不授予。
-- 文件检查点（`js/model/fs.js`）只翻译描述符与粗粒度权利为掩码，经 `WS.sec.srmAccessCheck` 用 host 签发的令牌视图检查；伪造投影被 host 拒绝，不回退到身份自称的 SID。注册表与服务检查点在 host 内直接调 SRM，调用方传令牌组属性与完整性。目录对象访问（属性集 GUID 语义）仍是独立求值器，不在本件范围。
+- 文件检查点（`js/model/fs.js`）只翻译描述符与粗粒度权利为掩码，经 `WS.sec.srmAccessCheck` 用 host 签发的令牌视图检查；伪造投影被 host 拒绝，不回退到身份自称的 SID。注册表与服务检查点在 host 内直接调 SRM，调用方传令牌组属性与完整性。目录对象经薄适配层 `directory/access-check.ts` 进入同一 SRM：适配层只处理目录描述符形状（无 DACL_PRESENT 时 fail-closed 不进 SRM 的 NULL DACL 授予、审计 ACE 剔除、PRINCIPAL SELF 解析为对象 SID、OWNER RIGHTS 按所有者身份翻译并决定隐含掩码、目录对象不做完整性检查），走法本身归 SRM。所有目录检查收口到 `checkDirectoryObjectAccess`（含 GPO 安全过滤、DRSUAPI Get-Changes、AccessCheck 诊断与 AGDLP 校验），继承 ACE 一律计入。目录会话的 deny-only 组来自 DC 侧令牌：Kerberos 绑定取 PAC 授权组属性，密码绑定由 DC 按当前成员关系建令牌故为空；调用方机器的交互 UAC 过滤不传播进网络登录令牌。
 - 进程对象在创建时绑定主令牌：指定身份（提升 Full 令牌、runas、计划任务主体）优先，未指定时继承父进程令牌；查询返回绑定的令牌投影，创建身份不变则投影稳定。线程模拟令牌只在现有 Lab 13/24 线程模型里接通（访问检查跑在线程模拟令牌上，进程主令牌不变），进程模型本身没有线程对象，不硬造。
-- 不是完整 SRM 内核仿真：无 SACL 生成（审计仍归对象引擎）、无受限令牌二次求值、无对象类型 GUID ACE。
+- 不是完整 SRM 内核仿真：无 SACL 生成（审计仍归对象引擎）、无受限令牌二次求值。

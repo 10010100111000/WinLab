@@ -6,7 +6,9 @@ import type {
   DirectoryReplicaState,
   LabRecord
 } from '../../types';
-import { DirectoryAccessMask, evaluateDirectoryAccess } from '../directory/access-check';
+import { DirectoryAccessMask } from '../directory/access-check';
+import { checkDirectoryObjectAccess } from '../directory/DirectoryCore';
+import { denyOnlySidsFromGroups } from '../security/SecurityReferenceMonitor';
 import {
   DIRECTORY_ATTRIBUTE_CATALOG,
   DIRECTORY_CLASS_CATALOG,
@@ -73,6 +75,8 @@ interface DrsuapiBindState {
   clientSid: string;
   clientGroupSids: readonly string[];
   clientExtraSids: readonly string[];
+  /** PAC groups marked SE_GROUP_USE_FOR_DENY_ONLY at bind time. */
+  clientDenyOnlySids: readonly string[];
   createdAt: number;
 }
 
@@ -615,6 +619,7 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
         clientSid: identity.clientSid,
         clientGroupSids: [...identity.groupSids],
         clientExtraSids: [...identity.extraSids],
+        clientDenyOnlySids: denyOnlySidsFromGroups(identity.authorizationGroups),
         createdAt: now()
       };
       handles.set(key(context.associationId, bindHandle), state);
@@ -753,18 +758,17 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
       return response(DRSUAPI_WERROR.DS_DRA_BAD_NC, dc.ntdsSettingsGuid, dc.invocationId);
     }
 
-    const descriptor = root.securityDescriptorId
-      ? replica.securityDescriptors[root.securityDescriptorId]
-      : undefined;
-    const access = descriptor ? evaluateDirectoryAccess({
-      descriptor,
-      object: root,
+    // Get-Changes rights are checked through the unified directory
+    // access entry: inherited ACEs and PAC deny-only groups apply
+    // exactly as for any other directory check.
+    const clientContext = {
       principalSid: bindState.clientSid,
       tokenSids: [...bindState.clientGroupSids, ...bindState.clientExtraSids],
-      requestedAccessMask: DirectoryAccessMask.ControlAccess,
-      objectTypeGuid: DRSUAPI_GET_CHANGES_RIGHT_GUID
-    }) : null;
-    if (!access?.granted) {
+      denyOnlySids: [...bindState.clientDenyOnlySids]
+    };
+    const access = checkDirectoryObjectAccess(replica, root, clientContext,
+      DirectoryAccessMask.ControlAccess, DRSUAPI_GET_CHANGES_RIGHT_GUID);
+    if (!access.granted) {
       return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
     }
 
@@ -772,15 +776,9 @@ export function createDrsuapiEndpoint(options: DrsuapiEndpointOptions): RpcEndpo
     // secrets, and therefore requires Get-Changes-All. A bounded PAS is allowed
     // only for OIDs in the implemented, non-secret Schema catalogue.
     if (!request.partialAttributeSet) {
-      const accessAll = descriptor ? evaluateDirectoryAccess({
-        descriptor,
-        object: root,
-        principalSid: bindState.clientSid,
-        tokenSids: [...bindState.clientGroupSids, ...bindState.clientExtraSids],
-        requestedAccessMask: DirectoryAccessMask.ControlAccess,
-        objectTypeGuid: DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID
-      }) : null;
-      if (!accessAll?.granted) {
+      const accessAll = checkDirectoryObjectAccess(replica, root, clientContext,
+        DirectoryAccessMask.ControlAccess, DRSUAPI_GET_CHANGES_ALL_RIGHT_GUID);
+      if (!accessAll.granted) {
         return response(DRSUAPI_WERROR.DS_DRA_ACCESS_DENIED, dc.ntdsSettingsGuid, dc.invocationId);
       }
     } else {

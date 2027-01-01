@@ -49,7 +49,8 @@ export function createKerberosRpcEndpoint(
             clientSid: accepted.result.authentication.clientSid,
             realm: accepted.result.authentication.realm,
             groupSids: accepted.result.authentication.groupSids,
-            extraSids: accepted.result.authentication.extraSids
+            extraSids: accepted.result.authentication.extraSids,
+            authorizationGroups: accepted.result.authentication.authorizationGroups
           }
         };
       },
