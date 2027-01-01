@@ -199,29 +199,26 @@
       task: 'None', message, data });
   }
   function securitySessionEvent(id, session, sourceIp) {
-    // 4778/4779 (session reconnect/disconnect). Written only when the
-    // Logon audit subcategory records success, mirroring 4624 gating.
+    // 4778/4779 (session reconnect/disconnect) belong to the Other
+    // Logon/Logoff Events subcategory; audit() applies that gating.
     if (!WS.evt || !WS.evt.audit) return null;
-    const mode = WS.evt.auditSubcategoryMode
-      ? WS.evt.auditSubcategoryMode('Logon') : 3;
-    if (mode != null && (mode & 1) === 0) return null;
     const data = { TargetUserName: session.userName,
       TargetDomainName: WS.sys.name, TargetLogonId: session.targetLogonId,
       SessionName: session.sessionName, ClientName: session.sourceMachine || '-',
       ClientAddress: sourceIp || session.sourceIp || '-' };
-    return WS.evt.write('Security', { id,
-      source: 'Microsoft-Windows-Security-Auditing', level: 'Audit Success',
-      task: id === 4778 ? 'Session reconnected' : 'Session disconnected',
-      message: (id === 4778
+    return WS.evt.audit(id,
+      id === 4778 ? 'Session reconnected' : 'Session disconnected',
+      id === 4778
         ? 'A session was reconnected to a Window Station.'
-        : 'A session was disconnected from a Window Station.')
-        + `\n\nAccount:\n\tAccount Name:\t\t${session.userName}`
-        + `\n\tAccount Domain:\t\t${WS.sys.name}`
-        + `\n\tLogon ID:\t\t${session.targetLogonId}`
-        + `\n\nSession:\n\tSession Name:\t\t${session.sessionName}`
-        + `\n\nClient Information:\n\tClient Name:\t\t${data.ClientName}`
-        + `\n\tClient Address:\t\t${data.ClientAddress}`,
-      data });
+        : 'A session was disconnected from a Window Station.',
+      [['Account', [['Account Name', session.userName],
+        ['Account Domain', WS.sys.name], ['Logon ID', session.targetLogonId]]],
+       ['Session', [['Session Name', session.sessionName]]],
+       ['Client Information', [['Client Name', data.ClientName],
+        ['Client Address', data.ClientAddress]]]],
+      'success', data,
+      { subject: { sid: session.userSid || 'S-1-0-0', name: session.userName,
+          domain: WS.sys.name, logonId: session.targetLogonId } });
   }
 
   /* ---------------- script execution on the target ---------------- */
@@ -518,7 +515,7 @@
         for (const p of s.processes)
           if (WS.proc && WS.proc.exitSpawn) WS.proc.exitSpawn(p.pid);
         const ended = { ...publicRdp(s), state: 'LoggedOff', processes: [] };
-        WS.sec.endLogonContext(s.context);
+        WS.sec.endLogonContext(s.context, 'Ended', { userInitiated: true });
         rdpSessions.delete(s.id);
         tsEvent('lsm', 23, `Remote Desktop Services: Session logoff succeeded. `
           + `User: ${WS.sys.name}\\${s.userName} Session ID: ${s.sessionId}`,

@@ -85,6 +85,7 @@ export const DESKTOP_SCRIPTS: readonly string[] = [
   'js/term/natives.js',
   'js/term/cmd.js',
   'js/term/ps-cmdlets-core.js',
+  'js/model/event-audit-lab.js',
   'js/term/ps-registry-provider.js',
   'js/term/ps-cmdlets-net.js',
   'js/term/ps-cmdlets-remote.js',

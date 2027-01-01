@@ -228,6 +228,7 @@
     if (WS.evt && WS.evt.setAuditSubcategory) {
       WS.evt.setAuditSubcategory('Logon', 3);
       WS.evt.setAuditSubcategory('Logoff', 1);
+      WS.evt.setAuditSubcategory('Other Logon/Logoff Events', 3);
     }
     if (WS.fw && WS.fw.setNetworkCategory) WS.fw.setNetworkCategory('Private');
     const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
@@ -485,6 +486,60 @@
       WS.evt.setAuditSubcategory('Logon', 3);
   }
 
+  /* Lab 33 (windows-logon-audit): SERVER01 audit subcategories,
+   * Reports share (Alice read-only, Bob no access), RDP with NLA;
+   * WS01 is the client. Investigation evidence goes to
+   * C:\WinLab\LogonAudit\investigation.txt (student-written). */
+  function seedLogonAudit() {
+    const name = WS.sys.name.toUpperCase();
+    if (WS.evt && WS.evt.setAuditSubcategory) {
+      WS.evt.setAuditSubcategory('Logon', 3);
+      WS.evt.setAuditSubcategory('Logoff', 1);
+      WS.evt.setAuditSubcategory('Special Logon', 1);
+      WS.evt.setAuditSubcategory('Other Logon/Logoff Events', 3);
+      WS.evt.setAuditSubcategory('Credential Validation', 3);
+    }
+    if (WS.fw && WS.fw.setNetworkCategory) WS.fw.setNetworkCategory('Private');
+    if (name !== 'SERVER01') return;
+    const users = WS.sam && WS.sam.users ? WS.sam.users() : [];
+    const alice = users.find(u => u.name.toLowerCase() === 'alice');
+    if (!alice) throw new Error('Missing SAM principals for ' + WS.context.labId);
+    const ace = (sid, rights) => ({ sid, type: 'allow', rights, oi: true, ci: true, inherited: false });
+    const mgmt = [ace(BUILTIN_ADMINISTRATORS_SID, 'F'), ace('S-1-5-18', 'F')];
+    WS.fs.withIdentitySync(system(), () => {
+      WS.fs.mkdir('C:\\WinLab', null, { existOk: true });
+      WS.fs.mkdir('C:\\WinLab\\LogonAudit', null, { existOk: true });
+      WS.fs.mkdir('C:\\WinLab\\LogonAudit\\Reports', null, { existOk: true });
+      WS.fs.mkdir('C:\\Users\\alice', null, { existOk: true });
+      if (!WS.fs.exists('C:\\WinLab\\LogonAudit\\Reports\\report.txt'))
+        WS.fs.writeFile('C:\\WinLab\\LogonAudit\\Reports\\report.txt',
+          'WinLab Lab 33 report: Alice may read through the Reports share; Bob may not.\r\n');
+      WS.fs.setSecurity('C:\\WinLab\\LogonAudit', null,
+        { owner: BUILTIN_ADMINISTRATORS_SID, protected: true,
+          aces: [...mgmt, ace('S-1-5-32-545', 'RX')] });
+      const rep = [...mgmt, ace(alice.sid, 'R')];
+      WS.fs.setSecurity('C:\\WinLab\\LogonAudit\\Reports', null,
+        { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces: rep });
+      WS.fs.setSecurity('C:\\WinLab\\LogonAudit\\Reports\\report.txt', null,
+        { owner: BUILTIN_ADMINISTRATORS_SID, protected: true, aces: rep });
+      WS.fs.setSecurity('C:\\Users\\alice', null,
+        { owner: alice.sid, protected: true, aces: [...mgmt, ace(alice.sid, 'M')] });
+    });
+    if (WS.smb && !WS.smb.get('Reports'))
+      WS.smb.newShare({ name: 'Reports', path: 'C:\\WinLab\\LogonAudit\\Reports',
+        description: 'WinLab Lab 33 reports (Alice only)',
+        access: [{ account: 'SERVER01\\Alice', right: 'Read', type: 'Allow' },
+          { account: 'BUILTIN\\Administrators', right: 'Full', type: 'Allow' }] });
+    if (WS.sys.setRemoteDesktop) WS.sys.setRemoteDesktop(true, true);
+    if (WS.remote) WS.remote.updateConfig({
+      rdp: { enabled: true, nla: true, redirectionAllowed: true, securityLayer: 2 } });
+    if (WS.fw) {
+      WS.fw.setGroupEnabled('Remote Desktop', true);
+      WS.fw.setGroupEnabled('File and Printer Sharing', true);
+    }
+    if (WS.remote) WS.remote.publish();
+  }
+
   const seeds = new Map([
     ['windows-privileges', seedPrivileges],
     ['windows-logon-types', seedLogonTypes],
@@ -495,7 +550,8 @@
     ['windows-share-ntfs', seedShareNtfs],
     ['windows-rpc', seedRpc],
     ['windows-rdp', seedRemote],
-    ['windows-winrm', seedRemote]
+    ['windows-winrm', seedRemote],
+    ['windows-logon-audit', seedLogonAudit]
   ]);
 
   function initialize(context) {

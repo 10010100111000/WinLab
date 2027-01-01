@@ -15,7 +15,31 @@
     return 1;
   };
 
-  function defineNative(name, run, o = {}) { natives[name.toLowerCase()] = { name, run, ...o }; }
+  /* External console programs are real child processes (Lab 34/35):
+   * spawn a short-lived process record parented to the shell session
+   * so 4688/4689 and Get-Process history see whoami.exe & friends.
+   * Shells (cmd/powershell spawn themselves), launchers and session
+   * teardown commands are excluded. */
+  const NO_SPAWN = new Set(['cmd', 'powershell', 'logoff', 'shutdown', 'query', 'start']);
+  function defineNative(name, run, o = {}) {
+    const key = name.toLowerCase();
+    const wrapped = async (argv, io) => {
+      if (o.launcher || NO_SPAWN.has(key) || !WS.proc || !WS.proc.spawn)
+        return run(argv, io);
+      const image = /\.(exe|com)$/i.test(name) ? name : name + '.exe';
+      const quote = a => /\s/.test(a) ? '"' + a + '"' : a;
+      let child = null;
+      try {
+        child = WS.proc.spawn({ image,
+          cmdLine: [image, ...(argv || []).map(quote)].join(' '),
+          parentPid: io && io.session && io.session.pid ? io.session.pid : null,
+          identity: (io && io.session && io.session.identity) || WS.session || null });
+      } catch (e) { child = null; }
+      try { return await run(argv, io); }
+      finally { if (child && WS.proc.exitSpawn) WS.proc.exitSpawn(child.pid); }
+    };
+    natives[key] = { name, run: wrapped, ...o };
+  }
   /** o.feature: the program exists only while that feature is installed (iisreset); o.dir: it lives in a folder that
    * is not on PATH (appcmd in %windir%\system32\inetsrv), so it runs only by path or, in CMD, from that folder. */
   function native(name) {
@@ -1489,7 +1513,8 @@
     if (netonly) {
       // NewCredentials (9): local identity stays the caller; the
       // outbound credential is not verified until a network access.
-      const response = WS.sec.newCredentialsLogon({ username: name, password, caller });
+      const response = WS.sec.newCredentialsLogon({ username: name, password, caller,
+        explicitProcessId: io.session && io.session.pid ? '0x' + io.session.pid.toString(16) : undefined });
       const identity = response.identity;
       const kind = /powershell/i.test(program) ? 'ps' : 'cmd';
       const appId = kind === 'ps' ? 'powershell' : 'cmd';
@@ -1504,9 +1529,13 @@
       ? await WS.sec.logonTypeLogon({ username: name, password, caller, typeName: 'Interactive',
           packageName: 'Negotiate', logonProcess: 'seclogon',
           processName: 'C:\\Windows\\System32\\svchost.exe', desktop: true,
+          explicitCredentials: true,
+          explicitProcessId: io.session && io.session.pid ? '0x' + io.session.pid.toString(16) : undefined,
           source: 'runas', related: { program } })
       : await WS.sec.lsaLogon({ username: name, password, caller,
-          packageName: 'Negotiate', logonProcess: 'seclogon' });
+          packageName: 'Negotiate', logonProcess: 'seclogon',
+          explicitCredentials: true,
+          explicitProcessId: io.session && io.session.pid ? '0x' + io.session.pid.toString(16) : undefined });
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('runas', name, response.ok,
       response.ok ? response.identity : caller,
       { code: response.ok ? null : response.code, targetName: name,
@@ -1650,8 +1679,10 @@
             io.writeLine(policy?.reason || result.reason || 'No result returned.');
           }
         }
+        recordQuery(io, 'gpupdate', '/target:' + tgt + (a.includes('/force') ? ' /force' : ''), !failed);
         return failed ? 1 : 0;
       } catch (error) {
+        recordQuery(io, 'gpupdate', '/target:' + tgt, false);
         io.writeLine(error.message);
         return 1;
       }

@@ -503,8 +503,8 @@
   /** Build a logon identity from current SAM membership (the same group
    *  resolution a fresh logon performs), for the inspector's isolated
    *  test tokens. Never invents membership: groups come from SAM. */
-  function samLogonIdentity(username) {
-    return WS.context.accessTokens.fixture(username);
+  function samLogonIdentity(username, variant) {
+    return WS.context.accessTokens.fixture(username, variant);
   }
   const privState = (identity, name) => {
     const p = identity.uac.currentToken.privileges.find(x => x.name === name);
@@ -777,6 +777,10 @@
       return { ok: false, code: 'UntrustedLocalGroups',
         error: 'An untrusted LSA connection cannot supply LocalGroups.' };
     }
+    if (opts.explicitCredentials) writeExplicitCredentialEvent({
+      caller, targetName: username,
+      processName: opts.explicitProcessName || 'C:\\Windows\\System32\\runas.exe',
+      processId: opts.explicitProcessId });
     let response;
     try {
       response = await WS.runtime.requestEngine({ engine: 'auth',
@@ -808,6 +812,7 @@
       targetSid: identity.principalSid, authenticationId: identity.authenticationId,
       caller, packageName: opts.packageName || 'MSV1_0',
       logonProcess: opts.logonProcess || 'WinLab LSA Inspector' });
+    writeSpecialLogonEvent(identity);
     recordLsa('lsa-logon', username, true, identity,
       { targetName: identity.principalName, targetSid: identity.principalSid,
         tokenIssued: true, callerName: tokenFacts(caller).principalName,
@@ -935,12 +940,93 @@
       opts.success ? 'An account was successfully logged on.' : 'An account failed to log on.',
       fields, opts.success ? 'success' : 'failure', data) : null;
   }
+  /* Lab 33: 4672 Special Logon + 4648 explicit credentials.
+   * 4672 lists the sensitive privileges assigned to the new logon
+   * session: the current token's privileges plus, for a split admin
+   * logon, the linked full token's privilege names (host-projected,
+   * informational only). A standard user holds none of the sensitive
+   * set, so no 4672 is written for alice. */
+  const SENSITIVE_PRIVILEGES = [
+    'SeSecurityPrivilege', 'SeBackupPrivilege', 'SeRestorePrivilege',
+    'SeTakeOwnershipPrivilege', 'SeDebugPrivilege',
+    'SeSystemEnvironmentPrivilege', 'SeLoadDriverPrivilege',
+    'SeImpersonatePrivilege', 'SeDelegateSessionUserImpersonatePrivilege',
+    'SeEnableDelegationPrivilege', 'SeAuditPrivilege',
+    'SeAssignPrimaryTokenPrivilege', 'SeCreateTokenPrivilege',
+    'SeTcbPrivilege', 'SeRelabelPrivilege', 'SeSyncAgentPrivilege',
+    'SeSystemProfilePrivilege', 'SeSystemtimePrivilege',
+    'SeTrustedCredManAccessPrivilege'
+  ];
+  function writeSpecialLogonEvent(identity) {
+    if (!identity || !WS.evt || !WS.evt.audit) return null;
+    const cur = accessToken(identity);
+    const held = new Set((cur && cur.privileges || []).map(p => p.name));
+    const linked = identity.uac && identity.uac.linkedPrivilegeNames || [];
+    for (const name of linked) held.add(name);
+    const list = SENSITIVE_PRIVILEGES.filter(name => held.has(name));
+    if (!list.length) return null;
+    const facts = tokenFacts(identity);
+    const data = {
+      SubjectUserSid: facts.principalSid || identity.principalSid || 'S-1-0-0',
+      SubjectUserName: facts.principalName || identity.principalName || identity.user || '-',
+      SubjectDomainName: WS.sys.name,
+      SubjectLogonId: lsaLogonIdText(facts.authenticationId || identity.authenticationId),
+      PrivilegeList: list.join('\n\t\t\t')
+    };
+    return WS.evt.audit(4672, 'Special Logon',
+      'Special privileges assigned to new logon.',
+      [['Privileges', [['Privilege List', list.join('\n\t\t\t')]]]],
+      'success', data,
+      { subject: { sid: data.SubjectUserSid, name: data.SubjectUserName,
+          domain: data.SubjectDomainName, logonId: data.SubjectLogonId } });
+  }
+  function writeExplicitCredentialEvent(opts = {}) {
+    if (!WS.evt || !WS.evt.audit) return null;
+    const caller = tokenFacts(opts.caller || WS.session);
+    const targetName = String(opts.targetName || '-');
+    let targetSid = opts.targetSid || null;
+    if (!targetSid && WS.sam && WS.sam.users) {
+      const user = WS.sam.users().find(u => u.name.toLowerCase() === targetName.toLowerCase());
+      targetSid = user ? user.sid : 'S-1-0-0';
+    }
+    const data = {
+      SubjectUserSid: caller.principalSid || 'S-1-5-18',
+      SubjectUserName: caller.principalName || 'SYSTEM',
+      SubjectDomainName: WS.sys.name,
+      SubjectLogonId: lsaLogonIdText(caller.authenticationId),
+      TargetUserSid: targetSid || 'S-1-0-0',
+      TargetUserName: targetName,
+      TargetDomainName: WS.sys.name,
+      TargetServerName: opts.targetServerName || 'localhost',
+      TargetInfo: opts.targetInfo || 'localhost',
+      ProcessId: opts.processId || '0x0',
+      ProcessName: opts.processName || 'C:\\Windows\\System32\\runas.exe',
+      IpAddress: '-', IpPort: '-'
+    };
+    return WS.evt.audit(4648, 'Logon',
+      'A logon was attempted using explicit credentials.',
+      [['Account Whose Credentials Were Used', [
+        ['Security ID', data.TargetUserSid], ['Account Name', data.TargetUserName],
+        ['Account Domain', data.TargetDomainName], ['Logon GUID', '{00000000-0000-0000-0000-000000000000}']]],
+       ['Target Server', [['Target Server Name', data.TargetServerName],
+        ['Additional Information', data.TargetInfo]]],
+       ['Process Information', [['Process ID', data.ProcessId],
+        ['Process Name', data.ProcessName]]],
+       ['Network Information', [['Network Address', '-'], ['Port', '-']]]],
+      'success', data,
+      { subject: { sid: data.SubjectUserSid, name: data.SubjectUserName,
+          domain: data.SubjectDomainName, logonId: data.SubjectLogonId } });
+  }
   async function logonTypeLogon(opts = {}) {
     const typeName = logonTypeName(opts.typeName || opts.logonType || 'Interactive');
     const username = String(opts.username || '').replace(/^.*\\/, '').trim();
     const caller = opts.caller || WS.session;
     if (!typeName || !username)
       return { ok: false, code: 'InvalidLogonType', error: 'A user name and logon type are required.' };
+    if (opts.explicitCredentials) writeExplicitCredentialEvent({
+      caller, targetName: username,
+      processName: opts.explicitProcessName || 'C:\\Windows\\System32\\runas.exe',
+      processId: opts.explicitProcessId });
     let response;
     try {
       response = await WS.runtime.requestEngine({ engine: 'auth',
@@ -996,6 +1082,7 @@
       processName: opts.processName, ipAddress: opts.ipAddress, workstation: opts.workstation,
       outboundUserName: opts.outboundUserName, elevated: facts.isElevated });
     context.eventRecord = ev ? ev.record : null;
+    writeSpecialLogonEvent(identity);
     logonContexts.push(context);
     logonTokens.set(context, identity.uac.currentToken);
     if (isLogonSessionLab()) {
@@ -1017,7 +1104,7 @@
         callerAuthenticationId: tokenFacts(caller).authenticationId });
     return { ok: true, identity, context, facts };
   }
-  function endLogonContext(context, state = 'Ended') {
+  function endLogonContext(context, state = 'Ended', opts = {}) {
     if (!context || context.state === 'Ended') return;
     context.state = state;
     const token = logonTokens.get(context);
@@ -1026,6 +1113,12 @@
       logonTokens.delete(context);
     }
     context.ended = new Date().toISOString();
+    // Lab 33: ending a logon session writes 4634 (and 4647 first when
+    // the user initiated the logoff), gated by the Logoff subcategory.
+    if (!opts.suppressLogoffEvents && !context.logoffEventRecords) {
+      context.userInitiatedLogoff = !!opts.userInitiated;
+      context.logoffEventRecords = writeLogoffEvents(context, !!opts.userInitiated);
+    }
     publishLogonTypesLab();
   }
   /** Share-object checkpoint of the host SRM: share ACL entries are
@@ -1305,6 +1398,11 @@
     const outboundUser = String(opts.username || '').replace(/^.*\\/, '');
     const result = WS.context.accessTokens.newCredentials(caller?.uac?.currentToken);
     if (!result.ok) return result;
+    // runas /netonly also uses explicit credentials: 4648 names the
+    // outbound account even though the local token stays the caller's.
+    writeExplicitCredentialEvent({ caller, targetName: outboundUser,
+      processName: opts.explicitProcessName || 'C:\\Windows\\System32\\runas.exe',
+      processId: opts.explicitProcessId });
     const identity = { ...caller, uac: result.uac, authenticationId: result.uac.currentToken.authenticationId,
       logonType: 9, logonTypeName: 'NewCredentials', outboundUserName: outboundUser,
       outboundCredential: { username: outboundUser, password: opts.password || '' } };
@@ -1485,11 +1583,13 @@
     const out = [];
     const base = { TargetUserSid: context.userSid, TargetUserName: context.userName,
       TargetDomainName: WS.sys.name, TargetLogonId: context.targetLogonId };
+    const subject = { sid: base.TargetUserSid, name: base.TargetUserName,
+      domain: base.TargetDomainName, logonId: base.TargetLogonId };
     if (userInitiated) {
       const ev = WS.evt.audit(4647, 'Logoff', 'User initiated logoff.',
         [['Account', [['Security ID', base.TargetUserSid], ['Account Name', base.TargetUserName],
           ['Account Domain', base.TargetDomainName], ['Logon ID', base.TargetLogonId]]]],
-        'success', { ...base });
+        'success', { ...base }, { subject });
       if (ev) out.push(ev.record);
     }
     const data = { ...base, LogonType: String(context.logonType) };
@@ -1497,7 +1597,7 @@
       [['Account', [['Security ID', base.TargetUserSid], ['Account Name', base.TargetUserName],
         ['Account Domain', base.TargetDomainName], ['Logon ID', base.TargetLogonId]]],
        ['Logon Information', [['Logon Type', context.logonType + ' (' + context.logonTypeName + ')']]]],
-      'success', data);
+      'success', data, { subject });
     if (ev) out.push(ev.record);
     return out;
   }
@@ -1509,6 +1609,17 @@
     const records = writeLogoffEvents(context, userInitiated);
     context.logoffEventRecords = records;
     return records;
+  }
+  /** Desktop sign-out: 4647 + 4634 for the console session (type 2). */
+  function writeDesktopLogoffEvent(identity, userInitiated = true) {
+    if (!identity || !identity.principalSid) return [];
+    const facts = tokenFacts(identity);
+    return writeLogoffEvents({
+      userSid: identity.principalSid,
+      userName: facts.principalName || identity.principalName || identity.user,
+      targetLogonId: lsaLogonIdText(facts.authenticationId || identity.authenticationId),
+      logonType: 2, logonTypeName: 'Interactive'
+    }, userInitiated);
   }
   function logoffCurrentSession(identity) {
     const auth = identity && identity.authenticationId;
@@ -2007,7 +2118,8 @@
     recordImpersonation, impersonationState, publishImpersonationLab,
     runImpersonationRequest, runImpersonationLevels, runImpersonationPrivileges,
     runImpersonationDuplicate, runImpersonationInvestigate, closeImpersonationRequests,
-    logoffCurrentSession, cimLogonSessions,
+    logoffCurrentSession, cimLogonSessions, writeSpecialLogonEvent,
+    writeExplicitCredentialEvent, writeDesktopLogoffEvent,
     newCredentialsLogon, batchLogon, serviceLogonStart, serviceLogonStop, endLogonContext,
     smbConnections: () => smbConnections.filter(c => c.state === 'Connected').map(c => ({ ...c })),
     rdpSessions: () => rdpSessions.filter(s => s.state !== 'LoggedOff').map(s => ({ ...s })),

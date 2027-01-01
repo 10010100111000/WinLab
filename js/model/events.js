@@ -157,7 +157,8 @@
 
   /* ---- writing ---- */
   const ELF = 'ElfFile';
-  const plain = ({ record, id, level, source, time, message, task, user, computer }) => ({ record, id, level, source, time, message, task, user, computer });
+  const plain = ({ record, id, level, source, time, message, task, user, computer, data, processId }) =>
+    ({ record, id, level, source, time, message, task, user, computer, data: data || null, processId: processId || null });
   function serialize(log, entries) {
     return ELF + '\r\n' + JSON.stringify({ log, computer: WS.sys.fqdn(), saved: WS.sys.instant().toISOString(), events: entries.map(plain) });
   }
@@ -193,7 +194,8 @@
       task: e.task || 'None',
       user: e.user || (log === 'Security' || !SYSTEM_USER.has(e.source) ? 'N/A' : 'SYSTEM'),
       computer: WS.sys.fqdn(),
-      data: e.data || null
+      data: e.data || null,
+      processId: e.processId || null
     };
     list.push(entry);
     if (list.length > CAP) list.splice(0, list.length - CAP);
@@ -209,7 +211,8 @@
     return '0x' + ((BigInt(id.highPart >>> 0) << 32n)
       | BigInt(id.lowPart >>> 0)).toString(16);
   }
-  function subjectBlock() {
+  function subjectBlock(subject) {
+    if (subject) return `Subject:\n\tSecurity ID:\t\t${subject.sid || 'S-1-0-0'}\n\tAccount Name:\t\t${subject.name || '-'}\n\tAccount Domain:\t\t${subject.domain || '-'}\n\tLogon ID:\t\t${subject.logonId || '0x0'}`;
     const dom = accountDomain();
     const user = (WS.session && WS.session.user) || 'SYSTEM';
     const sid = WS.session && WS.session.principalSid || 'S-1-5-18';
@@ -232,8 +235,13 @@
     { guid: '0CCE9226-69AE-11D9-BED3-505054503030', name: 'Handle Manipulation', category: 'Object Access', legacy: 'AuditObjectAccess' },
     { guid: '0CCE9215-69AE-11D9-BED3-505054503030', name: 'Logon', category: 'Logon/Logoff', legacy: 'AuditLogonEvents' },
     { guid: '0CCE9216-69AE-11D9-BED3-505054503030', name: 'Logoff', category: 'Logon/Logoff', legacy: 'AuditLogonEvents' },
-    { guid: '0CCE922D-69AE-11D9-BED3-505054503030', name: 'Audit Policy Change', category: 'Policy Change', legacy: 'AuditPolicyChange' },
-    { guid: '0CCE922E-69AE-11D9-BED3-505054503030', name: 'Authentication Policy Change', category: 'Policy Change', legacy: 'AuditPolicyChange' }
+    { guid: '0CCE921B-69AE-11D9-BED3-505054503030', name: 'Special Logon', category: 'Logon/Logoff', legacy: 'AuditLogonEvents' },
+    { guid: '0CCE921C-69AE-11D9-BED3-505054503030', name: 'Other Logon/Logoff Events', category: 'Logon/Logoff', legacy: 'AuditLogonEvents' },
+    { guid: '0CCE923F-69AE-11D9-BED3-505054503030', name: 'Credential Validation', category: 'Account Logon', legacy: 'AuditAccountLogon' },
+    { guid: '0CCE922B-69AE-11D9-BED3-505054503030', name: 'Process Creation', category: 'Detailed Tracking', legacy: 'AuditProcessTracking' },
+    { guid: '0CCE922C-69AE-11D9-BED3-505054503030', name: 'Process Termination', category: 'Detailed Tracking', legacy: 'AuditProcessTracking' },
+    { guid: '0CCE922F-69AE-11D9-BED3-505054503030', name: 'Audit Policy Change', category: 'Policy Change', legacy: 'AuditPolicyChange' },
+    { guid: '0CCE9230-69AE-11D9-BED3-505054503030', name: 'Authentication Policy Change', category: 'Policy Change', legacy: 'AuditPolicyChange' }
   ];
   const subcategoryOf = key => {
     const k = String(key || '').replace(/[{}]/g, '').toLowerCase();
@@ -262,9 +270,29 @@
     4720, 4722, 4724, 4725, 4726, 4727, 4728, 4729, 4730, 4731,
     4732, 4733, 4734, 4740, 4741, 4743, 4754, 4756, 4757, 4758
   ]);
-  function audit(id, task, text, fields, outcome, data) {
+  function audit(id, task, text, fields, outcome, data, opts) {
     const configured = WS.store.machineDomain('events').auditPolicy || {};
     const eventId = Number(id);
+    // Lab 33/34 subcategory gating. Logon-family events (4672 Special
+    // Logon, 4648 Logon, 4776 Credential Validation, 4778/4779 Other
+    // Logon/Logoff Events) follow the 4624 rule: an explicitly
+    // configured subcategory gates, unconfigured keeps legacy
+    // behaviour. Process Creation/Termination (4688/4689) are off by
+    // default on Windows, so they always gate on the effective mode.
+    const SUB_GATE = {
+      4672: ['Special Logon', 1], 4648: ['Logon', 1],
+      4776: ['Credential Validation', outcome === 'failure' ? 2 : 1],
+      4778: ['Other Logon/Logoff Events', 1], 4779: ['Other Logon/Logoff Events', 1],
+      4688: ['Process Creation', 1, true], 4689: ['Process Termination', 1, true]
+    };
+    if (SUB_GATE[eventId]) {
+      const [name, bit, always] = SUB_GATE[eventId];
+      const sub = subcategoryOf(name);
+      const ev = WS.store.machineDomain('events');
+      if (sub && (always || Object.prototype.hasOwnProperty.call(ev.auditSubcategories || {}, sub.guid))) {
+        if ((auditSubcategoryMode(name) & bit) === 0) return null;
+      }
+    }
     // Object-access events are governed by the File System advanced
     // audit subcategory (explicit setting wins over the legacy
     // category): success events need the success bit, failure events
@@ -301,7 +329,7 @@
       const requiredBit = auditOutcome === 'failure' ? 2 : 1;
       if ((mode & requiredBit) === 0) return null;
     }
-    const body = [text, '', subjectBlock()];
+    const body = [text, '', subjectBlock(opts && opts.subject)];
     for (const [title, rows] of fields || []) {
       body.push('', title + ':');
       for (const [k, v] of rows) body.push(`\t${k}:\t\t${v == null || v === '' ? '-' : v}`);
@@ -309,7 +337,8 @@
     return write('Security', {
       id, source: 'Microsoft-Windows-Security-Auditing', task,
       level: (outcome || (eventId === 4625 ? 'failure' : 'success')) === 'failure' ? 'Audit Failure' : 'Audit Success',
-      message: body.join('\n'), data: data || null
+      message: body.join('\n'), data: data || null,
+      processId: (opts && opts.processId) || null
     });
   }
 
@@ -397,7 +426,12 @@
     'Object': '对象', 'Access Request Information': '访问请求信息',
     'Permissions Change': '权限更改', 'Audit Policy': '审核策略',
     'Privilege': '特权', 'Operation': '操作', 'Target Process': '目标进程',
-    'Shutdown': '关机'
+    'Shutdown': '关机', 'Privileges': '特权',
+    'Account Whose Credentials Were Used': '其凭据被使用的帐户',
+    'Target Server': '目标服务器', 'New Process': '新进程',
+    'Process': '进程', 'Session': '会话',
+    'Client Information': '客户端信息',
+    'Credential Validation': '凭据验证'
   };
   const MSG_FIELDS = {
     'Security ID': '安全 ID', 'Account Name': '帐户名',
@@ -422,7 +456,17 @@
     'Original Security Descriptor': '原始安全描述符',
     'New Security Descriptor': '新安全描述符',
     'Privilege Name': '特权名', 'Operation': '操作', 'PID': 'PID',
-    'Image': '映像', 'Restart': '重新启动'
+    'Image': '映像', 'Restart': '重新启动',
+    'Privilege List': '特权列表', 'Target Server Name': '目标服务器名',
+    'Additional Information': '附加信息', 'New Process ID': '新进程 ID',
+    'New Process Name': '新进程名', 'Token Elevation Type': '令牌提升类型',
+    'Creator Process ID': '创建者进程 ID',
+    'Creator Process Name': '创建者进程名',
+    'Process Command Line': '进程命令行',
+    'Mandatory Label': '强制标签', 'Session Name': '会话名',
+    'Client Name': '客户端名', 'Client Address': '客户端地址',
+    'Package Name': '包名', 'Workstation': '工作站',
+    'Exit Status': '退出状态'
   };
   const MSG_LINES = {
     'Windows is starting up.': 'Windows 正在启动。',
@@ -433,6 +477,13 @@
     'An account failed to log on.': '帐户登录失败。',
     'An account was logged off.': '帐户已注销。',
     'User initiated logoff.': '用户启动了注销。',
+    'Special privileges assigned to new logon.': '已向新登录分配特殊特权。',
+    'A logon was attempted using explicit credentials.': '已尝试使用显式凭据登录。',
+    'The computer attempted to validate the credentials for an account.': '计算机已尝试验证帐户的凭据。',
+    'A session was reconnected to a Window Station.': '会话已重新连接到窗口站。',
+    'A session was disconnected from a Window Station.': '会话已从窗口站断开连接。',
+    'A new process has been created.': '已创建新进程。',
+    'A process has exited.': '进程已退出。',
     'The workstation was locked.': '工作站已锁定。',
     'The workstation was unlocked.': '工作站已解锁。',
     'A handle to an object was requested.': '已请求对象的句柄。',

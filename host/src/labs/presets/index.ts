@@ -43,6 +43,11 @@ export const LAB_CATALOG: readonly LabCatalogEntry[] = [
   { id: 'windows-rpc', title: 'Lab 28：RPC 远程过程调用', load: () => import('./windows-rpc').then(m => m.WINDOWS_RPC_LAB) },
   { id: 'windows-rdp', title: 'Lab 29：RDP 远程桌面', load: () => import('./windows-rdp').then(m => m.WINDOWS_RDP_LAB) },
   { id: 'windows-winrm', title: 'Lab 30：WinRM 与 PowerShell Remoting', load: () => import('./windows-winrm').then(m => m.WINDOWS_WINRM_LAB) },
+  { id: 'windows-event-viewer', title: 'Lab 31：Windows 事件查看器', load: () => import('./windows-event-viewer').then(m => m.WINDOWS_EVENT_VIEWER_LAB) },
+  { id: 'windows-audit-policy', title: 'Lab 32：Windows 审核策略', load: () => import('./windows-audit-policy').then(m => m.WINDOWS_AUDIT_POLICY_LAB) },
+  { id: 'windows-logon-audit', title: 'Lab 33：Windows 登录审计', load: () => import('./windows-logon-audit').then(m => m.WINDOWS_LOGON_AUDIT_LAB) },
+  { id: 'windows-process-audit', title: 'Lab 34：Windows 进程创建审计', load: () => import('./windows-process-audit').then(m => m.WINDOWS_PROCESS_AUDIT_LAB) },
+  { id: 'windows-powershell-logging', title: 'Lab 35：PowerShell 日志与脚本执行审计', load: () => import('./windows-powershell-logging').then(m => m.WINDOWS_POWERSHELL_LOGGING_LAB) },
 ];
 
 export const DEFAULT_LAB_ID = 'windows-users-groups';

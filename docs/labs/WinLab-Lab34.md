@@ -34,9 +34,9 @@ $p | Select-Object Id, ProcessName, StartTime
 ```cmd
 auditpol /backup /file:C:\WinLab\audit-before.csv
 auditpol /list /subcategory:* /v
-auditpol /get /subcategory:{0CCE922B-69AE-11D9-BED3-505054503030}
-auditpol /set /subcategory:{0CCE922B-69AE-11D9-BED3-505054503030} /success:enable
-auditpol /set /subcategory:{0CCE922C-69AE-11D9-BED3-505054503030} /success:enable
+auditpol /get /subcategory:'{0CCE922B-69AE-11D9-BED3-505054503030}'
+auditpol /set /subcategory:'{0CCE922B-69AE-11D9-BED3-505054503030}' /success:enable
+auditpol /set /subcategory:'{0CCE922C-69AE-11D9-BED3-505054503030}' /success:enable
 ```
 
 - `/backup`：备份审核策略；目录必须预先存在。
