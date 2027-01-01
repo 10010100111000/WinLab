@@ -13,3 +13,4 @@ export const LAB24_DOC_SECTIONS: Record<string, string> = {
   "Task 8：独立调查——线程池中的身份混淆": "<p>Impersonation Inspector 提供三段预置轨迹，学员不修改真实服务。</p>\n<p>A：Alice 请求，线程模拟 Alice，读取成功，恢复 DocService。</p>\n<p>B：Bob 请求，线程模拟 Bob，读取失败，恢复 DocService。</p>\n<p>C：Bob 请求，线程开始时仍显示 Alice 的模拟令牌；读取阶段尚未执行，观察器阻止继续。</p>\n<p>请判断哪一段存在安全上下文管理问题，并说明为什么仅凭服务进程的用户名无法发现它。提出正确的生命周期要求：每次请求必须建立可信上下文，模拟范围应明确，成功或失败均应清理，恢复失败时停止继续处理。</p>\n<p>进一步判断：如果 Alice 在模拟期间打开了报告句柄，恢复身份后是否意味着句柄自动失效？通常不会。句柄授权与后续操作的具体检查规则应分别分析。因此教学服务应在适当范围内关闭资源，不把已授权句柄随意交给其他请求。</p>",
   "Task 9：结课与恢复": "<p>在 Impersonation Inspector 中关闭请求，确认所有工作线程无残留模拟令牌，教学报告句柄全部关闭。由实验重置功能恢复预置状态，不修改宿主机账户、系统服务或安全策略。</p>\n<p>回答：</p>\n<ol>\n<li>为什么进程用户名与线程有效用户名可以不同？</li>\n<li>Identification 为什么不等于 Impersonation？</li>\n<li>模拟是否必然建立新登录会话？</li>\n<li>为什么 SeImpersonatePrivilege 不等于管理员权限？</li>\n<li>为什么恢复身份不能代替关闭资源句柄？</li>\n<li>如何结合安全日志与线程观察结果判断一次访问的实际主体？</li>\n</ol>"
 };
+export const LAB24_CHEATSHEET_SECTIONS: Record<string, string> = {};

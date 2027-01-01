@@ -750,13 +750,21 @@ svg {
   gap: 7px;
   font-size: 15.5px;
   font-weight: 500;
-  color: #fff;
+  color: var(--faint);
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
   position: relative;
   padding: 0 2px;
   min-height: 44px;
 }
 
-.panel-tab::after {
+.panel-tab.active {
+  color: #fff;
+}
+
+.panel-tab.active::after {
   content: "";
   position: absolute;
   left: 0;
@@ -769,6 +777,12 @@ svg {
 .panel-tab .tab-count {
   color: var(--accent);
   font-size: 13.5px;
+}
+
+.cheatsheet-empty {
+  color: var(--faint);
+  font-size: 14px;
+  line-height: 1.6;
 }
 
 .collapse-btn {

@@ -13,3 +13,4 @@ export const LAB23_DOC_SECTIONS: Record<string, string> = {
   "Task 9：独立调查": "<p>此时保留两个来自 alice 原始登录的子进程，独立 alice 登录与 bob 登录均已结束，netonly 上下文仍在。不预先给出进程与会话的对应关系。执行 <code>session-inspector</code> 并结合 CIM 与安全事件完成调查。</p>\n<p>学员需要提交：</p>\n<ol>\n<li>三个进程的 PID、SessionId、User SID、AuthenticationId 和可用的 Logon SID。</li>\n<li>哪些进程共享登录会话，依据是什么。</li>\n<li>对应的 4624 事件及其登录类型，说明十进制与十六进制 ID 的转换。</li>\n<li>Bob 登录结束的证据；若日志不足，明确写出不能确定的结论。</li>\n<li>解释为何相同 User SID 不代表相同登录会话，也不代表相同令牌权限。</li>\n</ol>\n<p>验收以实际模拟对象及事件关联为准，不以预设 PID 或固定文本作为答案。</p>",
   "Task 10：恢复环境": "<p>关闭 alice 子窗口和 netonly 教学窗口，保留管理员恢复窗口。删除专用教学对象 <code>C:\\WinLab-Session</code>，在提升窗口执行 <code>auditpol /set /subcategory:Logoff /success:disable</code> 恢复本课预置的注销审计；不清空安全日志。检查 alice、bob 的账户状态未被意外修改。</p>\n<p>本课应建立的模型：账户描述安全主体；登录会话描述一次身份验证建立的安全上下文；令牌描述进程或线程实际使用的授权信息；终端会话描述交互环境。四者关联，但不能互相替代。</p>\n<hr>"
 };
+export const LAB23_CHEATSHEET_SECTIONS: Record<string, string> = {};

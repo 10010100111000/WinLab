@@ -12,6 +12,7 @@ export interface LabTaskItem {
   code?: string;
   hint?: string;
   docHtml?: string;
+  cheatsheetHtml?: string;
 }
 
 export interface LabPresentation {

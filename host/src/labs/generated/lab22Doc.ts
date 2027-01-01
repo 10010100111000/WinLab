@@ -13,3 +13,4 @@ export const LAB22_DOC_SECTIONS: Record<string, string> = {
   "Task 9：独立调查——四次登录的证据关联": "<p>根据本课四次已知操作的时间窗口：alice 交互登录、SMB 读取、后台任务、远程桌面登录，使用安全日志及实际会话信息完成调查。</p>\n<p>报告字段：记录机器、时间、事件 ID、目标账户、SID、LogonType、TargetLogonId、身份验证包、源地址（如有）、支持判断的其他证据。对于缺失字段写「未记录」而非猜测。分别说明哪次操作创建了交互桌面，哪次只是服务器端网络上下文，哪次无需用户在场。说明不能从这些证据直接推断的事项，例如具体密码、任意远程访问能力和管理员权限。</p>\n<p>验收以证据关联为准，不要求固定事件条数。若出现额外类型 3 或系统事件，解释它们为何不能单独作为 RDP 或任务运行的证据。</p>",
   "Task 10：恢复环境与总结": "<p>在 mstsc 注销 alice 的远程桌面会话；<code>net use \\\\WS01\\Reports /delete</code> 关闭共享连接；<code>Stop-Service WinLabReport</code> 停止教学服务；确认 batchstudent 的拒绝批处理权利已移除；删除 <code>C:\\WinLab\\rights.inf</code>。不要清除安全日志。确认 labadmin 桌面仍在、共享与 BatchReport 仍可用。</p>\n<p>思考（自查，不计验收）：为什么同一 SID 可以对应多个登录会话？为什么一次登录失败不能直接说明密码错误？为什么 <code>whoami</code> 无法告诉你所有出站凭据？下一课将专门研究登录会话 LUID、引用生命周期和令牌之间的关系。</p>\n<hr>"
 };
+export const LAB22_CHEATSHEET_SECTIONS: Record<string, string> = {};

@@ -11,7 +11,7 @@ import {
   TasksIcon
 } from './icons';
 
-export type TaskPanelView = 'task' | 'all' | 'complete';
+export type TaskPanelView = 'task' | 'all' | 'complete' | 'cheatsheet';
 
 interface TaskPanelProps {
   tasks: LabTaskItem[];
@@ -105,10 +105,23 @@ export function TaskPanel({
 
       <div className="panel-inner">
         <div className="panel-tabs">
-          <span className="panel-tab">
+          <button
+            type="button"
+            className={`panel-tab${view !== 'cheatsheet' ? ' active' : ''}`}
+            aria-pressed={view !== 'cheatsheet'}
+            onClick={() => onSetView('task')}
+          >
             <TasksIcon />
             {t('Tasks')} <span className="tab-count">{countLabel}</span>
-          </span>
+          </button>
+          <button
+            type="button"
+            className={`panel-tab${view === 'cheatsheet' ? ' active' : ''}`}
+            aria-pressed={view === 'cheatsheet'}
+            onClick={() => onSetView('cheatsheet')}
+          >
+            {t('Cheatsheet')}
+          </button>
           <button
             className="icon-btn collapse-btn"
             type="button"
@@ -172,6 +185,25 @@ export function TaskPanel({
                   );
                 })}
               </div>
+            </>
+          )}
+
+          {view === 'cheatsheet' && currentTask && (
+            <>
+              <div className="eyebrow-row">
+                <span className="eyebrow">
+                  {hostLang() === 'zh' ? `任务 ${progress.idx + 1}/${tasks.length} · Cheatsheet` : `Task ${progress.idx + 1} of ${tasks.length} · Cheatsheet`}
+                </span>
+              </div>
+              <h2 className="task-title">{t(currentTask.title)}</h2>
+              {currentTask.cheatsheetHtml ? (
+                <div
+                  className="markdown-body lab-doc cheatsheet-body"
+                  dangerouslySetInnerHTML={{ __html: currentTask.cheatsheetHtml }}
+                />
+              ) : (
+                <p className="cheatsheet-empty">{t('No cheatsheet for this task yet. Reference material is being added lab by lab; use the task text and hint for now.')}</p>
+              )}
             </>
           )}
 
