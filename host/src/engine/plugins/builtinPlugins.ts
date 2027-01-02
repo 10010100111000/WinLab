@@ -49,6 +49,11 @@ const LAZY_CHECKERS: Array<[string, string, () => Promise<CustomCheckHandler>]> 
   ['machine.rpcLab', 'local-sam', () => import('../validation/RpcLabCheck').then(m => m.checkRpcLab)],
   ['machine.rdpLab', 'local-sam', () => import('../validation/RdpLabCheck').then(m => m.checkRdpLab)],
   ['machine.winrmLab', 'local-sam', () => import('../validation/WinrmLabCheck').then(m => m.checkWinrmLab)],
+  ['machine.eventViewerLab', 'local-sam', () => import('../validation/EventViewerLabCheck').then(m => m.checkEventViewerLab)],
+  ['machine.auditPolicyLab', 'local-sam', () => import('../validation/AuditPolicyLabCheck').then(m => m.checkAuditPolicyLab)],
+  ['machine.logonAuditLab', 'local-sam', () => import('../validation/LogonAuditLabCheck').then(m => m.checkLogonAuditLab)],
+  ['machine.processAuditLab', 'local-sam', () => import('../validation/ProcessAuditLabCheck').then(m => m.checkProcessAuditLab)],
+  ['machine.powershellLoggingLab', 'local-sam', () => import('../validation/PowerShellLoggingLabCheck').then(m => m.checkPowerShellLoggingLab)],
 ];
 function lazyCheckHandler(load: () => Promise<CustomCheckHandler>): CustomCheckHandler {
   let cached: Promise<CustomCheckHandler> | null = null;

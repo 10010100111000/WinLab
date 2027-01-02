@@ -15,7 +15,31 @@
     return 1;
   };
 
-  function defineNative(name, run, o = {}) { natives[name.toLowerCase()] = { name, run, ...o }; }
+  /* External console programs are real child processes (Lab 34/35):
+   * spawn a short-lived process record parented to the shell session
+   * so 4688/4689 and Get-Process history see whoami.exe & friends.
+   * Shells (cmd/powershell spawn themselves), launchers and session
+   * teardown commands are excluded. */
+  const NO_SPAWN = new Set(['cmd', 'powershell', 'logoff', 'shutdown', 'query', 'start']);
+  function defineNative(name, run, o = {}) {
+    const key = name.toLowerCase();
+    const wrapped = async (argv, io) => {
+      if (o.launcher || NO_SPAWN.has(key) || !WS.proc || !WS.proc.spawn)
+        return run(argv, io);
+      const image = /\.(exe|com)$/i.test(name) ? name : name + '.exe';
+      const quote = a => /\s/.test(a) ? '"' + a + '"' : a;
+      let child = null;
+      try {
+        child = WS.proc.spawn({ image,
+          cmdLine: [image, ...(argv || []).map(quote)].join(' '),
+          parentPid: io && io.session && io.session.pid ? io.session.pid : null,
+          identity: (io && io.session && io.session.identity) || WS.session || null });
+      } catch (e) { child = null; }
+      try { return await run(argv, io); }
+      finally { if (child && WS.proc.exitSpawn) WS.proc.exitSpawn(child.pid); }
+    };
+    natives[key] = { name, run: wrapped, ...o };
+  }
   /** o.feature: the program exists only while that feature is installed (iisreset); o.dir: it lives in a folder that
    * is not on PATH (appcmd in %windir%\system32\inetsrv), so it runs only by path or, in CMD, from that folder. */
   function native(name) {
@@ -47,7 +71,7 @@
       cancelled() { if (session.cancelled || (session.console && session.console.disposed)) { session.cancelled = false; return true; } return false; },
       async wait(ms) { const step = 50; for (let t = 0; t < ms; t += step) { await U.sleep(Math.min(step, ms - t)); if (session.cancelled || (session.console && session.console.disposed)) return false; } return true; },
       invokedPath: o.invokedPath || null,
-      launch(appId, label) { if (WS.apps.get(appId)) WS.apps.launch(appId, { identity: session.identity || null }); else WS.apps.notImplemented(label || appId); }
+      launch(appId, label, args) { if (WS.apps.get(appId)) WS.apps.launch(appId, { identity: session.identity || null, ...(args || {}) }); else WS.apps.notImplemented(label || appId); }
     };
     return io;
   }
@@ -1489,7 +1513,8 @@
     if (netonly) {
       // NewCredentials (9): local identity stays the caller; the
       // outbound credential is not verified until a network access.
-      const response = WS.sec.newCredentialsLogon({ username: name, password, caller });
+      const response = WS.sec.newCredentialsLogon({ username: name, password, caller,
+        explicitProcessId: io.session && io.session.pid ? '0x' + io.session.pid.toString(16) : undefined });
       const identity = response.identity;
       const kind = /powershell/i.test(program) ? 'ps' : 'cmd';
       const appId = kind === 'ps' ? 'powershell' : 'cmd';
@@ -1504,9 +1529,13 @@
       ? await WS.sec.logonTypeLogon({ username: name, password, caller, typeName: 'Interactive',
           packageName: 'Negotiate', logonProcess: 'seclogon',
           processName: 'C:\\Windows\\System32\\svchost.exe', desktop: true,
+          explicitCredentials: true,
+          explicitProcessId: io.session && io.session.pid ? '0x' + io.session.pid.toString(16) : undefined,
           source: 'runas', related: { program } })
       : await WS.sec.lsaLogon({ username: name, password, caller,
-          packageName: 'Negotiate', logonProcess: 'seclogon' });
+          packageName: 'Negotiate', logonProcess: 'seclogon',
+          explicitCredentials: true,
+          explicitProcessId: io.session && io.session.pid ? '0x' + io.session.pid.toString(16) : undefined });
     if (WS.sec && WS.sec.recordLogonType) WS.sec.recordLogonType('runas', name, response.ok,
       response.ok ? response.identity : caller,
       { code: response.ok ? null : response.code, targetName: name,
@@ -1650,8 +1679,10 @@
             io.writeLine(policy?.reason || result.reason || 'No result returned.');
           }
         }
+        recordQuery(io, 'gpupdate', '/target:' + tgt + (a.includes('/force') ? ' /force' : ''), !failed);
         return failed ? 1 : 0;
       } catch (error) {
+        recordQuery(io, 'gpupdate', '/target:' + tgt, false);
         io.writeLine(error.message);
         return 1;
       }
@@ -3601,7 +3632,8 @@ MOUNTVOL drive: /S
       }
       if (verb === 'set') {
         if (!elevated) {
-          io.writeLine('Error: A required privilege is not held by the client.');
+          io.writeLine('Error 0x00000522 occurred:');
+          io.writeLine('A required privilege is not held by the client.');
           record('auditpol-set', false);
           return 1;
         }
@@ -3817,7 +3849,12 @@ MOUNTVOL drive: /S
   }
   /* Control Panel applets that open a Settings page on Windows Server 2025 */
   const CPL_SETTINGS = { 'desk.cpl': 'display', 'mmsys.cpl': 'sound', 'powercfg.cpl': 'power', 'intl.cpl': 'regionlanguage', 'main.cpl': 'bluetooth' };
-  for (const [cmd, app, label] of LAUNCH) defineNative(cmd, (argv, io) => { io.launch(app, label); return 0; }, { launcher: true, hidden: /\./.test(cmd) });
+  for (const [cmd, app, label] of LAUNCH) defineNative(cmd, (argv, io) => {
+    // mstsc /v:<computer> prefills the target computer, as on Windows.
+    const v = cmd === 'mstsc' ? argv.find(a => /^\/v:/i.test(a)) : null;
+    io.launch(app, label, v ? { target: v.slice(3) } : undefined);
+    return 0;
+  }, { launcher: true, hidden: /\./.test(cmd) });
   const SHELLS = { cmd: 'cmd', powershell: 'powershell', wt: 'terminal', windowsterminal: 'terminal', notepad: 'notepad', explorer: 'explorer', taskmgr: 'taskmgr', servermanager: 'servermanager' };
   const EDITABLE = /\.(txt|log|ini|inf|ps1|psm1|cmd|bat|xml|csv|cfg|conf|json|md|reg)$/i;
   /**
@@ -3852,7 +3889,10 @@ MOUNTVOL drive: /S
       }
       return { app, label: (known && known[2]) || app, args: {} };
     }
-    if (known) return { app: known[1], label: known[2], args: {} };
+    if (known) {
+      const v = plain === 'mstsc' ? /(?:^|\s)\/v:(\S+)/i.exec(rest) : null;
+      return { app: known[1], label: known[2], args: v ? { target: v[1] } : {} };
+    }
     let st = null;
     try { st = WS.fs.stat(raw.replace(/^"|"$/g, ''), cwd); } catch (e) { st = null; }
     if (st && st.type === 'dir') return { app: 'explorer', label: 'File Explorer', args: { path: st.path } };

@@ -386,6 +386,71 @@
     let sheetRef = null;
     return WS.ui.propertySheet({ title: `${def.name} Properties`, width: 440, tabs, errorTitle: def.name, onCreate: s => { sheetRef = s; if (o.onCreate) o.onCreate(s, ui); } });
   }
+  /* ------------------------------------------------ advanced audit policy
+   * secpol > Advanced Audit Policy Configuration > System Audit
+   * Policies - Local Group Policy Object > <category>. The list and
+   * the Properties dialog read/write the same GUID-keyed machine
+   * policy auditpol uses (WS.evt.applyAuditSubcategory over
+   * machineDomain('events').auditSubcategories, the state the host
+   * reads back), never a GUI-local copy. Display names carry the
+   * "Audit " prefix secpol shows ("Audit File System"); auditpol
+   * prints the bare subcategory name ("File System"). */
+  const auditSettingText = mode => mode === 3 ? 'Success and Failure'
+    : mode === 1 ? 'Success' : mode === 2 ? 'Failure' : 'No Auditing';
+  const auditDisplayName = sub => 'Audit ' + sub.name;
+  /** Same gate as auditpol /set: an elevated Administrators token
+   *  (Administrators SID enabled, not deny-only) or SYSTEM. A
+   *  filtered admin token may view the policy but not change it. */
+  function canEditAuditPolicy(identity) {
+    const id = identity || WS.session || {};
+    let token = null;
+    try { token = WS.sec && WS.sec.accessToken ? WS.sec.accessToken(id) : null; } catch (e) { /* no token */ }
+    const principalSid = id.principalSid || (token && token.principalSid) || null;
+    if (principalSid === 'S-1-5-18') return true;
+    const isElevated = !!(token ? token.isElevated
+      : id.uac && id.uac.currentToken && id.uac.currentToken.isElevated);
+    const sids = (token && token.tokenSids) || id.tokenSids || [];
+    const denyOnly = (token && token.denyOnlySids) || [];
+    return isElevated && sids.includes('S-1-5-32-544') && !denyOnly.includes('S-1-5-32-544');
+  }
+  /** "<Audit Subcategory> Properties": Local Security Setting
+   *  (Configure the following audit events: Success / Failure) and
+   *  Explain, as in secpol.msc. Unchecking Configure unconfigures
+   *  the subcategory, so the legacy category setting applies again. */
+  function advancedAuditDialog(sub, o = {}) {
+    const editable = canEditAuditPolicy(o.identity);
+    const ui = {};
+    const tabs = [{ label: 'Local Security Setting', render: () => {
+      const configured = WS.evt.auditSubcategoryConfigured(sub.guid);
+      const mode = WS.evt.auditSubcategoryMode(sub.guid);
+      ui.configure = field('configure', F.checkbox('Configure the following audit events:', configured, { disabled: !editable }));
+      ui.success = field('success', F.checkbox('Success', !!(mode & 1), { disabled: !editable }));
+      ui.failure = field('failure', F.checkbox('Failure', !!(mode & 2), { disabled: !editable }));
+      const body = h('div.gpme-secbody', ui.success, ui.failure);
+      const sync = () => body.classList.toggle('disabled', !ui.configure.checked);
+      ui.configure.input.addEventListener('change', sync);
+      sync();
+      return h('div.gpme-sec', h('div.gpme-sechead', h('span', { html: ICON.secSetting }), h('span', auditDisplayName(sub))),
+        ui.configure, body,
+        editable ? null : F.note('You do not have permission to change this setting. Sign in with an elevated administrator account.'));
+    }, apply: () => {
+      const want = ui.configure.checked ? (ui.success.checked ? 1 : 0) | (ui.failure.checked ? 2 : 0) : null;
+      const configured = WS.evt.auditSubcategoryConfigured(sub.guid);
+      if (want === null && !configured) return null;
+      if (want !== null && configured && WS.evt.auditSubcategoryMode(sub.guid) === want) return null;
+      if (!canEditAuditPolicy(o.identity))
+        return 'A required privilege is not held by the client.';
+      WS.evt.applyAuditSubcategory(o.identity || WS.session, sub.guid, want);
+      return null;
+    } }, { label: 'Explain', render: () => h('div.gpme-explain',
+      `This security setting determines whether the operating system audits ${sub.name.toLowerCase()} events (${sub.category}).\n\n`
+      + 'If you define this policy setting, you can specify whether to audit successes, audit failures, or not audit the event type at all.\n\n'
+      + `Subcategory GUID: {${sub.guid}}\n\n`
+      + 'Note: You can disable auditing of this event type by selecting the Configure the following audit events check box and clearing both the Success and Failure check boxes. '
+      + 'Clearing Configure leaves the subcategory unconfigured, so the legacy category setting under Local Policies > Audit Policy applies.') }];
+    return WS.ui.propertySheet({ title: `${auditDisplayName(sub)} Properties`, width: 440, tabs,
+      errorTitle: auditDisplayName(sub), onCreate: s => { if (o.onCreate) o.onCreate(s, ui); } });
+  }
   function suggested(def, now, rows, onCreate) {
     const table = h('table.gpme-sugg', h('tr', h('th', 'Policy'), h('th', 'Policy Setting'), h('th', 'Suggested Setting')), ...rows.map(r => h('tr', ...r.map(c => h('td', c)))));
     const p = WS.ui.dialog({ title: 'Suggested Value Changes', width: 480, content: h('div.w32', h('div', `Because the value of ${def.name} is now ${now}, the settings for the following items will be changed to suggested values.`), table), buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }] });
@@ -445,6 +510,15 @@
     const folderRows = n => kidsOf(n).map(c => ({ kind: 'folder', id: c.id, name: label(c), node: c }));
     function viewFor(n) {
       const side = n.side;
+      if (n.kind === 'advanced-audit') {
+        // Local target only in practice: directory GPO editors do not
+        // show Security Settings nodes (see keep()).
+        return { columns: [{ key: 'name', label: 'Policy', width: 380, value: s => auditDisplayName(s) },
+            { key: 'value', label: 'Security Setting', width: 260, value: s => auditSettingText(WS.evt.auditSubcategoryMode(s.guid)) }],
+          rows: () => WS.evt.AUDIT_SUBCATEGORIES.filter(s => s.category === n.auditCategory),
+          getId: s => s.guid, icon: () => ICON.secSetting, multi: false, sortKey: 'name',
+          onActivate: s => advancedAuditDialog(s), properties: s => advancedAuditDialog(s), menu: () => [] };
+      }
       if (n.kind === 'security') {
         const local = t.kind === 'local';
         return { columns: [{ key: 'name', label: 'Policy', width: 380, value: d => d.name }, { key: 'value', label: local ? 'Security Setting' : 'Policy Setting', width: 260, value: d => valueText(t, d), render: d => { const v = valueText(t, d); if (d.kind !== 'accounts' || v === 'Not Defined' || v === 'Not Applicable') return v; const el = h('span.lv-t'); el.setAttribute('data-i18n-exclude', ''); el.textContent = v; return el; } }],
@@ -490,7 +564,8 @@
   }
 
   WS.gpme = { open: launch, openDirectoryGpo, policyDialog: (x, side, key, o) => policyDialog(localTarget(), side, key, o), securityDialog: (x, side, key, o) => securityDialog(localTarget(), side, key, o),
-    properties: localProperties, ICON };
+    advancedAuditDialog: (key, o) => { const sub = WS.evt.subcategoryOf(key); return sub ? advancedAuditDialog(sub, o) : null; },
+    canEditAuditPolicy, properties: localProperties, ICON };
   WS.apps.register({ id: 'gpme', name: 'Group Policy Management Editor', icon: ICON.security, hidden: true, launch: o => launch(o && o.gpo, o) });
   WS.apps.register({ id: 'gpedit', name: 'Local Group Policy Editor', icon: ICON.security, launch: o => launch('local', o), keywords: ['gpedit', 'gpedit.msc', 'local group policy', 'edit group policy'] });
   WS.apps.register({ id: 'secpol', name: 'Local Security Policy', icon: ICON.security, launch: o => {

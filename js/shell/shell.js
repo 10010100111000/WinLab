@@ -537,6 +537,8 @@
       // not fall into resumeSession() for the previous account.
       WS.session.resume = false;
       startSession(accountName, identity);
+      // 4672 after 4624 when the new logon holds sensitive privileges.
+      if (WS.sec && WS.sec.writeSpecialLogonEvent) WS.sec.writeSpecialLogonEvent(WS.session);
       if (WS.sys.view().unexpectedShutdown && WS.shell.unexpectedShutdownTracker) setTimeout(() => WS.shell.unexpectedShutdownTracker(), 600);
     };
     pw.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
@@ -1192,6 +1194,7 @@
       if (WS.evt) WS.evt.write('System', { source: 'Winlogon', level: 'Warning',
         message: 'Directory sign-out failed during logoff: ' + error.message });
     }
+    if (WS.sec && WS.sec.writeDesktopLogoffEvent) WS.sec.writeDesktopLogoffEvent(WS.session, true);
     teardownSession();
     WS.proc?.onLogoff();
     WS.netuse?.onLogoff();

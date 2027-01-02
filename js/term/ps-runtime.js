@@ -300,8 +300,11 @@
           if (!open) throw rtError('Cannot convert value to type "System.Xml.XmlDocument". Error: "The specified node cannot be inserted as the valid child of this node, because the specified node is the wrong type."', { category: 'InvalidArgument', id: 'InvalidCastParseTargetInvocation' });
           pos += open[0].length;
           const props = {};
-          for (const m of open[2].matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g))
+          const attrs = {};
+          for (const m of open[2].matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
             props[m[1]] = decode(m[2] ?? m[3] ?? '');
+            attrs[m[1]] = props[m[1]];
+          }
           let inner = '';
           if (!open[3]) {
             while (pos < text.length) {
@@ -325,7 +328,24 @@
             }
           }
           if (inner.trim()) props['#text'] = decode(inner.trim());
-          const node = psobj('System.Xml.XmlElement', props, { str: props['#text'] || '' });
+          // Real XmlElement surface the lessons use: InnerText plus
+          // GetAttribute/HasAttribute (attribute access must not be
+          // confused with child-element properties of the same name).
+          if (props.InnerText === undefined) props.InnerText = props['#text'] || '';
+          const node = psobj('System.Xml.XmlElement', props, {
+            str: props['#text'] || '',
+            methods: {
+              GetAttribute(name) {
+                const key = Object.keys(attrs)
+                  .find(k => k.toLowerCase() === String(name).toLowerCase());
+                return key ? attrs[key] : '';
+              },
+              HasAttribute(name) {
+                return Object.keys(attrs)
+                  .some(k => k.toLowerCase() === String(name).toLowerCase());
+              }
+            }
+          });
           node.__xmlName = open[1];
           return node;
         };

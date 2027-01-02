@@ -78,6 +78,19 @@
     const sessionKey = `${context}|${serverAddress}`;
     let sessionId = sessions.get(sessionKey);
     let userName = existing[0]?.userName;
+    // An explicit different user must authenticate as that user.
+    // Reusing the cached session here would silently connect under
+    // the previous identity (wrong password accepted, no server
+    // 4625/4776). With no tree connection left this is a fresh
+    // session setup; with trees left the 1219 check above fired.
+    const cachedCred = credentialCache.get(sessionKey);
+    if (sessionId && wantedUser && cachedCred?.username
+      && cachedCred.username.split('\\').pop().toLowerCase() !== wantedUser) {
+      sessions.delete(sessionKey);
+      credentialCache.delete(sessionKey);
+      sessionId = null;
+      userName = undefined;
+    }
     if (!sessionId || o.forceReconnect) {
       const cached = credentialCache.get(sessionKey);
       const username = o.username || cached?.username;
@@ -153,7 +166,12 @@
       command: share ? 'tree-disconnect' : 'session-close',
       share, sessionId: sessions.get(sessionKey) || existing[0].sessionId
     });
-    if (!share) {
+    // Deleting the last tree connection to a server tears the
+    // session down: cached credentials must not authenticate the
+    // next connection (possibly as a different user) by themselves.
+    const remaining = localConnections().filter(c =>
+      c.clientContext === context && c.serverAddress === serverAddress);
+    if (!share || !remaining.length) {
       sessions.delete(sessionKey);
       credentialCache.delete(sessionKey);
     }

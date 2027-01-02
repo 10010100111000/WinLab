@@ -1,6 +1,6 @@
 /* Remote Desktop Connection (mstsc).
  *
- * Peer target (Lab 29): the host protocol handler checks resolution,
+ * Peer target (Labs 29/33): the host protocol handler checks resolution,
  * TCP 3389, firewall, TermService and RDP configuration, then the
  * target machine's guest authenticates against its SAM, checks the
  * RemoteInteractive logon right and creates a real type 10 logon
@@ -17,7 +17,7 @@
   const ICON = WS.icons.monitor || WS.icons.gear;
 
   function launch(args) {
-    const peerLab = WS.context && WS.context.labId === 'windows-rdp';
+    const peerLab = WS.context && ['windows-rdp', 'windows-logon-audit'].includes(WS.context.labId);
     const win = WS.wm.create({ app: 'mstsc',
       title: 'Remote Desktop Connection', icon: ICON, width: 640, height: 620 });
     const computer = h('input', { value: peerLab ? 'SERVER01' : WS.sys.name,

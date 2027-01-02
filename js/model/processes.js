@@ -50,7 +50,7 @@
   /* ---------------- runtime (per boot) ---------------- */
   const definitions = () => WS.store.machineDomain('processes');
   const runtime = () => (WS.store.machineRuntime('processes', fresh));
-  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: WS.sys.instant().getTime(), last: null, children: [], enabledStartup: new Set(), history: [], audit: [], fixtureSeeded: false, spawnSeq: 0, lastSeen: {}, tokenBindings: {} }; }
+  function fresh() { return { pids: {}, used: new Set([0, 4]), info: {}, dead: new Set(), logon: 0, active: false, bootTime: WS.sys.instant().getTime(), last: null, children: [], enabledStartup: new Set(), history: [], audit: [], fixtureSeeded: false, spawnSeq: 0, lastSeen: {}, tokenBindings: {}, auditedCreated: {}, auditedExited: {} }; }
   function pidFor(key, fixed) {
     if (runtime().pids[key] != null) return runtime().pids[key];
     let pid = fixed;
@@ -262,9 +262,114 @@
       title: p.title || null, user: p.user, session: p.session, fixture: !!p.fixture,
       started: p.started ? p.started.toISOString() : null, exited: WS.sys.instant().toISOString(), reason,
       token: p.token ? { principalSid: p.token.principalSid, principalName: p.token.principalName,
-        integrityLevel: p.token.integrityLevel, isElevated: p.token.isElevated,
+        tokenSids: p.token.tokenSids, integrityLevel: p.token.integrityLevel,
+        integritySid: p.token.integritySid || null, isElevated: p.token.isElevated,
+        elevationType: p.token.elevationType || null,
+        authenticationId: p.token.authenticationId || null,
+        logonSid: p.token.logonSid || null, sessionId: p.token.sessionId,
         denyOnlySids: p.token.denyOnlySids } : null
     });
+    writeProcessExited(p, reason);
+  }
+
+  /* Lab 34: Detailed Tracking process creation/termination audit.
+   * Eligible processes are the ones a student can really create or
+   * observe being created: spawned children, app windows, shell tabs
+   * and startup apps. Core/session/service processes are excluded so
+   * enabling the subcategory does not flood the log with boot state
+   * that predates the policy. audit() applies the subcategory mode;
+   * the command line is included only when the Audit policy registry
+   * value ProcessCreationIncludeCmdLine_Enabled is 1. */
+  const auditEligible = p => /^(custom:|win:|tab:|startup:)/.test(p.key || '');
+  const hexPid = pid => '0x' + Number(pid || 0).toString(16);
+  const logonIdText = id => id && Number.isSafeInteger(id.lowPart)
+    ? '0x' + ((BigInt(id.highPart >>> 0) << 32n) | BigInt(id.lowPart >>> 0)).toString(16) : '0x0';
+  function includeCmdLine() {
+    try {
+      const v = WS.registry && WS.registry.getValue(
+        'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit',
+        'ProcessCreationIncludeCmdLine_Enabled', { system: true });
+      return !!(v && Number(v.data) === 1);
+    } catch (e) { return false; }
+  }
+  function subjectOf(p) {
+    const t = p.token || {};
+    let sid = t.principalSid || null;
+    let name = t.principalName || p.user || 'SYSTEM';
+    if (!sid && WS.sam && WS.sam.users) {
+      const user = WS.sam.users().find(u => u.name.toLowerCase() === String(name).split('\\').pop().toLowerCase());
+      if (user) { sid = user.sid; name = user.name; }
+    }
+    if (!sid) sid = /^system$/i.test(String(name)) ? 'S-1-5-18' : 'S-1-0-0';
+    const domain = /^S-1-5-(18|19|20)$/.test(sid) ? 'NT AUTHORITY' : WS.sys.name;
+    return { sid, name: String(name).split('\\').pop(), domain,
+      logonId: t.authenticationId ? logonIdText(t.authenticationId) : '0x3e7' };
+  }
+  const elevationCode = p => {
+    const type = p.token && p.token.elevationType;
+    return type === 'Full' ? '%%1937' : type === 'Limited' ? '%%1938' : '%%1936';
+  };
+  const mandatoryLabel = p => (p.token && p.token.integritySid)
+    || ({ Low: 'S-1-16-4096', Medium: 'S-1-16-8192', High: 'S-1-16-12288', System: 'S-1-16-16384' })
+      [p.token && p.token.integrityLevel] || 'S-1-16-8192';
+  let emittingAudit = false;
+  function writeProcessCreated(p, out) {
+    if (!auditEligible(p) || emittingAudit || !WS.evt || !WS.evt.audit) return;
+    const seenKey = p.key + ':' + p.pid;
+    if (runtime().auditedCreated[seenKey]) return;
+    runtime().auditedCreated[seenKey] = true;
+    const subject = subjectOf(p);
+    const parent = (out || []).find(x => x.pid === p.ppid)
+      || Object.values(runtime().lastSeen).find(x => x.pid === p.ppid)
+      || runtime().history.find(x => x.pid === p.ppid);
+    const parentName = parent ? (parent.path || parent.image) : '';
+    const commandLine = includeCmdLine() ? (p.cmdLine || '') : '';
+    const data = {
+      SubjectUserSid: subject.sid, SubjectUserName: subject.name,
+      SubjectDomainName: subject.domain, SubjectLogonId: subject.logonId,
+      NewProcessId: hexPid(p.pid), NewProcessName: p.path || p.image,
+      TokenElevationType: elevationCode(p),
+      ProcessId: hexPid(p.ppid), CommandLine: commandLine,
+      TargetUserSid: subject.sid, TargetUserName: subject.name,
+      TargetDomainName: subject.domain, TargetLogonId: subject.logonId,
+      ParentProcessName: parentName, MandatoryLabel: mandatoryLabel(p)
+    };
+    emittingAudit = true;
+    try {
+      WS.evt.audit(4688, 'Process Creation', 'A new process has been created.',
+        [['Creator Subject', [['Security ID', subject.sid], ['Account Name', subject.name],
+          ['Account Domain', subject.domain], ['Logon ID', subject.logonId]]],
+         ['Target Subject', [['Security ID', subject.sid], ['Account Name', subject.name],
+          ['Account Domain', subject.domain], ['Logon ID', subject.logonId]]],
+         ['Process Information', [['New Process ID', data.NewProcessId],
+          ['New Process Name', data.NewProcessName],
+          ['Token Elevation Type', data.TokenElevationType],
+          ['Creator Process ID', data.ProcessId],
+          ['Creator Process Name', parentName || '-'],
+          ['Process Command Line', commandLine || '-'],
+          ['Mandatory Label', data.MandatoryLabel]]]],
+        'success', data, { subject, processId: p.pid });
+    } finally { emittingAudit = false; }
+  }
+  function writeProcessExited(p, reason) {
+    if (!auditEligible(p) || emittingAudit || !WS.evt || !WS.evt.audit) return;
+    const seenKey = p.key + ':' + p.pid;
+    if (runtime().auditedExited[seenKey]) return;
+    runtime().auditedExited[seenKey] = true;
+    const subject = subjectOf(p);
+    const data = {
+      SubjectUserSid: subject.sid, SubjectUserName: subject.name,
+      SubjectDomainName: subject.domain, SubjectLogonId: subject.logonId,
+      Status: reason === 'terminated' ? '0x1' : '0x0',
+      ProcessId: hexPid(p.pid), ProcessName: p.path || p.image
+    };
+    emittingAudit = true;
+    try {
+      WS.evt.audit(4689, 'Process Termination', 'A process has exited.',
+        [['Process Information', [['Exit Status', data.Status],
+          ['Process ID', data.ProcessId], ['Process Name', data.ProcessName]]]],
+        'success', data, { subject, processId: p.pid });
+    } finally { emittingAudit = false; }
   }
   function recordEvent(event) { runtime().audit.push({ time: WS.sys.instant().toISOString(), ...event }); }
 
@@ -468,6 +573,7 @@
       const parent = byKey.get(k) || byKey.get(k + ':' + runtime().logon);
       p.ppid = parent ? parent.pid : (runtime().orphanParent = runtime().orphanParent || 4 * (300 + Math.floor(Math.random() * 50)));
     }
+    for (const proc of out) writeProcessCreated(proc, out);
     // forget processes that are gone, so a restart gets a new PID;
     // a process that vanished because its window/tab closed still
     // leaves an exited record (parent/cmdline/token) for investigation

@@ -108,12 +108,11 @@ ParameterBinding(Write-Output): name="InputObject"; value="WinLab-L35-MODULE"
 管理员在相同组策略路径启用「启用 PowerShell 脚本块日志记录」。暂不启用脚本块调用开始/停止记录。刷新计算机策略并重新打开 Alice 的 PowerShell。
 
 ```powershell
-$marker = 'WinLab-L35-SCRIPT'
 & {
     param($Label)
     Write-Output $Label
     Get-Date
-} $marker
+} 'WinLab-L35-SCRIPT'
 ```
 
 `&` 是调用运算符；花括号构造脚本块；`param` 声明参数。这里没有启动第二个 PowerShell 进程。

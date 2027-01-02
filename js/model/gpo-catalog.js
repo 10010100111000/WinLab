@@ -4,6 +4,7 @@
  *
  * Tree node: { id, label, side: 'computer'|'user', kind, children[] }
  *   kind: 'folder' (sub-folders only), 'security' (Policy | Policy Setting list), 'services' (System Services),
+ *         'advanced-audit' (Policy | Security Setting list over WS.evt.AUDIT_SUBCATEGORIES; node.auditCategory),
  *         'admx' (Administrative Templates folder: sub-folders + Setting | State | Comment), 'all' (All Settings),
  *         'empty' (a list with nothing in it), 'info' (a short note; node.info), 'pref' (a Group Policy Preferences list).
  * Setting: { key, side, node, name, kind, explain, ... }
@@ -38,7 +39,19 @@
       N('c.sec.srp', 'Software Restriction Policies', 'info', [], { info: 'No Software Restriction Policies Defined' }),
       N('c.sec.acp', 'Application Control Policies', 'empty'),
       N('c.sec.ipsec', 'IP Security Policies on Active Directory', 'empty'),
-      N('c.sec.aapc', 'Advanced Audit Policy Configuration', 'info', [], { info: 'Advanced Audit Policy Configuration is not modelled. Use Local Policies > Audit Policy.' })])
+      // Advanced Audit Policy Configuration > System Audit Policies -
+      // Local Group Policy Object > <category>: one 'advanced-audit'
+      // node per category that has modelled subcategories in
+      // WS.evt.AUDIT_SUBCATEGORIES (the editor lists/edits those
+      // subcategories; unmodelled Windows subcategories are absent,
+      // not faked). auditCategory matches the subcategory table.
+      N('c.sec.aapc', 'Advanced Audit Policy Configuration', 'folder', [
+        N('c.sec.aapc.sys', 'System Audit Policies - Local Group Policy Object', 'folder', [
+          N('c.sec.aapc.acctlogon', 'Account Logon', 'advanced-audit', [], { auditCategory: 'Account Logon' }),
+          N('c.sec.aapc.tracking', 'Detailed Tracking', 'advanced-audit', [], { auditCategory: 'Detailed Tracking' }),
+          N('c.sec.aapc.logon', 'Logon/Logoff', 'advanced-audit', [], { auditCategory: 'Logon/Logoff' }),
+          N('c.sec.aapc.object', 'Object Access', 'advanced-audit', [], { auditCategory: 'Object Access' }),
+          N('c.sec.aapc.policy', 'Policy Change', 'advanced-audit', [], { auditCategory: 'Policy Change' })])])])
     : N('u.sec', 'Security Settings', 'folder', [N('u.sec.pk', 'Public Key Policies', 'empty'), N('u.sec.srp', 'Software Restriction Policies', 'info', [], { info: 'No Software Restriction Policies Defined' })]);
 
   const computer = N('c', 'Computer Configuration', 'folder', [
@@ -60,6 +73,7 @@
         N('c.adm.srv', 'Server', 'admx'),
         N('c.adm.start', 'Start Menu and Taskbar', 'admx'),
         N('c.adm.sys', 'System', 'admx', [
+          N('c.adm.sys.auditproc', 'Audit Process Creation', 'admx'),
           N('c.adm.sys.gp', 'Group Policy', 'admx'), N('c.adm.sys.logon', 'Logon', 'admx'),
           N('c.adm.sys.ra', 'Remote Assistance', 'admx'), N('c.adm.sys.sm', 'Server Manager', 'admx')]),
         N('c.adm.wc', 'Windows Components', 'admx', [
@@ -328,6 +342,11 @@
   pol(C, 'c.adm.wc.ps', 'EnableScripts', 'Turn on Script Execution', 'HKLM\\Software\\Policies\\Microsoft\\Windows\\PowerShell!EnableScripts', W7,
     'This policy setting lets you configure the script execution policy, controlling which scripts are allowed to run.\n\nIf you enable this policy setting, the scripts selected in the drop-down list are allowed to run.\n\nThe "Allow only signed scripts" policy setting allows scripts to execute only if they are signed by a trusted publisher.\n\nThe "Allow local scripts and remote signed scripts" policy setting allows any local scripts to run; scripts that originate from the Internet must be signed by a trusted publisher.\n\nThe "Allow all scripts" policy setting allows all scripts to run.\n\nIf you disable this policy setting, no scripts are allowed to run.\n\nNote: This policy setting exists under both "Computer Configuration" and "User Configuration" in the Local Group Policy Editor. The "Computer Configuration" has precedence over "User Configuration."',
     { effect: true, options: [{ id: 'ExecutionPolicy', type: 'select', label: 'Execution Policy', dflt: 'AllSigned', choices: [{ value: 'AllSigned', label: 'Allow only signed scripts' }, { value: 'RemoteSigned', label: 'Allow local scripts and remote signed scripts' }, { value: 'Unrestricted', label: 'Allow all scripts' }] }] });
+  pol(C, 'c.adm.sys.auditproc', 'ProcessCreationIncludeCmdLine_Enabled', 'Include command line in process creation events', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit!ProcessCreationIncludeCmdLine_Enabled', 'At least Windows Server 2012 R2, Windows 8.1 or Windows RT 8.1',
+    'This policy setting determines whether the command line is included in process creation audit events (4688).\n\nIf you enable this policy setting, the command line of every new process is recorded in the Security event log when the Audit Process Creation subcategory is enabled. Command lines can contain passwords and other sensitive data.\n\nIf you disable or do not configure this policy setting, the command line is not included.'),
+  pol(C, 'c.adm.wc.ps', 'EnableModuleLogging', 'Turn on PowerShell Module Logging', 'HKLM\\Software\\Policies\\Microsoft\\Windows\\PowerShell\\ModuleLogging!EnableModuleLogging', 'At least Microsoft Windows 7 or Windows Server 2008 family',
+    'This policy setting turns on logging for the selected Windows PowerShell modules. Module logging records pipeline execution details (event 4103) to the Microsoft-Windows-PowerShell/Operational event log.\n\nIf you enable this policy setting, the modules named in the Module Names list are logged; enter * to log all modules.\n\nIf you disable or do not configure this policy setting, module logging is not enabled by policy.',
+    { options: [{ id: 'ModuleNames', type: 'list', label: 'Module Names' }] });
   pol(C, 'c.adm.wc.ps', 'EnableScriptBlockLogging', 'Turn on PowerShell Script Block Logging', 'HKLM\\Software\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging!EnableScriptBlockLogging', 'At least Microsoft Windows 7 or Windows Server 2008 family',
     'This policy setting enables logging of all PowerShell script input to the Microsoft-Windows-PowerShell/Operational event log.', { options: [{ id: 'EnableScriptBlockInvocationLogging', type: 'check', label: 'Log script block invocation start / stop events:' }] });
   pol(C, 'c.adm.wc.ps', 'EnableTranscripting', 'Turn on PowerShell Transcription', 'HKLM\\Software\\Policies\\Microsoft\\Windows\\PowerShell\\Transcription!EnableTranscripting', 'At least Microsoft Windows 7 or Windows Server 2008 family',

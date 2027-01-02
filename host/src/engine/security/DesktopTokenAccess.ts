@@ -25,7 +25,12 @@ const fixtureAccounts: Readonly<Record<string, readonly string[]>> = {
   'windows-token': ['alice', 'bob'],
   'windows-privileges': ['alice', 'bob'],
   'windows-mic': ['alice', 'bob'],
-  'windows-impersonation': ['alice', 'bob', 'docservice']
+  'windows-impersonation': ['alice', 'bob', 'docservice'],
+  // Lab 34/35 fixtures produce real Report-A/B/C and A/B/C activity as
+  // alice (standard token) and LabAdmin (filtered, or the linked full
+  // token for the 'Elevated' variant).
+  'windows-process-audit': ['alice', 'labadmin'],
+  'windows-powershell-logging': ['alice', 'labadmin']
 };
 
 function freeze<T>(value: T): T {
@@ -108,8 +113,19 @@ export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, mac
     // The linked full token is never handed to the desktop: only
     // AppInfo may issue it, after a completed elevation request.
     const hasLinkedToken = currentToken.linkedTokenId !== null;
+    // Privilege names assigned to the logon session through the linked
+    // token (informational only; the token itself stays host-side).
+    // Event 4672 lists these sensitive privileges at logon time.
+    let linkedPrivilegeNames: readonly string[] = [];
+    if (hasLinkedToken) {
+      try {
+        const linked = tokens.openTrusted(scope, currentToken.linkedTokenId!, query);
+        linkedPrivilegeNames = tokens.query(scope, linked).privileges.map(p => p.name);
+        tokens.close(scope, linked);
+      } catch { linkedPrivilegeNames = []; }
+    }
     return Object.freeze({
-      currentToken, linkedToken: null, hasLinkedToken,
+      currentToken, linkedToken: null, hasLinkedToken, linkedPrivilegeNames,
       elevationType: currentToken.elevationType,
       adminApprovalMode: hasLinkedToken,
       isAdministrator: currentToken.tokenSids.includes('S-1-5-32-544'),
@@ -190,7 +206,15 @@ export function desktopTokenAccess(lsass: LsassSessionEngine, labId: string, mac
         principalSid: user.sid, tokenSids: interactiveGroups(user.sid, [], Object.values(sam.groups), interactive),
         logonType, authPackage: 'NTLM', logonServer: machine.identity.computerName, desktop: false,
         sessionId: interactive ? 1 : 0, fixtureIntegrity });
-      const uac = pair(tokens.openTrusted(scope, session.tokenId, desktopAccess));
+      let uac = pair(tokens.openTrusted(scope, session.tokenId, desktopAccess));
+      if (variant === 'Elevated' && uac.hasLinkedToken) {
+        // Fixture-only issuance of the linked full token (Lab 34/35
+        // Report-B / elevated activity). Interactive elevation still
+        // goes through AppInfo; this path exists only for the named
+        // fixture accounts above.
+        const linkedId = uac.currentToken.linkedTokenId!;
+        uac = pair(tokens.openTrusted(scope, linkedId, desktopAccess));
+      }
       lsass.logoffSession(labId, machine.id, session.logonId);
       return { loggedIn: true, user: user.name, principalName: user.name, principalSid: user.sid,
         accountAuthority: 'local', authPackage: 'NTLM', logonTypeName: logonType,

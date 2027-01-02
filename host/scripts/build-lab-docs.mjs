@@ -45,7 +45,12 @@ const docs = [
   { source: resolve(hostDir, '../docs/labs/WinLab-Lab27.md'), out: 'lab27Doc.ts', exportName: 'LAB27_DOC_SECTIONS' },
   { source: resolve(hostDir, '../docs/labs/WinLab-Lab28.md'), out: 'lab28Doc.ts', exportName: 'LAB28_DOC_SECTIONS' },
   { source: resolve(hostDir, '../docs/labs/WinLab-Lab29.md'), out: 'lab29Doc.ts', exportName: 'LAB29_DOC_SECTIONS' },
-  { source: resolve(hostDir, '../docs/labs/WinLab-Lab30.md'), out: 'lab30Doc.ts', exportName: 'LAB30_DOC_SECTIONS' }
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab30.md'), out: 'lab30Doc.ts', exportName: 'LAB30_DOC_SECTIONS' },
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab31.md'), out: 'lab31Doc.ts', exportName: 'LAB31_DOC_SECTIONS' },
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab32.md'), out: 'lab32Doc.ts', exportName: 'LAB32_DOC_SECTIONS' },
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab33.md'), out: 'lab33Doc.ts', exportName: 'LAB33_DOC_SECTIONS' },
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab34.md'), out: 'lab34Doc.ts', exportName: 'LAB34_DOC_SECTIONS' },
+  { source: resolve(hostDir, '../docs/labs/WinLab-Lab35.md'), out: 'lab35Doc.ts', exportName: 'LAB35_DOC_SECTIONS' }
 ];
 
 const processor = unified()
@@ -128,17 +133,17 @@ for (const [docIndex, doc] of docs.entries()) {
   }
   const outDir = resolve(hostDir, 'src/labs/generated');
   mkdirSync(outDir, { recursive: true });
-  // Cheatsheet rollout: Lab 01-07 first; other labs export an empty map
+  // Cheatsheet rollout: Lab 01-07 and 31-35; other labs export an empty map
   // (panel shows the empty state) so unused reference data stays out of
   // the bundle until their presets attach it.
   const cheatsheet = {};
-  for (const [heading, text] of docIndex < 7 ? Object.entries(sections) : []) {
+  for (const [heading, text] of (docIndex < 7 || docIndex >= 29) ? Object.entries(sections) : []) {
     const sheet = extractCheatsheet(text);
     if (sheet) cheatsheet[heading] = String(await processor.process(sheet));
   }
   // Independent/comprehensive tasks have no commands of their own; give
   // them the whole-lab reference aggregate instead of an empty sheet.
-  const aggregate = docIndex < 7 ? extractCheatsheet(
+  const aggregate = (docIndex < 7 || docIndex >= 29) ? extractCheatsheet(
     Object.entries(sections)
       .filter(([heading]) => heading.startsWith('Task '))
       .map(([, text]) => text)

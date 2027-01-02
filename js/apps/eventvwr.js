@@ -121,8 +121,9 @@
   /** Security audit text back into the event's named data (Target* first, then Subject*, as Windows orders them). */
   function auditData(text) {
     const SECTION = { Subject: 'Subject', 'New Account': 'Target', 'Target Account': 'Target', 'Target Computer': 'Target', 'New Computer Account': 'Target',
-      'Account That Was Locked Out': 'Target', 'New Group': 'Target', Group: 'Target', Member: 'Member' };
-    const FIELD = { 'Security ID': 'Sid', 'Account Name': 'UserName', 'Account Domain': 'DomainName', 'Logon ID': 'LogonId', 'Group Name': 'UserName', 'Group Domain': 'DomainName' };
+      'Account That Was Locked Out': 'Target', 'New Group': 'Target', Group: 'Target', Member: 'Member',
+      'New Logon': 'Target', 'Account For Which Logon Failed': 'Target' };
+    const FIELD = { 'Security ID': 'UserSid', 'Account Name': 'UserName', 'Account Domain': 'DomainName', 'Logon ID': 'LogonId', 'Group Name': 'UserName', 'Group Domain': 'DomainName' };
     const out = [];
     let section = null;
     for (const line of String(text).split('\n')) {
@@ -151,7 +152,15 @@
       const items = e.id === 1102 ? auditData(m) : [['SubjectUserName', user], ['SubjectDomainName', dom], ['Channel', (m.match(/^The (.+) log file was cleared\.$/) || [])[1] || e.log], ['BackupPath', '']];
       return { kind: 'UserData', tag: 'LogFileCleared', ns: 'http://manifests.microsoft.com/win/2004/08/windows/eventlog', items };
     }
-    if (e.source === 'Microsoft-Windows-Security-Auditing') return D(auditData(m));
+    if (e.source === 'Microsoft-Windows-Security-Auditing') {
+      // The structured EventData the producer recorded is the truth
+      // (Target*/LogonType/IpAddress/...); the message text is only a
+      // rendering of it, so never reconstruct fields from the text
+      // when the named data is present.
+      if (e.data && Object.keys(e.data).length)
+        return D(Object.entries(e.data).map(([k, v]) => [k, v == null ? '' : String(v)]));
+      return D(auditData(m));
+    }
     return D([[null, m]]);
   }
   function systemOf(e) {
@@ -473,6 +482,7 @@
   function displayInfo(onCreate) {
     const n = uid('evdi');
     const content = h('div.w32.ev-dispinfo', F.note('Display information allows the saved log to be viewed with descriptions on other computers.'),
+      F.note('WinLab simulator format: the saved .evtx file is not a native Windows EVTX binary. It can be reopened in WinLab with Open Saved Log or Get-WinEvent -Path.'),
       F.radio(n, 'No display information', false), F.radio(n, 'Display information for these languages:', true),
       h('div.ev-langs', F.checkbox('English (United States)', true)), F.checkbox('Show all available languages', false));
     return WS.ui.dialog({ title: 'Display Information', width: 420, content, onCreate, buttons: [{ label: 'OK', primary: true }, { label: 'Cancel', cancel: true }] }).then(r => r === 'OK');
@@ -483,7 +493,8 @@
     const head = [sec ? 'Keywords' : 'Level', 'Date and Time', 'Source', 'Event ID', 'Task Category'];
     return [head.join(sep), ...entries.map(e => [sec ? E.keyword(e) : levelText(e), U.fmtDateTime(e.time), e.source, e.id, e.task, e.message].map(cell).join(sep))].join('\r\n') + '\r\n';
   }
-  /** Save All Events As / Save Selected Events: .evtx (simulator format, opens again with Open Saved Log), .xml, .txt, .csv. */
+  /** Save All Events As / Save Selected Events: .evtx (labelled WinLab simulator format, not native
+   *  EVTX binary; opens again with Open Saved Log / Get-WinEvent -Path), .xml, .txt, .csv. */
   async function saveEvents(entries, opts = {}) {
     const path = await WS.ui.filePicker({ mode: 'save', title: opts.title || 'Save As', filters: SAVE_FILTERS, defaultName: opts.defaultName || '', onCreate: opts.onPicker || opts.onCreate });
     if (!path) return null;
@@ -560,7 +571,8 @@
     return WS.ui.propertySheet({ title: `Log Properties - ${s.name} (Type: Administrative)`, width: 540, errorTitle: TITLE, onCreate: opts.onCreate,
       tabs: [{ label: 'General', render: () => h('div.ev-lprops', F.row('Full Name:', F.text({ value: s.name, readOnly: true })), F.row('Log path:', F.text({ value: s.path, readOnly: true })),
         F.row('Log size:', F.value(`${fmtSize(st.size || 0)}(${count(st.size || 0)} bytes)`)), F.row('Created:', F.value(st.created ? longTime(st.created) : '')), F.row('Modified:', F.value(st.modified ? longTime(st.modified) : '')),
-        F.sep(), F.checkbox('Enable logging', true, { disabled: true }), F.note('Saved logs are read-only.')) }] });
+        F.sep(), F.checkbox('Enable logging', true, { disabled: true }), F.note('Saved logs are read-only.'),
+        F.note('WinLab simulator format: this .evtx file is not a native Windows EVTX binary.')) }] });
   }
   function find(ctl, opts = {}) {
     const frame = WS.ui.modal({ title: 'Find', width: 430, className: 'w32-dlg ev-find', closeValue: null });
