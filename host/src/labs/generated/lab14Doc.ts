@@ -13,4 +13,6 @@ export const LAB14_DOC_SECTIONS: Record<string, string> = {
   "Task 9：独立调查": "<p>实验提供三个已经存在的上下文：普通 Alice、未提升的 LabAdmin、提升后的 LabAdmin。另提供一个教学服务的只读令牌摘要。学员不需要改变任何真实系统策略。</p>\n<p>请提交一份调查记录，包含每个上下文的用户 SID、完整性级别、管理员组属性、三项具有代表性的特权及其状态。至少找出一项在两个上下文中状态或存在性不同的特权，解释差异可能来自哪里。对服务摘要中的一项敏感特权，写出其对应能力以及至少一个尚需验证的条件。</p>\n<p>最后回答：策略中已分配、令牌中存在、特权已启用、特定操作成功，这四个事实之间是否可以互相直接推导？用本课至少两个实验说明理由。</p>",
   "Task 10：恢复实验环境": "<p>管理员撤销本课新增的用户权限分配，核对原始快照记录；恢复教学目录 ACL，关闭观察器及其测试进程，删除仅由本课生成的 rights.inf。Alice 注销并重新登录，确认临时授予的特权不再出现在新令牌中。不要删除系统默认分配，也不要通过导入整份安全策略覆盖未知配置。真实 Windows 环境优先恢复实验快照。</p>\n<hr>"
 };
+export const LAB14_KNOWLEDGE_SECTIONS: Record<string, string> = {};
+export const LAB14_TASK_SECTIONS: Record<string, string> = {};
 export const LAB14_CHEATSHEET_SECTIONS: Record<string, string> = {};

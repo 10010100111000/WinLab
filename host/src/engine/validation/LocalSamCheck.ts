@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { CustomCheckHandler } from '../plugins/PluginRegistry';
 import {
-  answerLine, containsAll, fsFileText, fsState, samAudit, sameText
+  queryAudit, ranQuery, samAudit, sameText
 } from './labAudit';
 
 export const LOCAL_SAM_CHECK = 'machine.localSam';
@@ -24,17 +24,17 @@ const parametersSchema = z.object({
   requireDisableHistory: z.boolean().optional()
 });
 
-const ANSWERS = 'C:\\Users\\labadmin\\lab01-answers.txt';
-
 /**
  * Lab 01 (users and groups) checkpoints. State tasks read the real
  * local SAM; re-enable tasks additionally require the recorded
  * disable in the SAM operation audit (lab.sam), because the final
  * enabled snapshot is identical whether or not the account was ever
- * disabled. Observation tasks have a submission file
- * (lab01-answers.txt): each task's line must carry the concrete
- * values the learner observed, compared against the live SAM /
- * hostname, so "record X" is checked rather than assumed.
+ * disabled. Observation tasks bind to command-execution evidence in
+ * the tool-query audit (lab.query, published by recordQuery in
+ * js/model/system.js): the learner must actually have run the
+ * prescribed query (hostname / whoami / net user / net localgroup),
+ * combined with live SAM state where the task is about that state
+ * (Guest disabled, Administrators has members). No submission file.
  */
 export const checkLocalSam: CustomCheckHandler = async (input, { lab, world }) => {
   const params = parametersSchema.parse(input);
@@ -52,42 +52,43 @@ export const checkLocalSam: CustomCheckHandler = async (input, { lab, world }) =
   }
   const user = (name: string) => Object.values(sam.users).find(u => sameText(u.name, name));
   const group = (name: string) => Object.values(sam.groups).find(g => sameText(g.name, name));
-  const answers = fsFileText(fsState(world, machineId), ANSWERS);
-  const answerItem = (prefix: string, label: string, needles: string[], hint: string) => {
-    const line = answerLine(answers, prefix);
-    item(label, containsAll(line, needles),
-      line == null
-        ? `将 ${prefix} 结果行写入 ${ANSWERS}（${hint}）。`
-        : `${ANSWERS} 的 ${prefix} 行必须记录：${hint}。`);
-  };
+  const queries = queryAudit(world, machineId);
+  /** Successful recorded run of `action` (detail contains parts). */
+  const ran = (action: string, ...detailParts: string[]) =>
+    ranQuery(queries, action, ...detailParts).some(entry => entry.ok);
+  /** Successful recorded run whose detail is exactly `detail`. */
+  const ranExact = (action: string, detail: string) =>
+    queries.some(entry => entry.ok && entry.action === action
+      && sameText(entry.detail, detail));
 
   switch (params.mode) {
     case 'identity': {
       const host = world?.getMachine(machineId)?.identity.computerName ?? 'WS01';
-      answerItem('T1', `提交文件记录了主机名 ${host} 与身份 ${host}\\labadmin`,
-        [host, 'labadmin'], `主机名与 whoami 输出，例如“T1 ${host} ${host}\\labadmin”`);
+      item(`已运行 hostname 查看主机名 ${host}`, ran('hostname'),
+        '在命令提示符或 PowerShell 中运行 hostname，查看当前主机名。');
+      item('已运行 whoami 查看当前用户身份',
+        queries.some(entry => entry.ok && entry.action === 'whoami'
+          && !(entry.detail ?? '').trim()),
+        '运行不带参数的 whoami，查看当前安全上下文中的用户身份（whoami /groups 不算）。');
       return done();
     }
     case 'enumerate': {
-      const names = ['Administrator', 'Guest', 'labadmin'].filter(name => user(name));
-      answerItem('T2', '提交文件列出了枚举到的本地用户',
-        names, `net user 列表，例如“T2 ${names.join(' ')}”`);
+      item('已运行 net user 枚举本地用户', ran('net-user-list'),
+        '运行不带参数的 net user，列出本地用户帐户。');
       return done();
     }
     case 'guest-state': {
+      item('已运行 net user Guest 查看 Guest 帐户属性',
+        ranExact('net-user', 'Guest'),
+        '运行 net user Guest，观察 Account active 字段判断 Guest 是否启用。');
       const guest = user('Guest');
       item('Guest 帐户存在且已禁用', !!guest && !guest.enabled,
         'Guest 应保持禁用；不要启用内置 Guest 帐户。');
-      const line = answerLine(answers, 'T3');
-      item('提交文件说明 Guest 已禁用并写明 Account active 字段',
-        containsAll(line, ['guest', 'account active'])
-          && /(false|no\b|disabled|禁用|未启用)/i.test(line ?? ''),
-        `例如将“T3 Guest disabled, Account active: No”写入 ${ANSWERS}。`);
       return done();
     }
     case 'groups': {
-      answerItem('T4', '提交文件在本地组中列出了 Administrators 与 Users',
-        ['administrators', 'users'], 'net localgroup 列表，例如“T4 Administrators Users ...”');
+      item('已运行 net localgroup 列出本地组', ran('net-localgroup-list'),
+        '运行不带参数的 net localgroup，列出本地组（含 Administrators 与 Users）。');
       return done();
     }
     case 'members': {
@@ -95,18 +96,20 @@ export const checkLocalSam: CustomCheckHandler = async (input, { lab, world }) =
       const memberNames = (admins?.members ?? [])
         .map(sid => Object.values(sam.users).find(u => sameText(u.sid, sid))?.name)
         .filter((name): name is string => !!name);
-      item('Administrators 组存在且有成员', memberNames.length > 0);
-      answerItem('T5', '提交文件记录了 Administrators 的全部成员',
-        memberNames, `net localgroup Administrators 成员，例如“T5 ${memberNames.join(' ')}”`);
+      item('Administrators 组存在且有成员', memberNames.length > 0,
+        'Administrators 组应存在且至少有一名成员。');
+      item('已运行 net localgroup Administrators 查看组成员',
+        ranExact('net-localgroup', 'Administrators'),
+        '运行 net localgroup Administrators，查看 Administrators 组的全部成员。');
       return done();
     }
     case 'token-groups': {
-      const line = answerLine(answers, 'T10');
-      item('提交文件记录了 Administrators S-1-5-32-544 在筛选令牌中为 deny-only（仅拒绝）',
-        containsAll(line, ['s-1-5-32-544'])
-          && /(deny only|deny-only|仅拒绝|仅用于拒绝)/i.test(line ?? ''),
-        '在普通（未提升）窗口运行 whoami /groups，例如将 '
-        + `"T10 S-1-5-32-544 deny only" 写入 ${ANSWERS}。`);
+      item('已在普通（未提升）窗口运行 whoami /groups 查看令牌中的组',
+        queries.some(entry => entry.ok && entry.action === 'whoami'
+          && sameText(entry.detail, '/groups') && !entry.elevated),
+        '在普通（未提升）窗口运行 whoami /groups，观察 Administrators '
+        + '（S-1-5-32-544）在筛选令牌中为 deny only（仅拒绝）；'
+        + '提升窗口运行的结果不算。');
       return done();
     }
     default: {

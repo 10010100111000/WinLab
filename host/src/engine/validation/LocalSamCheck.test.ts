@@ -46,18 +46,31 @@ function labWithSam() {
   };
   const world = new LabWorld({ id: 'local-sam-check' });
   const machine = world.createMachine({ id: 'ws-01', kind: 'windows-workstation', osProfileId: 'windows-11-workstation', computerName: 'WS01' });
-  machine.setExtensionState('os.fs', { drives: { C: { type: 'dir', name: '', children: {
-    users: { type: 'dir', name: 'Users', children: {
-      labadmin: { type: 'dir', name: 'labadmin', children: {
-        'lab01-answers.txt': { type: 'file', name: 'lab01-answers.txt', content:
-          'T1 WS01 WS01\\labadmin\r\nT2 Administrator Guest labadmin\r\n'
-          + 'T3 Guest disabled Account active No\r\nT4 Administrators Users\r\n'
-          + 'T5 labadmin\r\nT10 S-1-5-32-544 deny only\r\n' }
-      } }
-    } }
-  } } } });
+  // Command-execution evidence as published by recordQuery
+  // (js/model/system.js) into the lab.query volatile: the learner
+  // actually ran each prescribed observation command. whoami with
+  // no arguments records an empty detail (null after publishing);
+  // whoami /groups here ran in the ordinary, non-elevated window.
+  machine.setVolatile('lab.query', { audit: [
+    { action: 'hostname', detail: 'WS01', ok: true, elevated: false },
+    { action: 'whoami', detail: null, ok: true, elevated: false },
+    { action: 'net-user-list', detail: 'Administrator Guest labadmin', ok: true, elevated: false },
+    { action: 'net-user', detail: 'Administrator', ok: true, elevated: false },
+    { action: 'net-user', detail: 'Guest', ok: true, elevated: false },
+    { action: 'net-localgroup-list', detail: 'Administrators Research Users', ok: true, elevated: false },
+    { action: 'net-localgroup', detail: 'Administrators', ok: true, elevated: false },
+    { action: 'whoami', detail: '/groups', ok: true, elevated: false }
+  ] });
   machine.setVolatile('lab.sam', { audit: [] });
   return { lab, world, machine };
+}
+
+/** Task 2's check is windowOpen + enumerate; pull out the enumerate
+ *  sub-rule so the evidence mode is tested without a GUI window. */
+function enumerateCheck() {
+  const task = WINDOWS_USERS_GROUPS_LAB.tasks
+    .find(candidate => candidate.id === 'enumerate-local-users')!;
+  return (task.check as { rules: Parameters<typeof evaluateCheckRule>[0][] }).rules[1];
 }
 
 describe('local SAM check (Lab 01)', () => {
@@ -73,11 +86,12 @@ describe('local SAM check (Lab 01)', () => {
     // bob does not exist yet.
     expect((await evaluateCheckRule(task('exercise-create-bob').check, ctx)).passed).toBe(false);
 
-    // Observation tasks pass only with the concrete submitted values.
+    // Observation tasks pass only with recorded command evidence.
     for (const id of ['current-identity', 'account-properties', 'local-groups',
       'group-members', 'token-groups']) {
       expect((await evaluateCheckRule(task(id).check, ctx)).passed, id).toBe(true);
     }
+    expect((await evaluateCheckRule(enumerateCheck(), ctx)).passed).toBe(true);
 
     lab.runtimeState.machines['ws-01'].localSam!.users.alice.enabled = false;
     expect((await evaluateCheckRule(task('disable-alice').check, ctx)).passed).toBe(true);
@@ -110,5 +124,60 @@ describe('local SAM check (Lab 01)', () => {
     const result = await evaluateCheckRule(task.check, { lab, capabilities: ['local-sam'] });
     expect(result.passed).toBe(false);
     expect(result.items[0].detail).toContain('没有本地 SAM');
+  });
+
+  it('fails observation tasks when the commands were never run', async () => {
+    const { lab, world, machine } = labWithSam();
+    const ctx = { lab, world, capabilities: ['local-sam'] };
+    const task = (id: string) => WINDOWS_USERS_GROUPS_LAB.tasks.find(candidate => candidate.id === id)!;
+    const observation = ['current-identity', 'account-properties', 'local-groups',
+      'group-members', 'token-groups'];
+
+    // SAM state alone (Guest disabled, Administrators populated) is
+    // not evidence the learner looked at anything.
+    machine.setVolatile('lab.query', { audit: [] });
+    for (const id of observation) {
+      expect((await evaluateCheckRule(task(id).check, ctx)).passed, id).toBe(false);
+    }
+    expect((await evaluateCheckRule(enumerateCheck(), ctx)).passed).toBe(false);
+    // State tasks are unaffected by missing query evidence.
+    expect((await evaluateCheckRule(task('create-alice').check, ctx)).passed).toBe(true);
+
+    // Near misses do not count: whoami /groups is not bare whoami,
+    // net user Administrator is not net user Guest, and a failed
+    // query records ok:false.
+    machine.setVolatile('lab.query', { audit: [
+      { action: 'hostname', detail: 'WS01', ok: true, elevated: false },
+      { action: 'whoami', detail: '/groups', ok: true, elevated: false },
+      { action: 'net-user', detail: 'Administrator', ok: true, elevated: false },
+      { action: 'net-user', detail: 'Guest', ok: false, elevated: false },
+      { action: 'net-localgroup', detail: 'Research', ok: true, elevated: false }
+    ] });
+    expect((await evaluateCheckRule(task('current-identity').check, ctx)).passed).toBe(false);
+    expect((await evaluateCheckRule(task('account-properties').check, ctx)).passed).toBe(false);
+    expect((await evaluateCheckRule(task('group-members').check, ctx)).passed).toBe(false);
+    // ...but that same non-elevated whoami /groups does satisfy Task 10.
+    expect((await evaluateCheckRule(task('token-groups').check, ctx)).passed).toBe(true);
+  });
+
+  it('rejects whoami /groups from an elevated window for token-groups', async () => {
+    const { lab, world, machine } = labWithSam();
+    const ctx = { lab, world, capabilities: ['local-sam'] };
+    const task = WINDOWS_USERS_GROUPS_LAB.tasks.find(candidate => candidate.id === 'token-groups')!;
+
+    // In an elevated window Administrators is enabled, not deny-only,
+    // so that run must not satisfy the filtered-token observation.
+    machine.setVolatile('lab.query', { audit: [
+      { action: 'whoami', detail: '/groups', ok: true, elevated: true }
+    ] });
+    const elevatedOnly = await evaluateCheckRule(task.check, ctx);
+    expect(elevatedOnly.passed).toBe(false);
+    expect(elevatedOnly.items[0].detail).toContain('whoami /groups');
+
+    machine.setVolatile('lab.query', { audit: [
+      { action: 'whoami', detail: '/groups', ok: true, elevated: true },
+      { action: 'whoami', detail: '/groups', ok: true, elevated: false }
+    ] });
+    expect((await evaluateCheckRule(task.check, ctx)).passed).toBe(true);
   });
 });

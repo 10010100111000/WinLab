@@ -214,6 +214,12 @@ export const LabTaskSpecSchema = z.object({
   hint: z.string().optional(),
   /** Lesson HTML rendered at build time from docs/labs/*.md (see scripts/build-lab-docs.mjs). */
   docHtml: z.string().optional(),
+  /** 知识介绍 segment HTML split from the same lesson section at build time;
+   * present only when the section carries a `### 知识介绍` subheading. */
+  knowledgeHtml: z.string().optional(),
+  /** 任务 segment HTML split from the same lesson section at build time;
+   * present only when the section carries a `### 任务` subheading. */
+  taskHtml: z.string().optional(),
   /** Reference-only cheatsheet HTML extracted at build time from the same lesson doc. */
   cheatsheetHtml: z.string().optional(),
   check: CheckRuleSchema
@@ -224,6 +230,9 @@ export const LabPackageSpecSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
   summary: z.string().optional(),
+  /** Lab 导读 HTML (lesson doc intro section), shown above the first task
+   * in guided mode when present. */
+  introHtml: z.string().optional(),
   domain: z.string().optional(),
   difficulty: z.enum(['beginner', 'intermediate', 'advanced']).default('intermediate'),
   estimatedMinutes: z.number().int().positive().default(20),

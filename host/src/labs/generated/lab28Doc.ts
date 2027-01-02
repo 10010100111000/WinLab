@@ -13,4 +13,6 @@ export const LAB28_DOC_SECTIONS: Record<string, string> = {
   "Task 9：独立调查": "<p>教师提供四个独立的无害查询场景，学员不预先知道故障原因。场景分别涉及名称解析错误、动态端点不可达、接口版本不匹配、操作权限不足。每个场景只设置一个主要故障。</p>\n<p>提交调查表：目标地址、传输协议、映射结果、接口绑定结果、身份验证结果、操作授权结果、最终结论及证据。不能把尚未观察的阶段写成失败，也不能仅凭错误码断定根因。</p>",
   "Task 10：恢复与结课": "<p>关闭远程管理窗口，释放自己建立的 CIM 会话，恢复教学网络状态。不得停止 RpcSs、删除系统服务或修改全局 DCOM 安全策略。</p>\n<p>回答：135 可达为什么不代表 RPC 可用？UUID 与端口有什么区别？命名管道 RPC 是否必须使用动态 TCP 端口？身份验证成功为何仍可能拒绝操作？CIM 是否一定使用 DCOM？</p>"
 };
+export const LAB28_KNOWLEDGE_SECTIONS: Record<string, string> = {};
+export const LAB28_TASK_SECTIONS: Record<string, string> = {};
 export const LAB28_CHEATSHEET_SECTIONS: Record<string, string> = {};

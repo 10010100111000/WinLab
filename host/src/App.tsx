@@ -585,6 +585,7 @@ function LabApp({ spec }: { spec: LabPackageSpec }) {
         />
 
         <TaskPanel
+          introHtml={spec.introHtml}
           tasks={spec.tasks}
           mode={mode}
           progress={currentProgress}

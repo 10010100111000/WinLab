@@ -1917,9 +1917,12 @@
     const flags = argv.filter(a => /^\//.test(a)).map(lc);
     const name = args[0];
     if (!name) {
-      const users = WS.sam.users().map(u => u.name);
+      const users = WS.sam.users().map(u => u.name).sort((a, b) => a.localeCompare(b));
       io.writeLine(`\nUser accounts for \\\\${WS.sys.name}\n\n-------------------------------------------------------------------------------`);
-      cols3(users.sort((a, b) => a.localeCompare(b))).forEach(l => io.writeLine(l));
+      cols3(users).forEach(l => io.writeLine(l));
+      // Query evidence for observation checkers: only the bare
+      // `net user` listing counts, mutations never record a query.
+      if (flags.length === 0) recordQuery(io, 'net-user-list', users.join(' '));
       return netOk(io);
     }
     const u = WS.sam.user(name);
@@ -1965,6 +1968,7 @@
     // details
     if (WS.sam.note) WS.sam.note('net-user', u.name, true,
       { targetSid: u.sid, targetEnabled: !!u.enabled });
+    if (flags.length === 0) recordQuery(io, 'net-user', u.name);
     const sam = u.name;
     const groups = WS.sam.groupsOf(u.name).map(n => ({ name: n, builtin: true }));
     const local = groups.filter(g => g.builtin).map(g => '*' + g.name);
@@ -2029,9 +2033,10 @@
     const name = args[0];
     if (!localgroup) { io.writeLine('This command can be used only on a Windows Domain Controller.\n\nMore help is available by typing NET HELPMSG 3515.\n'); return 2; }
     if (!name) {
-      const groups = WS.sam.groups().map(g => g.name);
+      const groups = WS.sam.groups().map(g => g.name).sort((a, b) => a.localeCompare(b));
       io.writeLine(`\n${localgroup ? 'Aliases' : 'Group Accounts'} for \\\\${WS.sys.name}\n\n-------------------------------------------------------------------------------`);
-      groups.sort((a, b) => a.localeCompare(b)).forEach(g => io.writeLine('*' + g));
+      groups.forEach(g => io.writeLine('*' + g));
+      if (flags.length === 0) recordQuery(io, 'net-localgroup-list', groups.join(' '));
       return netOk(io);
     }
     const g = WS.sam.group(name);
@@ -2054,6 +2059,8 @@
       return netOk(io);
     }
     const members = [...g.members, ...g.domainMembers.map(member => member.name)];
+    // Member listing is a query only when no /add or /delete ran above.
+    if (args.length === 1 && flags.length === 0) recordQuery(io, 'net-localgroup', g.name);
     io.writeLine(`${localgroup ? 'Alias name' : 'Group name'}     ${g.name}\nComment        ${g.description || ''}\n\nMembers\n\n-------------------------------------------------------------------------------`);
     (localgroup ? members.map(m => [m]) : cols3(members).map(l => [l])).forEach(l => io.writeLine(l[0]));
     return netOk(io);

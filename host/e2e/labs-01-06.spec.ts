@@ -155,39 +155,45 @@ test.describe.configure({ mode: 'serial' });
 test('Lab 01 users and groups', async ({ page }) => {
   test.setTimeout(300_000);
   await openLab(page, 'windows-users-groups');
+  // Two-part lesson: lab intro above Task 1, knowledge before task.
+  await expect(page.locator('.side')).toContainText('贯穿全课的认识');
+  await expect(page.locator('.side')).toContainText('知识介绍');
+  await expect(page.locator('.side')).toContainText('颁发机构');
   await openPowerShell(page);
 
+  // Observation tasks bind to command-execution evidence (lab.query):
+  // run each prescribed command for real, then Check advances.
   // Task 1: identity
   let out = await run(page, 'hostname; whoami');
   expect(out).toContain('WS01');
   expect(out).toContain('ws01\\labadmin');
-  await run(page, '"T1 $(hostname) $(whoami)" | Set-Content -LiteralPath \'C:\\Users\\labadmin\\lab01-answers.txt\'');
   await check(page, 'Task 2');
 
-  // Task 2: enumerate + lusrmgr GUI (checker: window open)
+  // Task 2: enumerate + lusrmgr GUI (checker: window open + net user)
   out = await run(page, 'net user');
   expect(out).toContain('Administrator');
   expect(out).toContain('Guest');
   expect(out).toContain('labadmin');
-  await run(page, "('T2 ' + ((Get-LocalUser).Name -join ' ')) | Add-Content -LiteralPath 'C:\\Users\\labadmin\\lab01-answers.txt'");
   await run(page, 'lusrmgr.msc');
   const lusrmgr = page.locator('.win:visible').filter({ hasText: /Local Users and Groups|本地用户和组/ }).last();
   await expect(lusrmgr).toBeVisible({ timeout: 30_000 });
   await check(page, 'Task 3');
 
-  // Task 3-5: account properties, groups, members
+  // Task 3: account properties (Guest disabled, Account active No)
   out = await run(page, 'net user Administrator; net user Guest');
   expect(out).toMatch(/Account active\s+No/);
-  await run(page, "'T3 Guest disabled Account active No' | Add-Content -LiteralPath 'C:\\Users\\labadmin\\lab01-answers.txt'");
+  await check(page, 'Task 4');
+
+  // Task 4: local groups
   out = await run(page, 'net localgroup');
   expect(out).toContain('Administrators');
   expect(out).toContain('Users');
-  await run(page, "('T4 ' + ((Get-LocalGroup).Name -join ' ')) | Add-Content -LiteralPath 'C:\\Users\\labadmin\\lab01-answers.txt'");
-  out = await run(page, 'net localgroup Administrators');
-  expect(out).toContain('labadmin');
-  await run(page, "('T5 ' + ((Get-LocalGroupMember -Group Administrators).Name -join ' ')) | Add-Content -LiteralPath 'C:\\Users\\labadmin\\lab01-answers.txt'");
-  await check(page, 'Task 4');
   await check(page, 'Task 5');
+
+  // Task 5: group members
+  out = await run(page, 'net localgroup Administrators; net localgroup "Remote Desktop Users"');
+  expect(out).toContain('labadmin');
+  expect(out).toContain('Remote Desktop Users');
   await check(page, 'Task 6');
 
   // Task 6-9: alice lifecycle in Research (mutations need elevation)
@@ -208,13 +214,15 @@ test('Lab 01 users and groups', async ({ page }) => {
   await check(page, 'Task 10');
 
   // Task 10: token groups in the ordinary (filtered) window:
-  // Administrators must be deny-only there.
+  // Administrators must be deny-only there. The elevated whoami
+  // /groups inside elevate() must not satisfy this on its own;
+  // the checker requires a non-elevated run, done here via runPs
+  // pinned to the original ordinary PowerShell window.
   out = await runPs(page, 'whoami /groups');
   expect(out).toContain('S-1-5-32-544');
   expect(out).toContain('deny only');
   expect(out).toContain('S-1-2-1'); // CONSOLE LOGON
   expect(out).not.toContain('LogonSessionId_'); // real whoami filters the logon SID group
-  await runPs(page, "'T10 S-1-5-32-544 deny only' | Add-Content -LiteralPath 'C:\\Users\\labadmin\\lab01-answers.txt'");
   await check(page, 'Task 11');
 
   // Task 11-13: bob exercise

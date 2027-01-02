@@ -14,4 +14,6 @@ export const LAB19_DOC_SECTIONS: Record<string, string> = {
   "Task 9：独立调查一次访问失败": "<p>实验初始化器准备三个报告文件 report-a.txt、report-b.txt、report-c.txt，名称不提示权限配置。alice 的普通进程需要读取并追加一行无害测试文字。三个文件分别对应 MIC 阻止写入、DACL 阻止写入、两者均允许。学员不应事先知道映射。</p>\n<p>调查要求：</p>\n<ol>\n<li>使用 whoami 确认用户 SID、组和完整性 SID。</li>\n<li>使用 icacls 和观察器记录每个对象的 DACL 与标签。</li>\n<li>预测读取、追加结果，并写明理由。</li>\n<li>实际执行测试，记录错误与文件内容变化。</li>\n<li>对照提升进程结果，但不要仅凭提升后成功就断定原因为 MIC。</li>\n<li>给出每个文件的拒绝原因及证据，不修改权限来掩盖问题。</li>\n</ol>\n<p>提交表：文件路径、调用者 SID、完整性 RID、对象标签、请求访问权、DACL 分析、实际结果、结论。若工具无法读取某字段，应标记未知而非填入猜测值。</p>\n<p>验收依据为实际访问结果与对象状态；只填写正确术语或运行过命令不算完成。</p>",
   "Task 10：恢复环境与模块回顾": "<p>核对 medium.txt 已恢复 Medium 标签、五个教学文件标签与 DACL 完好、alice 仍可读取 medium.txt。完整恢复使用实验重置功能。不要删除系统安全日志或修改全局 UAC 策略。</p>\n<p>至此应能将 Lab 13–19 连成完整的解释链：账户和策略参与构建令牌；令牌包含 SID、组、特权和完整性信息；对象安全描述符保存 DACL、SACL 等信息；访问请求携带具体访问掩码；系统结合完整性约束、对象授权及其他机制决定访问；审计机制在满足条件时记录事件。继承负责构建和传播适用的对象规则，而不是在每次打开文件时简单查询所有祖先目录。</p>"
 };
+export const LAB19_KNOWLEDGE_SECTIONS: Record<string, string> = {};
+export const LAB19_TASK_SECTIONS: Record<string, string> = {};
 export const LAB19_CHEATSHEET_SECTIONS: Record<string, string> = {};

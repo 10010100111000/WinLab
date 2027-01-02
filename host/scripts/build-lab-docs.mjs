@@ -4,6 +4,13 @@
  * with unified (remark-parse + remark-gfm + remark-rehype +
  * rehype-highlight + rehype-stringify) and writes the frozen HTML into
  * src/labs/generated/, which presets import. Runs via prebuild/predev.
+ *
+ * Per section it also exports knowledge/task segment maps: a section that
+ * carries `### 知识介绍` / `### 任务` subheadings is split at those lines
+ * (the subheading lines themselves are stripped; the panel renders its own
+ * small headings). Sections without those subheadings get no key in either
+ * map, so presets/panel fall back to the whole-section DOC_SECTIONS HTML,
+ * which is always emitted unchanged.
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -85,6 +92,43 @@ function splitSections(markdown) {
   return sections;
 }
 
+// Split one `##` section's Markdown at its `### 知识介绍` / `### 任务`
+// subheadings. Returns { knowledge?, task? } segment Markdown (subheading
+// lines stripped), or {} when the section has neither subheading. Text
+// before the first subheading is prepended to the knowledge segment (or to
+// the task segment when there is no knowledge segment) so nothing is lost;
+// other `###` subheadings stay inside whichever segment they fall in, and
+// heading-looking lines inside fenced code blocks are not split points.
+function splitKnowledgeTask(text) {
+  const buckets = { preamble: [], knowledge: null, task: null };
+  let current = 'preamble';
+  let inFence = false;
+  for (const line of text.split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    if (!inFence) {
+      const match = line.match(/^###\s+(知识介绍|任务)\s*$/);
+      if (match) {
+        current = match[1] === '知识介绍' ? 'knowledge' : 'task';
+        buckets[current] ??= [];
+        continue;
+      }
+    }
+    buckets[current].push(line);
+  }
+  if (!buckets.knowledge && !buckets.task) return {};
+  const preamble = buckets.preamble.join('\n').trim();
+  const segments = {};
+  for (const key of ['knowledge', 'task']) {
+    if (!buckets[key]) continue;
+    const body = buckets[key].join('\n').trim();
+    const withPreamble = preamble && (key === 'knowledge' || !buckets.knowledge)
+      ? [preamble, body].filter(Boolean).join('\n\n')
+      : body;
+    if (withPreamble) segments[key] = withPreamble;
+  }
+  return segments;
+}
+
 // Cheatsheet extraction: same source docs, no second copy to maintain.
 // Per task section keep only reference material: command blocks, the
 // parameter bullet list that follows them in the lesson, and sample
@@ -128,32 +172,54 @@ for (const [docIndex, doc] of docs.entries()) {
   const markdown = readFileSync(doc.source, 'utf8');
   const sections = splitSections(markdown);
   const html = {};
+  const knowledgeHtml = {};
+  const taskHtml = {};
+  // Segment Markdown per heading, kept for cheatsheet extraction below.
+  const segmentsByHeading = {};
   for (const [heading, text] of Object.entries(sections)) {
     html[heading] = String(await processor.process(text));
+    const segments = splitKnowledgeTask(text);
+    segmentsByHeading[heading] = segments;
+    if (segments.knowledge) knowledgeHtml[heading] = String(await processor.process(segments.knowledge));
+    if (segments.task) taskHtml[heading] = String(await processor.process(segments.task));
   }
   const outDir = resolve(hostDir, 'src/labs/generated');
   mkdirSync(outDir, { recursive: true });
   // Cheatsheet rollout: Lab 01-07 and 31-35; other labs export an empty map
   // (panel shows the empty state) so unused reference data stays out of
-  // the bundle until their presets attach it.
+  // the bundle until their presets attach it. Extraction prefers the
+  // section's 任务 segment (commands/params/output live there once a lesson
+  // is split) and falls back to the whole section when the task segment
+  // yields nothing or the section is not split.
   const cheatsheet = {};
   for (const [heading, text] of (docIndex < 7 || docIndex >= 29) ? Object.entries(sections) : []) {
-    const sheet = extractCheatsheet(text);
+    const taskSegment = segmentsByHeading[heading]?.task;
+    const sheet = (taskSegment && extractCheatsheet(taskSegment)) || extractCheatsheet(text);
     if (sheet) cheatsheet[heading] = String(await processor.process(sheet));
   }
   // Independent/comprehensive tasks have no commands of their own; give
   // them the whole-lab reference aggregate instead of an empty sheet.
-  const aggregate = (docIndex < 7 || docIndex >= 29) ? extractCheatsheet(
-    Object.entries(sections)
-      .filter(([heading]) => heading.startsWith('Task '))
-      .map(([, text]) => text)
-      .join('\n')
-  ) : '';
+  const aggregateSource = Object.entries(sections)
+    .filter(([heading]) => heading.startsWith('Task '))
+    .map(([heading, text]) => segmentsByHeading[heading]?.task ?? text)
+    .join('\n');
+  const aggregate = (docIndex < 7 || docIndex >= 29)
+    ? extractCheatsheet(aggregateSource) || extractCheatsheet(
+      Object.entries(sections)
+        .filter(([heading]) => heading.startsWith('Task '))
+        .map(([, text]) => text)
+        .join('\n')
+    )
+    : '';
   if (aggregate) cheatsheet['__lab__'] = String(await processor.process(aggregate));
   const cheatsheetName = doc.exportName.replace('_DOC_SECTIONS', '_CHEATSHEET_SECTIONS');
+  const knowledgeName = doc.exportName.replace('_DOC_SECTIONS', '_KNOWLEDGE_SECTIONS');
+  const taskName = doc.exportName.replace('_DOC_SECTIONS', '_TASK_SECTIONS');
   const body = `// Generated by scripts/build-lab-docs.mjs from docs/labs/. Do not edit.\n`
     + `export const ${doc.exportName}: Record<string, string> = ${JSON.stringify(html, null, 2)};\n`
+    + `export const ${knowledgeName}: Record<string, string> = ${JSON.stringify(knowledgeHtml, null, 2)};\n`
+    + `export const ${taskName}: Record<string, string> = ${JSON.stringify(taskHtml, null, 2)};\n`
     + `export const ${cheatsheetName}: Record<string, string> = ${JSON.stringify(cheatsheet, null, 2)};\n`;
   writeFileSync(resolve(outDir, doc.out), body);
-  console.log(`build-lab-docs: ${doc.out} (${Object.keys(html).length} sections)`);
+  console.log(`build-lab-docs: ${doc.out} (${Object.keys(html).length} sections, ${Object.keys(knowledgeHtml).length} knowledge, ${Object.keys(taskHtml).length} task)`);
 }

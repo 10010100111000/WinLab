@@ -15,6 +15,9 @@ export type TaskPanelView = 'task' | 'all' | 'complete' | 'cheatsheet';
 
 interface TaskPanelProps {
   tasks: LabTaskItem[];
+  /** Lab 导读 HTML (LabPackageSpec.introHtml); guided mode shows it above
+   * the first task. Caller passes spec.introHtml through. */
+  introHtml?: string;
   mode: LabMode;
   progress: ModeProgress;
   view: TaskPanelView;
@@ -33,6 +36,7 @@ interface TaskPanelProps {
 
 export function TaskPanel({
   tasks,
+  introHtml,
   mode,
   progress,
   view,
@@ -221,9 +225,26 @@ export function TaskPanel({
                   {t('All tasks')}
                 </button>
               </div>
+              {mode === 'guided' && progress.idx === 0 && introHtml && (
+                <div
+                  className="markdown-body lab-doc lab-intro"
+                  dangerouslySetInnerHTML={{ __html: introHtml }}
+                />
+              )}
               <h2 className="task-title">{t(currentTask.title)}</h2>
               <div className="task-body">
-                {mode === 'guided' && currentTask.docHtml ? (
+                {mode === 'guided' && currentTask.knowledgeHtml && currentTask.taskHtml ? (
+                  <>
+                    <div className="markdown-body lab-doc lab-doc-knowledge">
+                      <h3>{hostLang() === 'zh' ? '知识介绍' : 'Knowledge'}</h3>
+                      <div dangerouslySetInnerHTML={{ __html: currentTask.knowledgeHtml }} />
+                    </div>
+                    <div className="markdown-body lab-doc lab-doc-task">
+                      <h3>{hostLang() === 'zh' ? '任务' : 'Task'}</h3>
+                      <div dangerouslySetInnerHTML={{ __html: currentTask.taskHtml }} />
+                    </div>
+                  </>
+                ) : mode === 'guided' && currentTask.docHtml ? (
                   <div
                     className="markdown-body lab-doc"
                     dangerouslySetInnerHTML={{ __html: currentTask.docHtml }}
